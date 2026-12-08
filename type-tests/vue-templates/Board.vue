@@ -2,18 +2,18 @@
   A component written as the app writes one, for `vue-tsc` to check. Nothing runs it: what it holds is what a
   template may and may not read, and each line marked as an error has to be one.
 
-    npx vue-tsc --noEmit -p type-tests/vue-templates/tsconfig.json
+    node tools/templates.mjs
 -->
 <script setup lang="ts">
-import { within } from '../../src/index.ts'
-import { useState } from './board.mts'
+import { within } from '../../package/index.ts'
+import { card as cardState, useState } from './board.mts'
 
 const props = defineProps<{ id: string }>()
 
 // What `useState` gives is taken apart by name, so the template reads `board.data.title` with no `.value`.
 const { state: board, send, child } = useState('board')
-// One of many, following the prop.
-const { state: card } = useState(() => child('card', props.id))
+// One of many, following the prop, read as the state it is.
+const { state: card } = useState(() => child('card', props.id, cardState))
 </script>
 
 <template>

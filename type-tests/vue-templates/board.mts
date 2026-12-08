@@ -1,20 +1,17 @@
 // The states the component files in this folder read, and the `useState` typed for them. In the app a pack's
 // generated facade would give both.
-import { given, forNet, type Each } from '../../src/index.ts'
-import { vueBinding } from '../../src/vue.ts'
+import { given, state } from '../../package/index.ts'
+import { vueBinding } from '../../package/vue.ts'
 
-const state = forNet()
-
-type Card = { data: { id: string; label: string; bumps: number } }
+type Card = { given: { id: string; label: string }; data: { bumps: number } }
 export const card = state<Card, { type: 'BUMP' }>()({
   data: { id: given, label: given, bumps: 0 },
-  on: { BUMP: (_, { data }) => ({ data: { bumps: data.bumps + 1 } }) },
+  on: { BUMP: (_event, { data }) => ({ data: { bumps: data.bumps + 1 } }) },
 })
 
 type Board = {
-  data: { title: string; items: Record<string, string> }
-  starts: { card: Each<typeof card> }
-  states: { list: {}; open: { data: { openId: string } } }
+  data: { title: string; items: Readonly<Record<string, string>> }
+  states: { list: {}; open: { given: { openId: string } } }
 }
 export type BoardEvent =
   | { type: 'ADD'; id: string; label: string }
@@ -24,13 +21,16 @@ export type BoardEvent =
 export const board = state<Board, BoardEvent>()({
   data: { title: 'Board', items: {} },
   initial: 'list',
-  starts: (start) => ({ card: start(card, { each: 'items', given: (id, data) => ({ id, label: data.items[id]! }) }) }),
-  on: {
-    ADD: ({ id, label }) => ({
-      data: (d) => {
-        d.items[id] = label
-      },
+  starts: (start) => ({
+    card: start({
+      from: ['items'],
+      each: (data) => Object.keys(data.items),
+      args: (data, key) => ({ id: key, label: data.items[key] ?? '' }),
+      state: card,
     }),
+  }),
+  on: {
+    ADD: ({ id, label }, { data }) => ({ data: { items: { ...data.items, [id]: label } } }),
     RETITLE: ({ title }) => ({ data: { title } }),
     OPEN: ({ id }) => ({ at: 'open', data: { openId: id } }),
     CLOSE: () => ({ at: 'list' }),

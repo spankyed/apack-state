@@ -1317,7 +1317,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
       owe(w, now.line, now.owner)
       setRunning(w, { ...now, levels: withLevel(now.levels, depth, { ...level, work: put(level.work, id, true) }) })
       askWork(w, item.from, item.by, id, true)
-      w.out.push({ kind: 'launch', work: id, ref: now.ref, fn: answerer.work, input })
+      w.out.push({ kind: 'launch', work: id, ref: now.ref, fn: answerer.work, input, asked: item.from })
     },
     (error) => {
       ended.outcome = failedAsk(w, record, error)

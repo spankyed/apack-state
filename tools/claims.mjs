@@ -43,6 +43,7 @@ export const KINDS = {
     dir: 'checks/differential',
   },
   real: { is: 'The runtime on a real store, clock or transport', dir: 'checks/real' },
+  package: { is: 'What a program imports, used as a program uses it', dir: 'checks/package' },
 }
 
 /** A family is the part of an id before its first dot. */
@@ -67,6 +68,7 @@ export const FAMILIES = {
   start: 'Starting from rows',
   pause: 'Pausing',
   schedule: 'Schedules',
+  package: 'What a program imports',
 }
 
 // What most claims need: a case on every kernel from stage 1, and the kernel held to the reference at stage 4.
@@ -77,6 +79,10 @@ const TYPES = { types: 2 }
 // What only a host can do: queue an input, call back, reach another system. A kernel is a function and has none of
 // these, so no case of the suite could hold it: it is held on the simulated host and then on the real one.
 const HOSTED = { differential: 4, real: 5 }
+// What a program imports and what it is checked by: its behaviour run as a program runs it, and its types compiled.
+const PACKAGE = { package: 5 }
+const PACKAGE_TYPES = { types: 5 }
+const PARITY = 'parity with legacy, docs/design.md, The runtime'
 
 const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
@@ -338,6 +344,12 @@ export const CLAIMS = [
     id: 'answer.prepare-is-a-step',
     says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers; one that answers at once may move as any answerer may.',
     from: `${RFC} §2.3`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.launch-names-its-ask',
+    says: 'The launch of an answer’s work names the ask it answers by its asker’s token, whichever input began the step that launched it, a kept ask released by another included. The launch of no other work names an ask.',
+    from: 'docs/design.md, The runtime',
     needs: BEHAVIOUR,
   },
   {
@@ -621,6 +633,25 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
 
+  {
+    id: 'host.delivery-wraps-its-steps',
+    says: 'A step an ask given a delivery begins, and each step the settling of its answer’s work begins, is run inside that delivery by `deliver`, and run once whether `deliver` runs it, throws before or after it, runs it twice or never: what an answer reads of its delivery as it prepares is what it reads as its work is done. A step nothing delivered began is run in no delivery. The work of a kept ask is done in its own ask’s delivery, and its `prepare` in that of the input whose step released it.',
+    from: PARITY,
+    needs: HOSTED,
+  },
+  {
+    id: 'host.progress-once-a-frame',
+    says: 'Given a frame, one is asked for at a time, and what each piece of work reports before it comes is one input, its updates in the order reported, taken when the frame comes; what settles hands over what it reported first, and what is aborted reports nothing more, what it had reported for the frame included. A frame that cannot be asked for is a fault, and what was reported is handed over at once. Without a frame, each update is an input of its own.',
+    from: PARITY,
+    needs: HOSTED,
+  },
+  {
+    id: 'host.send-settles-when-its-step-left',
+    says: 'What is sent settles once the step it began has left, so what is read then is what that step left or later; once it is taken where it begins no step; and once the system has closed, taken or not.',
+    from: PARITY,
+    needs: { ...HOSTED, ...PACKAGE },
+  },
+
   // ---- The log ----
   {
     id: 'log.one-for-each-step',
@@ -633,6 +664,80 @@ export const CLAIMS = [
     says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: HOSTED,
+  },
+
+  // ---- What a program imports ----
+  {
+    id: 'package.asking-is-awaited',
+    says: 'An ask a system makes is a promise of how it ends, the same as its `outcome`, and keeps a way to give it up.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.wait-ends',
+    says: 'A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state it saw running stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed a state as it is bounded by have left with the test not holding. Once it has settled it holds nothing of the system’s or the signal’s.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.real-clock',
+    says: 'A system the package makes with no clock runs on the real one: a step is given the time of day, a timer runs no sooner than it was set for, one taken back never runs and keeps no program from ending, and one longer than a timer of the platform holds is waited in parts. One made with a clock runs on that clock.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.window-frame',
+    says: 'A window frame runs what it is given once: at the next paint while the window shows, at the next turn while it is hidden, and at a turn for what still waits for a paint when the window is hidden.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.commit-hook-sends-in-turn',
+    says: 'What a store runs once a step has committed, still inside the step, may send: what it sends is taken after that step and in the same turn, before the call that began the step returns, with no step entered inside another and nothing scheduled for later.',
+    from: `${API}, afterTransact`,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.peer-port',
+    says: 'A peer is a function, told the event and the step that told it, or a port, told its name, the event and that step as `origin`, so the port of a transport is a peer as it is.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.typed-peers',
+    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none, and the peer of a name is told that peer’s events, narrowed by their type and readonly. A system held to no net takes any name, as a function or a port.',
+    from: PARITY,
+    needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.typed-system-is-a-system',
+    says: 'A system held to a net is a system: whatever takes one, joining two included, takes it.',
+    from: PARITY,
+    needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.stop-takes-its-own',
+    says: 'A system’s stop takes the handle of a state an input started, or none, and does not compile with the handle of a state another started: the one `at` gives for an address `address` made, and the one a component’s `child` gives. That handle is read, sent to and asked as any other.',
+    from: PARITY,
+    needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.from-events',
+    says: 'A run of events sends what it draws from its seed one after another, each once the step the one before began has left, on a system of its own, and holds what must hold after each step that changed anything. A run where it does not hold, or a defect is reported, sends nothing more and fails naming its seed, what it sent and what failed first. Each run is drawn from a seed of its own, one more than the run before. A state that takes an event with no way to make it, or takes none, is refused. The same seed sends the same events.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.from-events-given',
+    says: 'A run of events starts a state whose shape marks fields as given with what it is given, and does not compile without it, with it of another type, or with it for a state given nothing.',
+    from: PARITY,
+    needs: { ...PACKAGE, ...PACKAGE_TYPES },
+  },
+  {
+    id: 'package.template-types',
+    says: 'A component’s template reads a state it took apart without `.value`, reads the field of one state only inside a `v-if` that says the state is there, reads a state another started only inside a `v-if` on it or through `?.`, and sends only events the state takes, with what they carry. Every other such line does not compile.',
+    from: PARITY,
+    needs: PACKAGE,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

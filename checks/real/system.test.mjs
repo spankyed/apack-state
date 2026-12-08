@@ -365,3 +365,116 @@ for (const [name, kernel] of kernels) {
     )
   })
 }
+
+for (const [name, kernel] of kernels) {
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: an answer whose work runs on real promises reads its ask’s delivery as it prepares and when done`, async (t) => {
+    let inside
+    const deliver = (delivery, run) => {
+      const was = inside
+      inside = delivery
+      try {
+        return run()
+      } finally {
+        inside = was
+      }
+    }
+    // The first step that leaves sends an event, which waits its turn behind what is leaving and is delivered as none
+    let sendOnce
+    const log = () => {
+      sendOnce?.()
+      sendOnce = undefined
+    }
+    const { sys, store, defects } = on(t, kernel, { deliver, log })
+    const read = []
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        on: { PUT: (_event, { data }) => (read.push(['put', inside]), store.put('n', 1), { data: { n: data.n + 1 } }) },
+        answers: (answer) => ({
+          SAVE: answer('SAVE', {
+            prepare: (args) => (read.push([`prepare ${args}`, inside]), store.put(args, 1), args),
+            work: async (input) => (await sleep(5), input),
+            done: (outcome, { args }) => (read.push([`done ${args}`, inside]), outcome.ok ? outcome.value : 'failed'),
+          }),
+        }),
+      }),
+    )
+    const port = new Promise((resolve) => {
+      sys.port.ask('s', 'SAVE', 'port', () => {}, resolve, { delivery: 'window one' })
+    })
+    sendOnce = () => void sys.send(s, { type: 'PUT' })
+    const direct = sys.ask(s, 'SAVE', 'direct', undefined, { delivery: 'window two' })
+    equal(
+      [await port, await direct],
+      [
+        { ok: true, value: 'port' },
+        { ok: true, value: 'direct' },
+      ],
+    )
+    await sys.settled()
+    equal(
+      read.sort(([a], [b]) => (a < b ? -1 : 1)),
+      [
+        ['done direct', 'window two'],
+        ['done port', 'window one'],
+        ['prepare direct', 'window two'],
+        ['prepare port', 'window one'],
+        ['put', undefined],
+      ],
+      'each read the delivery of its own ask, and the event none',
+    )
+    equal([inside, defects], [undefined, []])
+  })
+
+  // holds: host.progress-once-a-frame
+  test(`${name}: what work reports between two frames is one step, on real promises and frames`, async (t) => {
+    const frames = []
+    const { sys, defects } = on(t, kernel, {
+      frame: (run) => void setTimeout(() => (frames.push('frame'), run()), 10),
+      log: (step) => void (step.began === 'progress' && frames.push(step.handled.length)),
+    })
+    const s = sys.start(
+      's',
+      state()({
+        data: { took: [] },
+        run: (run) =>
+          run({
+            work: async (_input, { progress }) => {
+              for (const update of ['a', 'b', 'c']) progress(update)
+              await sleep(30)
+              progress('d')
+              progress('e')
+              return 'done'
+            },
+            progress: (update, { data }) => ({ data: { took: [...data.took, update] } }),
+            done: (_outcome, { data }) => ({ data: { took: [...data.took, 'done'] } }),
+          }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.read(s)?.data.took, ['a', 'b', 'c', 'd', 'e', 'done'], 'every update reached the state, in order')
+    equal(
+      frames.filter((one) => typeof one === 'number'),
+      [3, 2],
+      'what was reported before each frame was one step, the updates of each its handlers',
+    )
+    equal(defects, [])
+  })
+
+  // holds: host.send-settles-when-its-step-left
+  test(`${name}: what is sent settles once its step has left, so a reader is shown it though the store lagged`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const s = sys.start('s', counter(store))
+    sys.peer('window', () => {})
+    for (let put = 1; put <= 3; put += 1) {
+      const sent = sys.send(s, { type: 'PUT' })
+      ok(sys.read(s)?.data.n < put, 'as it is sent the step has not left')
+      await sent
+      equal(sys.read(s)?.data.n, put, 'and once it settles a reader is shown it')
+      ok(store.durable() >= put, 'which the store had made durable')
+    }
+    equal(defects, [])
+  })
+}

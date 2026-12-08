@@ -1,4 +1,4 @@
-// Deterministic 32-bit PRNG (Mulberry32) shared by `@apackdev/state/testing/core` and `@apackdev/state/testing`.
+// Numbers drawn from a seed (Mulberry32), for what a test draws: the same seed gives the same draws.
 
 /** Numbers drawn from a seed: the same seed, the same draws. */
 export interface Random {

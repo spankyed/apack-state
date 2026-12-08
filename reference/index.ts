@@ -1231,7 +1231,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
               },
             ],
           }
-          w.out.push({ kind: 'launch', work: id, ref: r.ref, fn: answerer.work, input })
+          w.out.push({ kind: 'launch', work: id, ref: r.ref, fn: answerer.work, input, asked: item.from })
         }
       },
       (error) => {

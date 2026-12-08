@@ -1,4 +1,10 @@
 {
-  "extends": "../../tsconfig.json",
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2022", "dom"],
+    "composite": false,
+    "declaration": false,
+    "noEmit": true
+  },
   "include": ["*.vue", "*.mts"]
 }

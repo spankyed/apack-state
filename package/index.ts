@@ -1,6 +1,7 @@
 // What a program imports: the door it writes states through, and the system that runs them.
 import { core } from '../core/index.ts'
-import { runtime } from '../runtime/index.ts'
+import type { Net } from '../door/index.ts'
+import { runtime, type Clock, type Options as RuntimeOptions, type System } from '../runtime/index.ts'
 
 export {
   defined,
@@ -39,13 +40,17 @@ export {
 export {
   address,
   type Asking,
+  type ChildAddress,
   type Clock,
   type Defect,
   type Ended,
   type Giving,
+  type Delivering,
   type Handle,
-  type Options,
+  type Owned,
   type Peer,
+  type PeerEvent,
+  type PeerName,
   type Port,
   type Sending,
   type Shown,
@@ -71,5 +76,37 @@ export const within = <V extends { readonly at: string }, P extends Through<V['a
 ): shown is string extends V['at'] ? V : Extract<V, { readonly at: P | `${P}.${string}` }> =>
   shown.at === state || shown.at.startsWith(`${state}.`)
 
-/** Makes a system: the states a program starts, on the store, the clock and the views it is given. */
-export const system = runtime(core)
+/**
+ * The timers of every place a program runs, named as far as they are used, since this layer is compiled against no
+ * one of them.
+ */
+declare const setTimeout: (run: () => void, ms: number) => unknown
+declare const clearTimeout: (timer: unknown) => void
+
+/** The longest a timer waits in one go: a longer wait is run in parts, since a longer one would run at once. */
+const LONGEST = 2 ** 31 - 1
+
+/** The clock of the place the program runs. */
+const realClock: Clock = {
+  now: () => Date.now(),
+  after: (ms, run) => {
+    let timer: unknown
+    const wait = (left: number): void => {
+      timer = setTimeout(() => (left > LONGEST ? wait(left - LONGEST) : run()), Math.min(left, LONGEST))
+    }
+    wait(ms)
+    return () => clearTimeout(timer)
+  },
+}
+
+/** What a system is made with: what the runtime takes, with the clock the real one where none is given. */
+export type Options = Omit<RuntimeOptions, 'clock'> & { readonly clock?: Clock }
+
+const made = runtime(core)
+
+/**
+ * Makes a system: the states a program starts, on the store, the clock and the views it is given. Held to a net `N`,
+ * its peers are the ones `N` declares.
+ */
+export const system = <N extends Net = never>(options: Options = {}): System<N> =>
+  made<N>({ ...options, clock: options.clock ?? realClock })

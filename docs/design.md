@@ -168,9 +168,46 @@ checkpoint has made it durable, on the clock, and on promises.
 
 What a program imports is `package/`: the door, `system`, a binding for Vue components (`useState` reads a state by
 name or by a handle and is told when a step that changed it leaves; every component reading one address shares one
-box, and the system is listened to once) and what a test uses (a clock moved by hand, a wait for a state to be
-some way, a guard that keeps defects, and two systems joined as a backend and its window are). The package is
-built by `tsc -b` and holds the layers a program runs, and none a check does.
+box, and the system is listened to once), `windowFrame`, and what a test uses (a clock moved by hand, a wait for a
+state to be some way, a guard that keeps defects, two systems joined as a backend and its window are, and runs of
+events drawn from a seed). The package is built by `tsc -b` and holds the layers a program runs, and none a check
+does.
+
+What a system adds for a program, each held by a claim:
+
+- **An ask is delivered as something, and its answer is done inside it.** `ask` and a port's `ask` take a
+  `delivery`, and the system's `deliver(delivery, run)` runs inside it each step the ask begins and each step the
+  settling of its answer's work begins, so what an answer reads of its delivery, the client that asked say, is
+  the same in its `prepare` and its `done`. The kernel says whose work it is: a `launch` names the ask it answers
+  as `asked`, which no host could work out, since a kept ask's work is launched in the step another input began.
+  That `prepare` is run inside that input's delivery, not its own ask's; its work is done in its own.
+- **Progress is handed over once a frame, by the host.** Given `frame(run)`, the host gathers what each piece of
+  work reports until the frame comes into one `progress` input, so a state takes it in one step. The kernel is not
+  told of frames: a frame decides only how updates are grouped, which is the host's to do. Without `frame`, each
+  update is an input. `windowFrame` is the frame of a window: a paint while it shows, a turn while it is hidden.
+- **What is sent and asked can be awaited.** `send` settles once the step it began has left, so what is read then
+  is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
+- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, each told that
+  peer's events, readonly. One held to none takes any name. A peer is a function or a port, so the port of a
+  transport is a peer as it is. A system held to a net is a `System` for whatever takes one.
+- **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
+  for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
+- **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran
+  what waited on a commit entered the kernel inside the step, so apack queued such sends and flushed them on a
+  microtask. Here a send made while a step runs waits its turn: the host takes it after that step and before the
+  call that began the step returns (`package.commit-hook-sends-in-turn`). So the store's own commit hook does what
+  `afterTransact` was for, with no step more and nothing scheduled later. apack's sources do not call
+  `afterTransact`; the queue in its window shell is the code this makes unnecessary.
+- **The package's `system` runs on the real clock unless given one.** The runtime layer is compiled against no
+  platform, so `runtime(kernel)` keeps requiring a clock; the package, which runs on one, gives it.
+- **A test waits for a state, bounded.** `waitFor` is given up when the state stops, the system closes, a signal
+  aborts or a number of steps pass, so a test is not left waiting for its own deadline. `fromEvents` sends a
+  state runs of events drawn from a seed, each once the one before has left, and holds what must hold after each.
+  It runs one order: the package does not see `@apackdev/orderings`, which a test that wants every order uses on
+  the simulated host.
+- **A component's template is checked.** `type-tests/vue-templates` is a component as the app writes one, and
+  vue-tsc refuses each line marked as an error. vue-tsc reads a template through the compiler's JavaScript API,
+  which TypeScript 7 does not have, so it runs on TypeScript 6, installed beside it (`tools/templates.mjs`).
 
 A loop, and the only code that awaits:
 
@@ -530,8 +567,6 @@ about one of these.
 - **Timer names are plain strings at the door**, where the names in `postpones` are checked.
 - **Whether `setup` remains** for what a step may do, an event raised or a timer set on entry, now that it is for
   nothing outside. The contract has it and has no `onExit`. No exemplar here used it.
-- **Whether a frame is an input.** Progress is handed over once a frame. Either the runtime gathers a frame's
-  progress into one input, as above, or the kernel is told of frames.
 
 ## Decided while the owner was away
 
@@ -606,9 +641,8 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   free in how it keeps a value, and what a component compares by identity changes only when the state does.
 - **A component reads a whole state**, and is told when any of it changes: what reads one field of it compares
   that field, which is the same value where a step did not change it.
-- **A wait is for a state to be some way, and ends with nothing else**: a system that closes first leaves it
-  waiting, for the test's own deadline to end.
-- **A system is made for a kernel**, `runtime(kernel)`, until `core/` is on `master` and the package has one.
+- **A system is made for a kernel**, `runtime(kernel)`, which is given a clock; the package's `system` is
+  `runtime(core)` on the real clock unless it is given one.
 - **What is told to a name no peer has goes to every system attached**, and with none attached it is a defect.
 - **A step is one transaction of a real store, and each handler a savepoint in it**: the store is told a step is
   over when it is asked for its commit.
