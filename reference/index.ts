@@ -1504,8 +1504,9 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   if (work.kind === 'load') {
     if (w.refusing) return
     const declared = must(own(decl(def, 'loads'), work.name))
+    const { done } = declared
     return deliver(w, declaredAt(w, work.entry, 'loads', work.name), work.id, 'done', work.step, (scope) =>
-      declared.done(outcome, scope),
+      done(outcome, scope),
     )
   }
   const unhandled = (): void => {
@@ -1525,10 +1526,10 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
     const asked: Asked = { ...work, from: work.from }
     // What runs: a two-phase answer's done, or what the answer awaits gives its value or its failure to
     const awaited = work.awaits
-    const two = awaited === undefined ? (must(own(decl(def, 'answers'), work.name)) as TwoPhase) : undefined
+    const done = awaited === undefined ? (must(own(decl(def, 'answers'), work.name)) as TwoPhase).done : undefined
     const then =
-      two !== undefined
-        ? (answering: AnswerScope) => two.done(outcome, { ...answering, args: work.args })
+      done !== undefined
+        ? (answering: AnswerScope) => done(outcome, { ...answering, args: work.args })
         : outcome.ok
           ? awaited?.onValue && ((answering: AnswerScope) => must(awaited.onValue)(outcome.value, answering))
           : awaited?.onFailure && ((answering: AnswerScope) => must(awaited.onFailure)(outcome.failure, answering))
@@ -1626,12 +1627,12 @@ const expired = (w: Working, id: number): void => {
   if (w.refusing) return
   const r = current(w, timer.ref)
   const depth = r.entered.indexOf(timer.entry)
-  const arm = must(own(decl(must(defsOn(r.def, r.path)[depth]), 'arms'), timer.name))
+  const { expired } = must(own(decl(must(defsOn(r.def, r.path)[depth]), 'arms'), timer.name))
   handle(w, { ref: r.ref, kind: 'expired', name: timer.name, since: timer.step }, () =>
     apply(
       w,
       r.ref,
-      within(w, r.ref, depth, (scope) => arm.expired(scope)),
+      within(w, r.ref, depth, (scope) => expired(scope)),
     ),
   )
 }
@@ -1866,7 +1867,8 @@ const declarationOf = (w: Working, d: Decl): { declared: Declared; data: Data; w
 
 /** What a declaration asks for under one key, or `undefined` where its args asks for nothing. It throws what args does. */
 const askFor = (d: Decl, declared: Declared, data: Data, key: string | undefined): Wanted[number] | undefined => {
-  const args = declared.args === undefined ? (d.kind === 'starts' ? {} : undefined) : declared.args(data, key)
+  const given = declared.args
+  const args = given === undefined ? (d.kind === 'starts' ? {} : undefined) : given(data, key)
   if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (d.kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
@@ -1893,7 +1895,8 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
   const values = (declared.from ?? []).map((field) => data[field])
   if (!again && d.values !== undefined && values.every((value, at) => Object.is(value, d.values?.[at]))) return d
   try {
-    const keys: readonly (string | undefined)[] = declared.each === undefined ? [undefined] : declared.each(data)
+    const { each } = declared
+    const keys: readonly (string | undefined)[] = each === undefined ? [undefined] : each(data)
     if (thenable(keys)) throw new Error('its each is synchronous, and gives what could be awaited')
     if (!Array.isArray(keys) || (declared.each !== undefined && keys.some((key) => typeof key !== 'string')))
       throw new Error('its each gives what is not a list of keys')
@@ -2091,7 +2094,8 @@ const view = (w: Working, follow: number, rows: unknown): void => {
   const d = w.cfg.decls.find((d) => d.kind === 'follows' && d.live.some((live) => live.id === follow))
   if (d === undefined) return
   const declared = declarationOf(w, d).declared as Follows
-  deliver(w, d, follow, 'updated', undefined, (scope) => declared.updated(rows, scope))
+  const { updated } = declared
+  deliver(w, d, follow, 'updated', undefined, (scope) => updated(rows, scope))
 }
 
 /**

@@ -604,7 +604,6 @@ const maybe = state<MaybeShape, E>()({
     },
   },
 })
-const later: string[] & { then: () => void } = Object.assign(['a'], { ['then' as const]: () => {} })
 type ParentShape = { data: { keys: string[]; page: number; rows: string[] } }
 const parent = state<ParentShape, never, {}, Ready>()
 const fields = { data: { keys: [] as string[], page: 0, rows: [] as string[] } }
@@ -614,9 +613,9 @@ export const declared = [
     ...fields,
     internal: { READY: (event, { child }) => void child('kid', event.id) },
     starts: (start) => ({
-      kid: start({ from: ['keys'], each: (data) => data.keys, args: (_data, key) => ({ id: key }), state: kid }),
+      kid: start({ each: 'keys', args: (key) => ({ id: key }), state: kid }),
       quiet: start({ state: quiet }),
-      sometimes: start({ args: (data) => (data.page > 0 ? { id: 'one' } : false), state: kid }),
+      sometimes: start({ from: ['page'], args: (data) => (data.page > 0 ? { id: 'one' } : false), state: kid }),
     }),
     follows: (follow) => ({
       rows: follow({
@@ -624,7 +623,7 @@ export const declared = [
         args: (data) => data.page,
         feature: 'f',
         view: 'v',
-        updated: (rows: string[], { key, reload }) => (reload('read', key), { data: { rows } }),
+        updated: (rows: string[], { reload }) => (reload('read'), { data: { rows } }),
       }),
     }),
     loads: (load) => ({
@@ -706,7 +705,7 @@ export const declared = [
     starts: (start) => ({
       nested: start({ args: () => ({ x: 'a' }), state: nested }),
       empty: start({ args: () => ({}), state: quiet }),
-      none: start({ args: (data) => data.page > 0 && {}, state: quiet }),
+      none: start({ from: ['page'], args: (data) => data.page > 0 && {}, state: quiet }),
     }),
   }),
   parent({
@@ -771,42 +770,53 @@ export const declared = [
   parent({
     ...fields,
     // @ts-expect-error what is declared once has no key
-    starts: (start) => ({ kid: start({ args: (_data, key) => ({ id: key }), state: kid }) }),
+    starts: (start) => ({ kid: start({ args: (_from, key) => ({ id: key }), state: kid }) }),
   }),
   parent({
     ...fields,
     loads: (load) => ({
       // @ts-expect-error in its args
-      read: load({ args: (_data, key) => key.length, work: (size: number) => size, done: () => {} }),
+      read: load({ args: (_from, key) => key.length, work: (size: number) => size, done: () => {} }),
     }),
   }),
   parent({
     ...fields,
     loads: (load) => ({
-      // @ts-expect-error or in its handlers
-      read: load({ work: () => 1, done: (_outcome, { key }) => ({ data: { rows: [key] } }) }),
+      // @ts-expect-error or in its handlers, where there is no key to read at all
+      read: load({ work: () => 1, done: (_outcome, { key }) => void key }),
+    }),
+  }),
+  parent({
+    ...fields,
+    loads: (load) => ({
+      read: load({
+        work: (_input: undefined, { progress }: { progress: (update: number) => void }) => progress(1),
+        // @ts-expect-error nor where it reports progress
+        progress: (_update, { key }) => void key,
+        done: () => {},
+      }),
     }),
   }),
   parent({
     ...fields,
     follows: (follow) => ({
       // @ts-expect-error and so for a view
-      rows: follow({ feature: 'f', view: 'v', updated: (_rows, { key }) => ({ data: { rows: [key] } }) }),
+      rows: follow({ feature: 'f', view: 'v', updated: (_rows, { key }) => void key }),
     }),
   }),
   parent({
     ...fields,
     loads: (load) => ({
       keyed: load({
-        each: (data) => data.keys,
-        args: (_data, key) => key.length,
+        each: 'keys',
+        args: (key) => key.length,
         work: (size: number) => size,
         done: (_outcome, { key }) => ({ data: { rows: [key] } }),
       }),
     }),
     follows: (follow) => ({
       keyed: follow({
-        each: (data) => data.keys,
+        each: 'keys',
         feature: 'f',
         view: 'v',
         updated: (_rows, { key }) => ({ data: { rows: [key] } }),
@@ -815,13 +825,13 @@ export const declared = [
   }),
   parent({
     ...fields,
-    // @ts-expect-error each gives its keys when it returns
-    starts: (start) => ({ quiet: start({ each: async (data) => data.keys, state: quiet }) }),
+    // @ts-expect-error each names a field that holds the keys, a list of text or a table by key, and a number is neither
+    starts: (start) => ({ quiet: start({ each: 'page', state: quiet }) }),
   }),
   parent({
     ...fields,
-    // @ts-expect-error and a list that could be awaited is not keys
-    starts: (start) => ({ quiet: start({ each: () => later, state: quiet }) }),
+    // @ts-expect-error and is a field's name, not what gives the keys
+    starts: (start) => ({ quiet: start({ each: (data: { keys: string[] }) => data.keys, state: quiet }) }),
   }),
   state<KidShape>()({
     data: { n: 0, id: given },

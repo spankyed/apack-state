@@ -19,6 +19,8 @@ import { path } from './path.ts'
 import { postpone } from './postpone.ts'
 import { progress } from './progress.ts'
 import { reconcile } from './reconcile.ts'
+import { refusals } from './refusals.ts'
+import { unbound } from './unbound.ts'
 import { step } from './step.ts'
 import { timers } from './timers.ts'
 import { work } from './work.ts'
@@ -33,6 +35,8 @@ export const cases: readonly Case[] = [
   ...observed,
   ...work,
   ...asks,
+  ...refusals,
+  ...unbound,
   ...postpone,
   ...held,
   ...timers,

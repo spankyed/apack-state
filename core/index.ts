@@ -1599,10 +1599,10 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
     const asked: Asked = { ...work, chain: must(work.chain), entry: level.entry }
     // What runs: a two-phase answer's done, or what the answer awaits gives its value or its failure to
     const awaited = work.awaits
-    const two = work.answer
+    const done = work.answer?.done
     const then =
-      two !== undefined
-        ? (answering: AnswerScope) => two.done(outcome, { ...answering, args: work.args })
+      done !== undefined
+        ? (answering: AnswerScope) => done(outcome, { ...answering, args: work.args })
         : outcome.ok
           ? awaited?.onValue && ((answering: AnswerScope) => must(awaited.onValue)(outcome.value, answering))
           : awaited?.onFailure && ((answering: AnswerScope) => must(awaited.onFailure)(outcome.failure, answering))
@@ -1706,11 +1706,12 @@ const expired = (w: Working, id: number): void => {
     levels: withLevel(r.levels, timer.depth, { ...level, timers: level.timers.filter((set) => set.id !== id) }),
   })
   if (w.refusing) return
+  const { expired } = timer.arm
   handle(w, { ref: r.ref, kind: 'expired', name: timer.name, since: timer.step }, () =>
     apply(
       w,
       r.ref,
-      within(w, r.ref, timer.depth, (scope) => timer.arm.expired(scope)),
+      within(w, r.ref, timer.depth, (scope) => expired(scope)),
     ),
   )
 }
@@ -2052,7 +2053,8 @@ const askFor = (
   data: Data,
   key: string | undefined,
 ): Omit<Wanted, 'at'> | undefined => {
-  const args = declared.args === undefined ? (kind === 'starts' ? {} : undefined) : declared.args(data, key)
+  const given = declared.args
+  const args = given === undefined ? (kind === 'starts' ? {} : undefined) : given(data, key)
   if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
