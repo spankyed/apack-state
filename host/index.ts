@@ -529,6 +529,18 @@ export const host = (ports: Ports): Host => {
 
   const ended = (message: string): Outcome => ({ ok: false, failure: { kind: 'abandoned', message } })
 
+  /**
+   * Whom work asks that is no address, read once: a peer by its name, read first, or a state an input started by its
+   * address as a `Root`, each text. What is neither is nothing.
+   */
+  const targetOf = (to: unknown): { readonly peer: string } | { readonly root: string } | undefined => {
+    if (to === null || typeof to !== 'object') return undefined
+    const peer: unknown = (to as { readonly peer?: unknown }).peer
+    if (peer !== undefined) return typeof peer === 'string' ? { peer } : undefined
+    const root: unknown = (to as { readonly root?: unknown }).root
+    return typeof root === 'string' ? { root } : undefined
+  }
+
   /** Work asks a peer. The ask is the work's: it is given up when the work ends, is dropped, or the gate closes. */
   const far = (
     work: number,
@@ -539,7 +551,7 @@ export const host = (ports: Ports): Host => {
     progress: ((updates: readonly unknown[]) => void) | undefined,
   ): Promise<Outcome> => {
     const peer = to === null || typeof to !== 'object' ? undefined : (to as { readonly peer?: unknown }).peer
-    if (typeof peer !== 'string') throw new Error(`work ${work}: what it asked is neither a name nor a peer`)
+    if (typeof peer !== 'string') throw new Error(`work ${work}: what it asked is neither a name, a peer nor a root`)
     return new Promise((resolve) => {
       if (closed !== undefined) {
         resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
@@ -630,7 +642,12 @@ export const host = (ports: Ports): Host => {
               ask: (to, ask, ...given) => {
                 const args = given.length > 0 ? given[0] : {}
                 const progress = given[1]
-                if (typeof to !== 'string') return far(work, to, ask, args, step, progress)
+                // A state an input started, asked so, is asked at its address, answered only if such a state runs there
+                const target = typeof to === 'string' ? to : targetOf(to)
+                if (target === undefined || (typeof target !== 'string' && 'peer' in target))
+                  return far(work, target ?? to, ask, args, step, progress)
+                const root = typeof target === 'string' ? undefined : target.root
+                const at = root ?? (target as string)
                 return new Promise((resolve) => {
                   let from = `work ${work} ask ${++asked}`
                   // A name the host makes is one no open ask has
@@ -640,7 +657,15 @@ export const host = (ports: Ports): Host => {
                     return
                   }
                   open.set(from, progress === undefined ? { resolve } : { resolve, progress })
-                  send({ kind: 'ask', to, name: ask, args, from, by: work })
+                  send({
+                    kind: 'ask',
+                    to: at,
+                    name: ask,
+                    args,
+                    from,
+                    by: work,
+                    ...(root === undefined ? {} : { root: true }),
+                  })
                 })
               },
             }),

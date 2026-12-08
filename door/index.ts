@@ -15,6 +15,7 @@ import {
   isAwaits,
   noArgs,
   type Peer,
+  type Root,
   type Prepared,
   prepared as preparedPlain,
   type Refusal,
@@ -2155,12 +2156,18 @@ const address = (to: unknown): string => {
 }
 
 /**
- * Whom a handler in a net tells or its work asks, as each is to be handed on: a name resolved, a peer's name
- * resolved, and the address a `Started` holds. A name the net says is a peer's is that peer, as `{ peer }` is. What
- * is none of these is handed on as it is, to be refused as it would be.
+ * Whom a handler tells or its work asks, as each is to be handed on: a name resolved, a peer's name resolved, and the
+ * address a `Started` holds. A name the net says is a peer's is that peer, as `{ peer }` is. In a net any other name
+ * is a state an input started, a `Root`, which a state another started at the same address is not; outside one,
+ * text is the address it spells. What is none of these is handed on as it is, to be refused as it would be.
  */
-const whom = (to: unknown, named: (name: string) => string, peers: ReadonlySet<string>): string | Peer => {
-  if (typeof to === 'string') return peers.has(to) ? { peer: named(to) } : named(to)
+const whom = (
+  to: unknown,
+  named: (name: string) => string,
+  peers: ReadonlySet<string>,
+  net: boolean,
+): string | Peer | Root => {
+  if (typeof to === 'string') return peers.has(to) ? { peer: named(to) } : net ? { root: named(to) } : named(to)
   if (to === null || to === undefined) return to as never
   /** One field, read once. What cannot be read is the kernel's to read, in a scope that fails its handler. */
   const read = (field: 'peer' | 'started'): { readonly value: unknown } | undefined => {
@@ -2188,6 +2195,8 @@ const whom = (to: unknown, named: (name: string) => string, peers: ReadonlySet<s
  */
 const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers: ReadonlySet<string>): Def => {
   const resolving = resolve ?? ((name: string): string => name)
+  // A definition in a net is given how it names; one with none is given nothing, and its text is an address
+  const net = resolve !== undefined
   /** A handler whose scope is the argument at `at`, given a scope that resolves what it tells. */
   const scoped =
     (fn: Fn, at: number): Fn =>
@@ -2206,7 +2215,7 @@ const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers
       given[at] = {
         ...scope,
         tell: (to: string | Peer | Pick<Started, 'started'>, event: AnyEvent) =>
-          scope.tell(whom(to, named, peers), event),
+          scope.tell(whom(to, named, peers, net), event),
         child: (name: string, key?: string) => Object.freeze({ started: scope.child(name, key) }),
         // Text read is an address, which no name is resolved to
         read: (to: unknown) => scope.read(address(to)),
@@ -2227,7 +2236,7 @@ const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers
       ? {}
       : {
           forward: (to) => {
-            const made = forward(whom(to, named, peers))
+            const made = forward(whom(to, named, peers, net))
             forwarded.add(made)
             return made
           },
@@ -2252,7 +2261,7 @@ const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers
         to: unknown,
         name: string,
         ...rest: [args?: unknown, progress?: (updates: readonly unknown[]) => void]
-      ): PromiseLike<unknown> => given.ask(whom(to, named, peers), name, ...rest)
+      ): PromiseLike<unknown> => given.ask(whom(to, named, peers, net), name, ...rest)
       const failing = <T>(gave: T): T => {
         if (refused !== undefined) throw refused.error
         return gave

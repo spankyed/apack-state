@@ -75,6 +75,13 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
               progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
               ask: (to, name, args, progress) =>
                 new Promise((resolve) => {
+                  // A state an input started, asked so, is asked at its address, and answered only if one runs there
+                  if (typeof to !== 'string' && 'root' in to) {
+                    const from = `asker ${++asked}`
+                    askers.set(from, resolve)
+                    if (progress !== undefined) hearing.set(from, progress)
+                    return step({ kind: 'ask', to: to.root, root: true, name, args, from, by: output.work })
+                  }
                   // A peer this host does not join is one nothing asks
                   if (typeof to !== 'string') {
                     const peer = Object.hasOwn(peers, to.peer) ? peers[to.peer] : undefined

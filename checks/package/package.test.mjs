@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import v8 from 'node:v8'
 import vm from 'node:vm'
 import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
-import { defined, given, isRefusal, state, system, windowFrame, within } from '../../package/index.ts'
+import { defined, given, isRefusal, state, stateIn, system, windowFrame, within } from '../../package/index.ts'
 import { connect, defectGuard, fromEvents, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
 import { core } from '../../core/index.ts'
@@ -1148,5 +1148,67 @@ for (const [name, kernel] of [
     await sys.send({ ref: 'p/kid' }, { type: 'INC' })
     equal(sys.read({ ref: 'p/kid' })?.data.n, 1, 'it still runs')
     equal(defects, [{ message: 'p/kid was started by p, which alone stops it, so nothing was stopped', ref: 'p/kid' }])
+  })
+
+  // holds: package.undeliverable-is-reported
+  test(`${name}: a net's name that spells a child's address reaches only a state an input started there`, async (t) => {
+    const { sys, defects, ignored } = await reaching(t, kernel)
+    const define = stateIn({ resolve: (bare) => bare })()
+    const counted = define({
+      data: { n: 0 },
+      on: { INC: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+      answers: { ASK: (_args, { data }) => data.n },
+    })
+    const via = sys.start(
+      'via',
+      define({
+        on: { TELL: (event, { tell }) => tell(event.to, { type: 'INC' }) },
+        answers: { ASK: (args, { forward }) => forward(args) },
+      }),
+    )
+    sys.start('r', counted)
+    await sys.settled()
+    const kid = { ref: 'p/kid' }
+
+    // The clean-room program: `p/kid` is a name of the net, and the state that runs there is p's child
+    await sys.send(via, { type: 'TELL', to: 'p/kid' })
+    await sys.settled()
+    equal(sys.read(kid)?.data.n, 0, 'told by the net, the child takes nothing')
+    equal(
+      defects,
+      [
+        {
+          message: 'p/kid was told INC as a state an input started, and p started it, so it was not taken',
+          ref: 'p/kid',
+        },
+      ],
+      'and the defect says so',
+    )
+    const asked = await sys.ask(via, 'ASK', 'p/kid')
+    equal(
+      asked,
+      {
+        ok: false,
+        failure: { kind: 'unavailable', message: 'p/kid was asked ASK as a state an input started, and p started it' },
+      },
+      'asked by the net, through work, the child does not answer: it is unavailable',
+    )
+
+    // A root that runs at the name is reached, told and asked
+    defects.length = 0
+    await sys.send(via, { type: 'TELL', to: 'r' })
+    equal(
+      await sys.ask(via, 'ASK', 'r'),
+      { ok: true, value: 1 },
+      'a root that runs there takes what it is told, and answers',
+    )
+    equal(defects, [])
+
+    // Where nothing runs at the name, it is as an address nothing runs at
+    await sys.send(via, { type: 'TELL', to: 'gone' })
+    await sys.settled()
+    equal([defects, ignored.length], [[], 1], 'what is told is ignored, and traced')
+    await sys.send(kid, { type: 'INC' })
+    equal(sys.read(kid)?.data.n, 1, 'and the child is still reached by its address')
   })
 }

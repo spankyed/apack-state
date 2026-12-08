@@ -587,7 +587,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.forward',
-    says: '`forward(to)` asks a state of this system or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address nor a peer is refused.',
+    says: '`forward(to)` asks a state of this system, a root or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address, a root nor a peer is refused.',
     from: 'core-kernel parity, item 6',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
@@ -915,6 +915,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'handle.root-is-a-root',
+    says: 'What is told, asked or forwarded to as `{ root }`, as a name of a net is, reaches only a state an input started that runs at that address. Where one another started runs there it reaches nothing: what is told it is a defect naming the address and its starter, and what is asked of it is `unavailable`, saying the same. Where nothing runs there it is as an address is: what is told it is ignored and what is asked of it is `unavailable`. Text reaches whatever runs at its address, as it always has. An ask given to the kernel says it is so with `root: true`, and any other value is no ask.',
+    from: 'clean-room review 6249237549 on pull request 225, and the coordinator’s decision on it',
+    needs: BEHAVIOUR,
+  },
+  {
     id: 'handle.stop-is-its-own',
     says: 'Stopping a top-level state stops it and everything it started, and nothing else.',
     from: `${GUARANTEES}, Handle semantics`,
@@ -1079,7 +1085,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.names-one-way',
-    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true`. A system runs no name as both, the states that states start included. Where a caller starts a state it is refused, and the start throws: a definition naming a state of the system or its own address as a peer, a state under the name of a peer or of one a running state’s definition says is a peer, and a peer under the name of a running state. A state another started is held to the same in the step that started it, and in each that changed it, since a state may be started again at the address another ran at: as the host takes that step it tells the runtime what the step changed that runs, and the runtime finds its definition through the `starts` of the states on its starter’s path. Its start was the step’s, so it is a defect, and the state a caller started that it runs under is stopped, with everything under it, before the host takes anything else; where one step makes several such stops, they are taken in the order the step changed what was refused under each. A tell or an ask a state makes of a peer under the name of a running state, one made in that same step included, reaches neither: a tell is a defect and an ask is `unavailable`. A state told by its address in the very step that started it is told before the system knows of it.',
+    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. Every other name of the net names a state an input started, and is told and asked as a root, so a state another started at that address is never reached by it (`handle.root-is-a-root`). What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true`. A system runs no name as both, the states that states start included. Where a caller starts a state it is refused, and the start throws: a definition naming a state of the system or its own address as a peer, a state under the name of a peer or of one a running state’s definition says is a peer, and a peer under the name of a running state. A state another started is held to the same in the step that started it, and in each that changed it, since a state may be started again at the address another ran at: as the host takes that step it tells the runtime what the step changed that runs, and the runtime finds its definition through the `starts` of the states on its starter’s path. Its start was the step’s, so it is a defect, and the state a caller started that it runs under is stopped, with everything under it, before the host takes anything else; where one step makes several such stops, they are taken in the order the step changed what was refused under each. A tell or an ask a state makes of a peer under the name of a running state, one made in that same step included, reaches neither: a tell is a defect and an ask is `unavailable`. A state told by its address in the very step that started it is told before the system knows of it.',
     from: 'apack’s 44 `tell({ peer }, …)` and 10 `broadcast` sites',
     needs: TYPES,
   },
@@ -1245,7 +1251,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.undeliverable-is-reported',
-    says: 'A system’s `send` or `stop` of an address no state could ever run at, one no input started and no state an input started declares among what it starts, is a defect naming that address, and goes no further. One of an address where a state ran or may run, while nothing runs there, is no defect: a send is ignored and a stop has finished. A stop of a state another started stops nothing and is a defect naming it and its starter.',
+    says: 'A system’s `send` or `stop` of an address no state could ever run at, one no input started and no state an input started declares among what it starts, is a defect naming that address, and goes no further. One of an address where a state ran or may run, while nothing runs there, is no defect: a send is ignored and a stop has finished. A stop of a state another started stops nothing and is a defect naming it and its starter. What a state tells, asks or forwards to by a name of its net reaches only a state an input started there: where one another started runs, a tell is a defect naming the address and its starter, and an ask is `unavailable` saying the same (`handle.root-is-a-root`).',
     from: 'owner’s decision on pull request 225',
     needs: PACKAGE,
   },

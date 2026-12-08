@@ -392,13 +392,24 @@ for (const [name, kernel] of kernels) {
       'a peer that is told never answers',
     )
     equal(asked.length, before, 'and no system is asked for it')
-    for (const nobody of [{ peer: 5 }, {}, null, 5]) {
+    for (const nobody of [{ peer: 5 }, {}, null, 5, { root: 5 }, { peer: 5, root: 's' }]) {
       const said = await got(`bad ${JSON.stringify(nobody)}`, page(nobody))
-      ok(String(said).includes('neither a name nor a peer'), `work that asks ${JSON.stringify(nobody)} has failed`)
+      ok(
+        String(said).includes('neither a name, a peer nor a root'),
+        `work that asks ${JSON.stringify(nobody)} has failed`,
+      )
     }
+    // A root's address is read once, so one that reads as text and then as something else is the text it read as
+    let reads = 0
+    const shifting = Object.defineProperty({}, 'root', { get: () => (reads++ === 0 ? 's' : 5), enumerable: true })
+    equal(
+      (await got('shifting', page(shifting))).failure?.kind,
+      'unavailable',
+      'a root read once is asked at the address it read as, where nothing runs',
+    )
     // The door reads what `child` gives as the address it holds, with or without a net, and nothing runs at `s`
     equal((await got('started', page({ started: 's' }))).failure?.kind, 'unavailable', 'it asks the address it holds')
-    // A definition the door did not make has its work asked as it is, and that is neither a name nor a peer
+    // A definition the door did not make has its work asked as it is, and that is neither a name, a peer nor a root
     const raw = define({
       data: { got: null },
       loads: {
@@ -408,7 +419,10 @@ for (const [name, kernel] of kernels) {
         },
       },
     })
-    ok(String(await got('raw', raw)).includes('neither a name nor a peer'), 'so work that asks one there has failed')
+    ok(
+      String(await got('raw', raw)).includes('neither a name, a peer nor a root'),
+      'so work that asks one there has failed',
+    )
     equal([window.defects, backend.defects, faults], [[], [], []], 'with no defect, and no fault')
   })
 

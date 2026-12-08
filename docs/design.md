@@ -516,7 +516,7 @@ Settled in it, each a claim in [claims.md](claims.md):
   two-phase answer's is.
 - **`forward(to)` answers with another's answer**: it awaits work that asks `to` the same name with the same
   arguments, and answers with the outcome, a refusal kept with its kind and what it carries. What is neither an
-  address nor a peer fails the handler.
+  address, a root nor a peer fails the handler.
 - **The log says where each handler's input came from.** An entry names, by its place, the entry of the handler that
   raised, told or reported what it handled in the same step (`cause`). An event or an ask may be given an `origin`,
   which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: a
@@ -646,8 +646,8 @@ contract's definition back, having checked it. The shape says the fields of each
   value that holds the address as `started`, which a field may hold, an event may carry and any handler may tell, and
   it gives the same value whether the state has a net or not. Text is a name in a net, whoever is handed it and
   however it is spelled, so at the door the two are told apart by what they are and never by how they read. At run
-  time a name is handed to the kernel as the address it spells, so a name of the net that spells a child's address
-  reaches the child, as the boundary below says. Only `child` makes
+  time a name is handed to the kernel as a `{ root }` at the address it spells, so a name of the net that spells a
+  child's address never reaches the child, as the boundary below says. Only `child` makes
   one: its type has a key no handler can write. Where the shape says what the state starts, the address is typed as
   that state, by the shape alone, `Started<shape, events, asks, name>`: what is told it is held to its events, what
   work asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape
@@ -660,16 +660,22 @@ contract's definition back, having checked it. The shape says the fields of each
     system's `tell(handle, …)`). Text that spells a child's address is taken too, and reaches that child, held to
     nothing: what it is told is not held to the child's events, and reading it gives any value. A program that means
     a child's address as text writes `child('kid').started`.
-  - In a net, text is a name of the net. A net's names are text, so one may spell a child's address, `'p/kid'`, and
-    a definition held to that net tells, asks and forwards to it by that name, typed by what the net says of it, not
-    by the shape that started the child. At run time it reaches whatever runs at that address, the child included,
-    on both kernels and with no defect: a tell carries an address, and a kernel cannot tell a name of the net from a
-    child's address. Names holding a `/` are not refused, because apack's are `<packId>/<featureId>`. What does hold
-    is the kernels': no state an input starts runs under or over a running state, so a name an input started is
-    never a running child's address. It is a defect, "`q` and `q/kid` would share the addresses under one of them",
-    or "`p/kid`: a state runs there already".
-  - At run time the door adds no refusal. Text is handed to the kernel as it is, which takes it as the address it
-    spells. A tell to an address nothing runs at is ignored and traced, and an ask of one is `unavailable`.
+  - In a net, text is a name of the net, and a name of the net reaches a root, a state an input started, and nothing
+    else. A net's names are text, so one may spell a child's address, `'p/kid'`, and a definition held to that net
+    tells, asks and forwards to it by that name, typed by what the net says of it. The door hands the kernel each
+    such name as a target of its own, `{ root: 'p/kid' }`, which both kernels deliver only to a state an input
+    started that runs at that address. Where a state another started runs there, a tell is a defect, "`p/kid` was
+    told SEE as a state an input started, and `p` started it, so it was not taken", and an ask, the work's or a
+    `forward`'s, is `unavailable` saying the same; the child takes nothing. A root is never started under or over a
+    running state, "`q` and `q/kid` would share the addresses under one of them" or "`p/kid`: a state runs there
+    already", so a name an input started is never a running child's address, and what reaches a child by a net's
+    name is only ever a name an input has not started. The kernel does not fall back to the child because the
+    contract says whom a name means: text alone cannot, and a name that reached a child silently would be a
+    different state from the one the net types it as. Names holding a `/` are not refused, because apack's are
+    `<packId>/<featureId>`, each a root an input started, so its text reaches what it always reached.
+  - At run time the door adds no refusal of its own. Outside a net, text is handed to the kernel as it is, which
+    takes it as the address it spells; in a net, as a root. A tell to an address nothing runs at is ignored and
+    traced, and an ask of one is `unavailable`, whichever it was handed as.
   - On a program's side, `sys.child` and a window's `child` give a child's handle typed by the shape that started
     it, and `sys.at(address(…), of)` one typed by the definition `of` names, which `stop` does not compile with.
     Text reaches a child there too, by three routes, each typed by the caller: a handle is any `{ ref }`, its brand
@@ -984,7 +990,8 @@ What it reads:
   it is. A load that asks, `load(to, ASK, { … })`, however often it asks again and however many keys it reads at once,
   is an ask edge, and its `done` moves as any load's does. What `child` gives is the address of a state this one
   started, told and forwarded to as one, and a `read` of it is no edge. In a net, a name its `peers` lists is a peer's,
-  told and asked bare as by `{ peer }`. `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
+  told and asked bare as by `{ peer }`, and every other name is a root's, told and asked as by `{ root }`.
+  `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
   and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
   whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose
@@ -1147,8 +1154,15 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **Addresses are compared by what they hold.** `child` makes a value each time it is asked, so two of one state
   are equal by `started` and not by `===`. One value for each address would hold only for as long as nothing
   copied it, and what an event carries to another system is a copy.
-- **What is told is an address or a peer, and anything else fails the handler.** A kernel took whatever was not
-  text as a peer and sent to no name.
+- **What is told is an address, a root or a peer, and anything else fails the handler.** A kernel took whatever was
+  not text as a peer and sent to no name.
+- **A root is a target of its own, `{ root }`, and reaches only a state an input started.** A net's name is text,
+  which may spell the address of a state another started; handed to the kernel as text it reached that state, which
+  the net types as a different one, and nothing said so. Handed as a root, the kernel holds it to the state an input
+  started there: a tell to a state another started is a defect naming the address and its starter, and an ask is
+  `unavailable` saying the same. The kernel decides it, since only the kernel knows who started what runs at an
+  address; the door decides only that a net's name is a root. apack's names are each a feature an input started, so
+  what they reach is unchanged (`handle.root-is-a-root`).
 - **A name `resolve` refuses fails the work that asked it, as it fails a handler.** A name there is none of is a
   mistake in the definition and no way an ask ends, so it is not an outcome work could take a fallback from: the
   ask throws, and work that catches it has failed all the same once it ends. An ask that was made always ends

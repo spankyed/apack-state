@@ -904,7 +904,7 @@ export const edges: readonly Case[] = [
           equal([b.read('s')?.data, of(out, 'send')], [{ n: 0 }, []], 'so nothing it did is kept or sent')
         }
       }
-      // Whom it tells is an address or a peer, each text
+      // Whom it tells is an address, a peer or a root, each text
       const nobody: readonly unknown[] = [
         undefined,
         null,
@@ -914,6 +914,9 @@ export const edges: readonly Case[] = [
         { peer: 5 },
         { peer: undefined },
         { started: 's' },
+        { root: 5 },
+        { root: undefined },
+        { peer: 5, root: 's' },
       ]
       for (const [at, to] of nobody.entries()) {
         misuse = ({ tell }) => tell(to as never, { type: 'SEE' })
@@ -921,7 +924,7 @@ export const edges: readonly Case[] = [
         equal(
           [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'send')],
           [['threw'], 1, []],
-          `telling what is neither an address nor a peer, the ${at + 1}th of them, fails the handler, and sends nothing`,
+          `telling what is neither an address, a peer nor a root, the ${at + 1}th of them, fails the handler, and sends nothing`,
         )
         equal([b.read('s')?.data, seen], [{ n: 0 }, []], 'so nothing it did is kept, and no state is told')
       }
