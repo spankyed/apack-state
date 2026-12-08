@@ -227,6 +227,13 @@ export const window = stateIn<WindowNet>({ peers: { notes: true } })<{}, { type:
           ['surface:notes', 'notes', 'SAVE'],
         ],
       )
+      // A net whose `peers` may be left out names its peers all the same.
+      const [optional] = compiled(`
+type Net = { here: {}; peers?: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
+export const g = stateIn<Net>({ peers: { audit: true } })<{}, { type: 'GO' }>()({
+  on: { GO: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})`)
+      deepStrictEqual(edges(optional!), ['tell peer audit LOG'])
     },
   ],
 ])
