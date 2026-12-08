@@ -750,3 +750,24 @@ export const started = [
     }),
   }),
 ]
+
+// An `each` written `undefined` is no `each`: one view, or one read, as one with none
+// holds: reconcile.from-narrows-args
+export const eachUndefined = [
+  define({
+    data,
+    follows: (follow) => ({
+      one: follow({ feature: 'items', view: 'all', each: undefined, updated: () => {} }),
+    }),
+    loads: (load) => ({
+      one: load({ each: undefined, work: () => 1, done: (_ended, scope) => void scope }),
+    }),
+  }),
+  define({
+    data,
+    loads: (load) => ({
+      // @ts-expect-error so it has no key to read
+      one: load({ each: undefined, work: () => 1, done: (_ended, { key }) => void key }),
+    }),
+  }),
+]

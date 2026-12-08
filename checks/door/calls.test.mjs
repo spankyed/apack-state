@@ -1,11 +1,12 @@
 // What the door's builders of calls and timers hand a kernel, on both kernels: a timer of each kind with and without
 // options, a call's handlers given what it was called with or nothing, and a call written as an ask, whose `done` is
-// given how the ask ended.
+// given how the ask ended. An `args` that is no function, a call's or any declaration's, is handed on to be refused.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, ok } from 'node:assert'
+import { deepStrictEqual as equal } from 'node:assert'
 import { test } from 'node:test'
 import { bench, of, only } from '../../conformance/bench.ts'
+import { define } from '../../contract/index.ts'
 import { state } from '../../door/index.ts'
 import { host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
@@ -102,6 +103,7 @@ for (const [name, kernel] of kernels) {
   })
 
   test(`${name}: what is no table of options, or not where the builder reads it, is handed on to the kernel, which refuses it`, () => {
+    const started = []
     for (const [what, build] of [
       ['a timer', { arms: ({ single }) => ({ t: single(5) }) }],
       ['a call', { calls: ({ single }) => ({ c: single(5) }) }],
@@ -111,8 +113,73 @@ for (const [name, kernel] of kernels) {
     ]) {
       const b = bench(kernel)
       const out = b.start('s', state()(build))
-      ok(b.read('s') === undefined && of(out, 'defect').length === 1, `${what} is not started`)
+      if (b.read('s') !== undefined || of(out, 'defect').length !== 1) started.push(what)
     }
+    equal(started, [], 'none of them is started')
+  })
+
+  /**
+   * Each kind of declaration that takes an `args`, given everything else it needs, so that what `args` is decides
+   * alone whether it is refused.
+   */
+  const declaring = [
+    ['a call', (args) => ({ calls: ({ single }) => ({ c: single({ args, work: () => {} }) }) })],
+    ['an ask', (args) => ({ calls: ({ single }) => ({ c: single('svc', 'GET', { args, done: () => {} }) }) })],
+    [
+      'a follow',
+      (args) => ({ follows: (follow) => ({ f: follow({ feature: 'f', view: 'v', args, updated: () => {} }) }) }),
+    ],
+    ['a load', (args) => ({ loads: (load) => ({ l: load({ args, work: () => {}, done: () => {} }) }) })],
+    ['a load that asks', (args) => ({ loads: (load) => ({ l: load('svc', 'GET', { args, done: () => {} }) }) })],
+    ['a start', (args) => ({ starts: (start) => ({ c: start({ state: state()({}), args }) }) })],
+  ]
+
+  test(`${name}: an args that is no function, null among them, is handed on to the kernel, which refuses it for that`, () => {
+    const wrong = []
+    for (const [what, build] of declaring) {
+      // `null` is a value, and no function, where `undefined` alone is none
+      for (const args of [5, null]) {
+        const b = bench(kernel)
+        const defects = of(b.start('s', state()(build(args))), 'defect')
+        if (b.read('s') !== undefined || defects.length !== 1 || !/\bargs\b/.test(defects[0].message))
+          wrong.push([what, args, defects.map((defect) => defect.message)])
+      }
+    }
+    equal(wrong, [], 'each is not started, and the one defect is its args')
+  })
+
+  test(`${name}: the same declarations, with args written undefined or a function, are started`, () => {
+    const wrong = []
+    for (const [what, build] of declaring) {
+      for (const [how, args] of [
+        ['undefined', undefined],
+        ['a function', () => ({})],
+      ]) {
+        const b = bench(kernel)
+        const defects = of(b.start('s', state()(build(args))), 'defect')
+        if (b.read('s') === undefined || defects.length !== 0) wrong.push([what, how, defects.map((d) => d.message)])
+      }
+    }
+    equal(wrong, [], 'each is started, with no defect')
+  })
+
+  test(`${name}: a start and a follow declared with args written undefined, not through the door, are asked with {}`, () => {
+    const kid = define({ data: { n: 0 } })
+    const b = bench(kernel)
+    const out = b.start(
+      'p',
+      define({
+        starts: { k: { state: kid, args: undefined } },
+        follows: { rows: { feature: 'f', view: 'v', args: undefined, updated: () => {} } },
+      }),
+    )
+    equal(of(out, 'defect'), [], 'with no defect')
+    equal(plain(b.read('p/k')?.data), { n: 0 }, 'p/k is started, given {}, which a start takes as the fields it gives')
+    equal(
+      of(out, 'follow').map(({ view, args }) => [view, args]),
+      [['v', {}]],
+      'and the view is followed with {}',
+    )
   })
 
   test(`${name}: a call's handlers are given what it was called with, under input, or nothing`, () => {
@@ -178,7 +245,40 @@ for (const [name, kernel] of kernels) {
           { ok: false, failure },
         ],
       ],
-      'an ask called with nothing asks with no args, and its done is given the answer, or the work’s failure as the ask’s',
+      'an ask called with nothing asks with {}, and its done is given the answer, or the work’s failure as the ask’s',
+    )
+  })
+
+  test(`${name}: the work of a call of the state's own, called with nothing, is given nothing, where an ask's asks with {}`, async () => {
+    const inputs = []
+    const h = host({
+      kernel,
+      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      clock: { now: () => 0, after: () => () => {} },
+    })
+    h.start(
+      's',
+      state()({
+        calls: ({ single }) => ({
+          own: single({ work: (input) => void inputs.push(['own', input]) }),
+          written: single({ args: undefined, work: (input) => void inputs.push(['written', input]) }),
+        }),
+        on: {
+          OWN: (_event, { call }) => call('own'),
+          WRITTEN: (_event, { call }) => call('written'),
+        },
+      }),
+    )
+    await h.send('s', { type: 'OWN' })
+    await h.send('s', { type: 'WRITTEN' })
+    await h.settled()
+    equal(
+      inputs,
+      [
+        ['own', undefined],
+        ['written', undefined],
+      ],
+      'its work is handed undefined, its args left out or written undefined',
     )
   })
 

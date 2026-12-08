@@ -135,8 +135,8 @@ export const reconcile: readonly Case[] = [
       equal(running(b), ['s', 's/kid'], 'entering the state that declares it starts it')
       equal(
         of(entered, 'follow').map(({ ref, feature, view, args }) => ({ ref, feature, view, args })),
-        [{ ref: 's', feature: 'notes', view: 'all', args: undefined }],
-        'follows its view, given nothing where it declares no args',
+        [{ ref: 's', feature: 'notes', view: 'all', args: {} }],
+        'follows its view, given an empty table where it declares no args',
       )
       equal(
         of(entered, 'launch').map((launch) => [launch.ref, launch.input]),

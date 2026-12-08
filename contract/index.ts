@@ -243,12 +243,13 @@ export interface WorkScope extends Signalled {
   /**
    * Asks a state of this system, or a peer of it that answers. The ask is given up when this work ends or is
    * dropped. A peer nothing asks is `unavailable`, as a state nothing runs is. `progress` is handed what the
-   * answering work reports, in the order it was reported, until the ask has ended.
+   * answering work reports, in the order it was reported, until the ask has ended. Asked with no `args` at all, it
+   * asks with `{}`; what is given, `undefined` included, is handed on as it is.
    */
   readonly ask: (
     to: string | Peer,
     name: string,
-    args: unknown,
+    args?: unknown,
     progress?: (updates: readonly unknown[]) => void,
   ) => PromiseLike<Outcome>
   /**
@@ -640,6 +641,13 @@ export const define = <D extends Def>(def: D): D => {
 
 /** Whether `define` built this definition. */
 export const defined = (def: unknown): boolean => typeof def === 'object' && def !== null && built().has(def)
+
+/**
+ * Whether a declaration's `args` is no function at all: left out, or written `undefined`, which are one thing here.
+ * Every form that asks where a declaration has none asks with `{}`, and each tells that by this, so none of them can
+ * read the key where another reads the value. What is anything else, a function or not, is the declaration's.
+ */
+export const noArgs = (args: unknown): args is undefined => args === undefined
 
 // ---- What a kernel is given ----
 

@@ -19,6 +19,7 @@ import {
   type Declared,
   type Def,
   defined,
+  noArgs,
   type Exit,
   type Follows,
   forwarding,
@@ -2362,11 +2363,19 @@ const declarationOf = (w: Working, d: Decl): { declared: Declared; data: Data; w
   return { declared, data: visible(r, depth), where: whereOf(d.ref, r.path.slice(0, depth)), depth }
 }
 
+/**
+ * What a view or a state is asked for with where its declaration has no `args`: an empty table, as every asker that
+ * leaves its arguments out hands one. A read with none is its own work's, and is given nothing. What an ask is given
+ * is the asker's to say, `undefined` included, and is handed on as it was given.
+ */
+const DECLARED_NO_ARGS = Object.freeze({})
+
 /** What a declaration asks for under one key, or `undefined` where its args asks for nothing. It throws what args does. */
 const askFor = (d: Decl, declared: Declared, data: Data, key: string | undefined): Wanted[number] | undefined => {
   const given = declared.args
-  const args = given === undefined ? (d.kind === 'starts' ? {} : undefined) : given(data, key)
-  if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
+  const none = noArgs(given)
+  const args = none ? (d.kind === 'loads' ? undefined : DECLARED_NO_ARGS) : given(data, key)
+  if (!none && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (d.kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
   freeze(args)

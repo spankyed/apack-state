@@ -193,6 +193,8 @@ What a system adds for a program, each held by a claim:
   declares none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net
   takes any name. A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a
   net is a `System` for whatever takes one.
+- **A net's `peers` may be written optional.** The names it declares are its peers all the same, for a system as for
+  `stateIn` and every form that tells or asks a peer, as `legacy` took them.
 - **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
   step is run inside, the frame, a peer that is a function, what is told the system closed, and in the testing kit
   what a wait asks, how a run makes its events, what it is set up with and what holds after each step, and what a
@@ -662,7 +664,20 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   asks `to` with what `args` made. `done` is handed how the ask ended, the answer or the refusal, typed by the ask,
   rather than work that ended with an ask that ended. `progress` is handed what the answer reports, which the
   contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
-  live. `args` is required unless the ask takes nothing.
+  live. Every form that asks takes one rule for leaving its arguments out, a load that asks, work's `ask`, a call
+  that asks, a follow and a program's `sys.ask` alike: they may be left out where `{}` is a value of them, as of an
+  object whose every field may be left out, or where they are `undefined` or `void` and nothing else, and are
+  written everywhere else. Left out, the asker hands `{}`: the door where a load's or a call's `args` is no function
+  or its `ask` was given no argument, the kernel where a follow's `args` is none, and the package where `sys.ask` was
+  given none. A declaration's `args` written `undefined` is no function, as one left out is, and its ask is made with
+  `{}`, where `undefined` written as what work's `ask` or `sys.ask` asks with is a value, and is handed on as it was
+  written, on both kernels and across a net. Every form reads a declaration's `args` by its value, through one test
+  (`noArgs`, the contract's), so none can read the key where another reads the value. `undefined` is written only
+  where the arguments take it, and `void` among them is written as `undefined`. So what an answer is handed is a
+  value of its arguments, but for one: arguments that are `undefined` or `void` alone are handed `{}` where they were
+  left out, as `legacy` handed them, since nothing at run time knows the type an answer declared. A union of either
+  with anything else, an object or text, is written, since `{}` is a value of neither. A read's own work asks
+  nothing, and is given nothing, as is the work of a call of the state's own called with nothing.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each

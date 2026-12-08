@@ -1,7 +1,7 @@
 // What an author is handed of data cannot be written, at any depth, and what was read can be handed on as it is. Each
 // refusal is under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state, stateIn, type Read } from '../door/index.ts'
+import { answered, state, stateIn, type Read } from '../door/index.ts'
 import type { Handle, System } from '../runtime/index.ts'
 import { vueBinding } from '../package/vue.ts'
 
@@ -458,4 +458,41 @@ export const initialRead = [
   }),
   // @ts-expect-error and what a reader is shown of a state with no states inside it is frozen as any other
   () => sys.read(flat)?.data.items.push('x'),
+]
+
+// A move gives the state it enters what was read as it is: a list read from data is given to a state that takes it,
+// from a handler, from an answer that moves, and from the step an answer's awaited work ends in
+type Moved = { data: { items: string[] }; states: { open: {}; done: { given: { snapshot: string[] } } } }
+type MoveAsks = { FINISH: { args: {}; answer: 'done' }; LATER: { args: {}; answer: 'done' } }
+// holds: data.read-only-through
+export const movedWith = [
+  state<Moved, { type: 'CLOSE' }, MoveAsks>()({
+    data: { items: [] },
+    initial: 'open',
+    states: {
+      open: {
+        on: { CLOSE: (_event, { data }) => ({ at: 'done', data: { snapshot: data.items } }) },
+        answers: {
+          FINISH: (_args, { data }) => answered('done' as const, { at: 'done', data: { snapshot: data.items } }),
+          LATER: (_args, { awaits }) =>
+            awaits(
+              async () => 1,
+              (_value, { data }) => answered('done' as const, { at: 'done', data: { snapshot: data.items } }),
+            ),
+        },
+      },
+      done: { data: { snapshot: given } },
+    },
+  }),
+  state<Moved, { type: 'CLOSE' }>()({
+    data: { items: [] },
+    initial: 'open',
+    states: {
+      open: {
+        // @ts-expect-error and what it gives is still what the state entered takes
+        on: { CLOSE: (_event, { data }) => ({ at: 'done', data: { snapshot: data.items.length } }) },
+      },
+      done: { data: { snapshot: given } },
+    },
+  }),
 ]

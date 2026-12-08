@@ -15,6 +15,7 @@ import {
   isAnswered,
   isPrepared,
   type Next,
+  noArgs,
   prepared,
   type Signal,
   type WorkScope,
@@ -331,12 +332,14 @@ export const forms = (def: Def): Def => formsOf(def as Table, '', def) as Def
  */
 export const askLoad = (to: unknown, name: string, options: Table): Table => {
   const { done, progress, ...rest } = options
+  // One whose `args` is no function, left out or written `undefined`, asks with `{}`, as every form that has none does
+  const given = noArgs(options['args']) ? (): unknown => ({}) : (input: unknown): unknown => input
   return {
     ...rest,
     work: (input: unknown, scope: WorkScope) =>
       progress === undefined
-        ? scope.ask(to as string, name, input)
-        : scope.ask(to as string, name, input, (updates) => {
+        ? scope.ask(to as string, name, given(input))
+        : scope.ask(to as string, name, given(input), (updates) => {
             for (const update of updates) scope.progress(update)
           }),
     // What is no function is handed on as it is, for the kernel to refuse

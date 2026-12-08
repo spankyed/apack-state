@@ -1524,3 +1524,89 @@ export const declaredOnce = [
     },
   }),
 ]
+
+// A call's own work reports only where its state declares what it reports, single, for each key and many alike
+type Quiet = { data: { n: number }; calls: { run: 'single'; runEach: 'each'; runMany: 'many' } }
+// holds: call.built-by-kind
+export const quietWork = [
+  state<Quiet>()({
+    data: { n: 0 },
+    calls: ({ single, each, many }) => ({
+      run: single({ work: () => 1, done: () => {} }),
+      runEach: each({ work: () => 1, done: () => {} }),
+      runMany: many({ work: () => 1, done: () => {} }),
+    }),
+  }),
+  state<Quiet>()({
+    data: { n: 0 },
+    calls: ({ single, each, many }) => ({
+      // @ts-expect-error work whose state declares no progress has none to report
+      run: single({ work: (_input, { progress }) => (progress(1), 1), done: () => {} }),
+      // @ts-expect-error for each key
+      runEach: each({ work: (_input, { progress }) => (progress(1), 1), done: () => {} }),
+      // @ts-expect-error nor many at once
+      runMany: many({ work: (_input, { progress }) => (progress(1), 1), done: () => {} }),
+    }),
+  }),
+]
+
+// Sibling states that share a timer of one kind show it as one, armed or not
+// holds: publish.in-flight-typed
+export const sharedArmed = (shown: Shown<SameKindArms>): boolean => {
+  const armed = shown.armed.retry
+  // @ts-expect-error it is armed or not, and nothing else
+  armed satisfies number
+  return armed
+}
+
+// An ask that is called reports with what it was called with, and a bare one has nothing it was called with
+type Reporting = {
+  SAVE: { args: { message: string }; answer: string; progress: number }
+  FLUSH: { args: {}; answer: string; progress: number }
+}
+type ReportingNet = { here: { svc: { events: never; asks: Reporting } }; peers: {}; views: {} }
+type ReportingShape = {
+  data: { n: number }
+  calls: { save: { single: { message: string } }; flush: 'single'; burst: 'many'; byKey: 'each' }
+}
+// holds: call.built-by-kind
+export const askedProgress = [
+  stateIn<ReportingNet>()<ReportingShape>()({
+    data: { n: 0 },
+    calls: ({ single, each, many }) => ({
+      save: single('svc', 'SAVE', {
+        progress: (update, { input, data }) => ({ data: { n: data.n + update + input.message.length } }),
+        done: () => {},
+      }),
+      flush: single('svc', 'FLUSH', {
+        progress: (update, { data }) => ({ data: { n: data.n + update } }),
+        done: () => {},
+      }),
+      // Calling one in flight ignores it or restarts it, and how many may run at once is a number, for an ask too
+      burst: many('svc', 'FLUSH', { concurrency: 2, done: () => {} }),
+      byKey: each('svc', 'FLUSH', { whenPending: 'restart', concurrency: 2, done: () => {} }),
+    }),
+  }),
+  stateIn<ReportingNet>()<ReportingShape>()({
+    data: { n: 0 },
+    calls: ({ single, each, many }) => ({
+      save: single('svc', 'SAVE', { done: () => {} }),
+      // @ts-expect-error a bare call has nothing it was called with to read where it reports
+      flush: single('svc', 'FLUSH', { progress: (_update, { input }) => void input, done: () => {} }),
+      // @ts-expect-error an ask called many at once is never in flight to be called again
+      burst: many('svc', 'FLUSH', { whenPending: 'restart', done: () => {} }),
+      // @ts-expect-error how many asks may run at once is a number
+      byKey: each('svc', 'FLUSH', { concurrency: '2', done: () => {} }),
+    }),
+  }),
+  stateIn<ReportingNet>()<ReportingShape>()({
+    data: { n: 0 },
+    calls: ({ single, each, many }) => ({
+      // @ts-expect-error and calling an ask in flight one at a time ignores it or restarts it
+      save: single('svc', 'SAVE', { whenPending: 'queue', done: () => {} }),
+      flush: single('svc', 'FLUSH', { whenPending: 'ignore', done: () => {} }),
+      burst: many('svc', 'FLUSH', { done: () => {} }),
+      byKey: each('svc', 'FLUSH', { done: () => {} }),
+    }),
+  }),
+]
