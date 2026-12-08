@@ -1,7 +1,7 @@
 // The runtime: a system, which is the host on the store, the clock and the transport it is given, with the states
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
-import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
+import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit, Value } from '../contract/index.ts'
 import {
   peersOf,
   type AllStarts,
@@ -207,39 +207,40 @@ export interface System {
 export const address = (ref: string, name: string, key?: string): string =>
   key === undefined ? `${ref}/${name}` : `${ref}/${name}/${key.replaceAll('%', '%25').replaceAll('/', '%2F')}`
 
-/** The states a definition starts, by the name each is started under, from every state of it, however deep. */
-const startsOf = (
-  def: unknown,
-): readonly (readonly [string, { readonly state: unknown; readonly each: boolean }])[] => {
-  if (typeof def !== 'object' || def === null) return []
-  const { starts, states } = def as { readonly starts?: unknown; readonly states?: unknown }
-  const own =
+/** What a definition starts on the path `at` its state is on: the root's and each active state's, by name. */
+const startsOn = (def: unknown, at: string): readonly (readonly [string, Table])[] => {
+  const tables: unknown[] = []
+  let state: unknown = def
+  for (const name of ['', ...(at === '' ? [] : at.split('.'))]) {
+    if (name !== '') state = ((state as { readonly states?: Table } | undefined)?.states ?? {})[name]
+    if (typeof state !== 'object' || state === null) break
+    tables.push((state as { readonly starts?: unknown }).starts)
+  }
+  return tables.flatMap((starts) =>
     typeof starts === 'object' && starts !== null
       ? Object.entries(starts).flatMap(([name, entry]) =>
-          typeof entry === 'object' && entry !== null
-            ? [[name, { state: (entry as Table).state, each: (entry as Table).each !== undefined }] as const]
-            : [],
+          typeof entry === 'object' && entry !== null ? [[name, entry as Table] as const] : [],
         )
-      : []
-  const inside = typeof states === 'object' && states !== null ? Object.values(states).flatMap(startsOf) : []
-  return [...own, ...inside]
+      : [],
+  )
 }
 
 /**
- * The definition a state another started runs, found by its address from the definition of the state it is under:
- * the rest of its address is a name that state starts, a key where it starts one for each, and so on down.
+ * The definition a state another started runs, found by its address from the definition of the state `base` it is
+ * under: a name holds no `/`, so the rest of its address is a name that state starts on the path it is on, a key
+ * after it where it starts one for each, and so on down.
  */
-const startedAt = (def: unknown, rest: string): unknown => {
-  for (const [name, entry] of startsOf(def)) {
-    if (rest === name && !entry.each) return entry.state
-    if (!rest.startsWith(`${name}/`)) continue
-    const after = rest.slice(name.length + 1)
-    const below = entry.each ? after.split('/').slice(1).join('/') : after
-    if (entry.each && !after.includes('/')) return entry.state
-    const found = startedAt(entry.state, below)
-    if (found !== undefined) return found
-  }
-  return undefined
+const startedAt = (def: unknown, base: string, rest: string, read: (ref: string) => Value | undefined): unknown => {
+  const cut = rest.indexOf('/')
+  const name = cut < 0 ? rest : rest.slice(0, cut)
+  const entry = startsOn(def, read(base)?.at ?? '').find(([one]) => one === name)?.[1]
+  if (entry === undefined) return undefined
+  const here = `${base}/${name}`
+  if (entry.each === undefined) return cut < 0 ? entry.state : startedAt(entry.state, here, rest.slice(cut + 1), read)
+  if (cut < 0) return undefined
+  const after = rest.slice(cut + 1)
+  const next = after.indexOf('/')
+  return next < 0 ? entry.state : startedAt(entry.state, `${here}/${after.slice(0, next)}`, after.slice(next + 1), read)
 }
 
 type Table = Readonly<Record<string, unknown>>
@@ -317,7 +318,7 @@ export const runtime =
           defect({ message: `${feature} ${view} is followed, and nothing serves a view` })
           return () => {}
         },
-        started: (refs) => refs.flatMap(admit),
+        runs: (refs) => refs.flatMap(admit),
         defect,
         ...(options.trace === undefined ? {} : { trace: options.trace }),
         ...(options.log === undefined ? {} : { log: options.log }),
@@ -360,15 +361,16 @@ export const runtime =
       h.start(ref, state, given[0] as Data | undefined, owner)
     }
     /**
-     * A state another started is held to the same as it begins to run, in the step that started it. Its start was
-     * that step's, so it cannot be refused: it is a defect, and the state a caller started that it is under is
-     * stopped, before anything else is taken. What it gives is that state, or nothing where it may run.
+     * A state another started is held to the same in each step that changed it, the one that started it first among
+     * them, since a state may be started again at the address another ran at. Its start was that step's, so it
+     * cannot be refused: it is a defect, and the state a caller started that it is under is stopped, before anything
+     * else is taken. What it gives is that state, or nothing where it may run.
      */
     const admit = (ref: string): readonly string[] => {
       // A state a caller started is under none that runs: it was held to this as it was started
       const top = [...begun.keys()].find((one) => ref.startsWith(`${one}/`) && running(one))
       if (top === undefined) return []
-      const state = startedAt(begun.get(top), ref.slice(top.length + 1))
+      const state = startedAt(begun.get(top), top, ref.slice(top.length + 1), h.ahead)
       const refused = both(ref, state)
       if (refused === undefined) {
         listing.set(ref, typeof state === 'object' && state !== null ? peersOf(state) : [])

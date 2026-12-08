@@ -105,10 +105,11 @@ export interface Outside {
   /** Follows a view of the store, handing its rows to `rows` each time it has them. It gives a way to stop. */
   readonly view?: (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
   /**
-   * The addresses a step began to run, a caller's starts and a state's alike, told as the step is taken and before
-   * anything else is. Each address it gives back is stopped next, before the host takes any other input.
+   * The addresses a step changed that run after it, told as the step is taken and before anything else is: those it
+   * began to run among them, a caller's starts and a state's alike, and one it started again at an address it ran
+   * at. Each address it gives back is stopped next, before the host takes any other input.
    */
-  readonly started?: (refs: readonly string[]) => readonly string[] | undefined
+  readonly runs?: (refs: readonly string[]) => readonly string[] | undefined
   readonly defect?: (defect: { readonly message: string; readonly ref?: string; readonly error?: unknown }) => void
   readonly trace?: (about: string, line: string) => void
   /** A step's log, and the step of another system that caused it where one did. */
@@ -730,14 +731,11 @@ export const host = (ports: Ports): Host => {
       watch.after?.()
       return
     }
-    const was = config
     config = stepped.config
     const published = stepped.outputs.find((one) => one.kind === 'publish')
-    if (outside.started !== undefined && published?.kind === 'publish') {
-      const begun = published.changed.filter(
-        (ref) => kernel.read(was, ref) === undefined && kernel.read(config, ref) !== undefined,
-      )
-      const stopping = begun.length === 0 ? undefined : safe('started', () => outside.started?.(begun))
+    if (outside.runs !== undefined && published?.kind === 'publish') {
+      const runs = published.changed.filter((ref) => kernel.read(config, ref) !== undefined)
+      const stopping = runs.length === 0 ? undefined : safe('runs', () => outside.runs?.(runs))
       // Ahead of whatever is waiting, last first, so that they are taken in the order given
       for (const ref of [...(stopping ?? [])].reverse()) waiting.unshift(() => take({ kind: 'stop', ref }))
     }

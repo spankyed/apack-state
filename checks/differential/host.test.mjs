@@ -1375,3 +1375,42 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 }
+
+for (const [name, kernel] of kernels) {
+  test(`${name}: the host tells what a step changed that runs as it takes the step, and stops what it is given back`, async () => {
+    let commit = 0
+    const store = {
+      watermark: false,
+      unit: (run) => ((commit += 1), run()),
+      committed: () => commit,
+      durable: () => commit,
+      watch: () => () => {},
+    }
+    const told = []
+    const h = host({
+      kernel,
+      store,
+      clock: { now: () => 0, after: () => () => {} },
+      outside: { runs: (refs) => (told.push([...refs].sort()), refs.includes('s/kid/c') ? ['s'] : undefined) },
+    })
+    const kid = define({ data: { n: 0 }, on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) } })
+    const state = define({
+      data: { keys: ['a', 'b'], n: 0 },
+      starts: { kid: { from: ['keys'], each: (data) => data.keys, state: kid } },
+      on: { KEYS: (event) => ({ data: { keys: event.keys } }), PUT: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+    })
+    h.start('s', state)
+    h.send('s', { type: 'PUT' })
+    h.send('s/kid/a', { type: 'INC' })
+    h.send('s', { type: 'KEYS', keys: ['a'] })
+    h.send('s', { type: 'KEYS', keys: ['a', 'c'] })
+    await h.settled()
+    equal(
+      told,
+      [['s', 's/kid/a', 's/kid/b'], ['s'], ['s/kid/a'], ['s'], ['s', 's/kid/c']],
+      'what began, what changed, and nothing that stopped',
+    )
+    equal(h.read('s'), undefined, 'and what it gave back was stopped')
+    h.close('done')
+  })
+}

@@ -1150,7 +1150,11 @@ for (const [name, kernel] of kernels) {
   test(`${name}: no state is started under a name a running state another started says is a peer`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const inner = stateIn({ peers: { x: true } })()({ data: {} })
-    const kid = state()({ data: {}, starts: (start) => ({ inner: start({ state: inner }) }) })
+    const kid = stateIn({ peers: { y: true } })()({
+      data: {},
+      initial: 'on',
+      states: { on: { starts: (start) => ({ inner: start({ state: inner }) }) } },
+    })
     const parent = sys.start(
       'parent',
       state()({ data: { ids: ['a'] }, starts: (start) => ({ kids: start({ each: 'ids', state: kid }) }) }),
@@ -1162,10 +1166,38 @@ for (const [name, kernel] of kernels) {
       /parent\/kids\/a\/inner says x is a peer, and a name is a state of this system or a peer, not both/,
     )
     equal(sys.read({ ref: 'x' }), undefined)
+    throws(
+      () => sys.start('y', state()({ data: {} })),
+      /parent\/kids\/a says y is a peer/,
+      'and one for each key names its own',
+    )
     sys.stop(parent)
     await sys.settled()
     sys.start('x', state()({ data: {} }))
     ok(sys.read({ ref: 'x' }) !== undefined, 'and once it is gone the name is free')
+    equal(defects, [])
+  })
+
+  test(`${name}: what a state another started names is read from what the state on its starter's path starts`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const quiet = state()({ data: {} })
+    const loud = stateIn({ peers: { x: true } })()({ data: {} })
+    const parent = sys.start(
+      'parent',
+      state()({
+        data: {},
+        initial: 'a',
+        on: { GO: () => ({ at: 'b' }) },
+        states: {
+          a: { starts: (start) => ({ kid: start({ state: quiet }) }) },
+          b: { starts: (start) => ({ kid: start({ state: loud }) }) },
+        },
+      }),
+    )
+    sys.send(parent, { type: 'GO' })
+    await sys.settled()
+    equal(sys.read(parent)?.at, 'b')
+    throws(() => sys.start('x', state()({ data: {} })), /parent\/kid says x is a peer/, 'the one of the state it is in')
     equal(defects, [])
   })
 
@@ -1174,10 +1206,12 @@ for (const [name, kernel] of kernels) {
     sys.start('a', state()({ data: {} }))
     sys.stop({ ref: 'a' })
     await sys.settled()
-    const c = stateIn({ peers: { x: true } })()({ data: {} })
+    const d = stateIn({ peers: { z: true } })()({ data: {} })
+    const c = stateIn({ peers: { x: true } })()({ data: {}, starts: (start) => ({ d: start({ state: d }) }) })
     sys.start('a/b', state()({ data: {}, starts: (start) => ({ c: start({ state: c }) }) }))
     await sys.settled()
     throws(() => sys.start('x', state()({ data: {} })), /a\/b\/c says x is a peer/)
+    throws(() => sys.start('z', state()({ data: {} })), /a\/b\/c\/d says z is a peer/, 'and what that state starts')
     equal(defects, [])
   })
 

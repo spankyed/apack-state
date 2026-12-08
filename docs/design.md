@@ -760,9 +760,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   refuses to run a name as both a state of its own and a peer: `stateIn` cannot, since what the system's states are
   is a type it is never given. The runtime refuses it in two places. Where a caller starts a state, `start` throws.
   Where a state starts another, the kernel has started it within a step, which only its starter can undo, so the
-  host tells the runtime of every address a step began to run as it takes that step (`Outside.started`). The
-  runtime finds the definition by walking the `starts` of the one a caller started, and where it may not run, that
-  is a defect and the state the caller started is stopped, with what is under it, ahead of every input waiting.
+  host tells the runtime of every running address a step changed as it takes that step (`Outside.runs`): a state
+  may be started again at an address another ran at, under another definition. The runtime finds the definition
+  through the `starts` of the states on its starter's path, from the one a caller started down, and where it may
+  not run, that is a defect and the state the caller started is stopped, with what is under it, ahead of every
+  input waiting.
   A tell or an ask of a peer under a running state's name reaches neither, which covers what such a state told
   in the step that started it. What another state told it by its address in that same step reached it.
 - **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
