@@ -20,8 +20,9 @@ const kernels = [
 ]
 
 /**
- * A host with a state `svc` that answers `SYNC` with work reporting 1 then 2, and `MAYBE`, whose progress its shape
- * would mark optional, with work reporting 3; and a state `s` whose calls ask them, and a peer. `steps` is the updates
+ * A host with a state `svc` that answers `SYNC` with work reporting 1 then 2, `MAYBE`, whose progress its shape
+ * would mark optional, with work reporting 3, and `OPEN`, whose progress it would mark optional and `unknown`, with
+ * work reporting `undefined` then 5; and a state `s` whose calls ask them, and a peer. `steps` is the updates
  * of each step that progress of the work of `s`'s calls began, as the host hands them on.
  */
 const asking = (kernel, ports = {}) => {
@@ -49,6 +50,7 @@ const asking = (kernel, ports = {}) => {
       answers: {
         SYNC: answering((_input, { progress }) => (progress(1), progress(2), 'synced')),
         MAYBE: answering((_input, { progress }) => (progress(3), 'maybe')),
+        OPEN: answering((_input, { progress }) => (progress(undefined), progress(5), 'open')),
       },
     }),
   )
@@ -60,12 +62,14 @@ const asking = (kernel, ports = {}) => {
         sync: single('svc', 'SYNC', told),
         quiet: single('svc', 'SYNC', { done: told.done }),
         maybe: single('svc', 'MAYBE', told),
+        open: single('svc', 'OPEN', told),
         peer: single({ peer: 'remote' }, 'GET', told),
       }),
       on: {
         GO: (_event, { call }) => call('sync'),
         QUIET: (_event, { call }) => call('quiet'),
         MAYBE: (_event, { call }) => call('maybe'),
+        OPEN: (_event, { call }) => call('open'),
         PEER: (_event, { call }) => call('peer'),
       },
     }),
@@ -226,5 +230,12 @@ for (const [name, kernel] of kernels) {
     await h.send('s', { type: 'MAYBE' })
     await h.settled()
     equal(seen, [3, { ok: true, value: 'maybe' }], 'what its work reports reaches the call, before its end')
+  })
+
+  test(`${name}: what an ask reports is handed on as it was reported, undefined included`, async () => {
+    const { h, seen } = asking(kernel)
+    await h.send('s', { type: 'OPEN' })
+    await h.settled()
+    equal(seen, [undefined, 5, { ok: true, value: 'open' }], 'an undefined it reports is an update like any other')
   })
 }

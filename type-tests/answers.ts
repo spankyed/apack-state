@@ -371,11 +371,17 @@ export const twoPhaseApart = [
   }),
 ]
 
-// An ask whose progress is marked optional may still report it, and the work that answers it reports that type and
-// never `undefined`; an ask that declares its progress `undefined` has work that reports nothing
+// An ask whose progress is marked optional may still report it, and the work that answers it reports that type
+// without the `undefined` the mark adds; a type it declares is kept as declared; an ask that declares its progress
+// `undefined` has work that reports nothing
 type Reporting = {
   MAYBE: { args: {}; answer: number; progress?: number }
   NEVER: { args: {}; answer: number; progress: undefined }
+  WIDE: { args: {}; answer: number; progress: number | undefined }
+  NUL: { args: {}; answer: number; progress?: string | null }
+  NULL: { args: {}; answer: number; progress?: null }
+  OPEN: { args: {}; answer: number; progress?: unknown }
+  UNI: { args: { a: 1 }; answer: number; progress: number } | { args: { b: 1 }; answer: number }
 }
 const reporting = state<{ data: { count: number } }, never, Reporting>()
 // holds: work.progress-typed
@@ -428,6 +434,31 @@ export const optionalProgress = [
       NEVER: answer('NEVER', {
         // @ts-expect-error and there is nothing to report through
         work: (_input, { progress }) => (progress(1), 1),
+        done: () => 1,
+      }),
+    }),
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      // undefined where it is required and includes it
+      WIDE: answer('WIDE', { work: (_input, { progress }) => (progress(undefined), progress(1), 1), done: () => 1 }),
+      // null where it is optional and includes it
+      NUL: answer('NUL', { work: (_input, { progress }) => (progress(null), progress('x'), 1), done: () => 1 }),
+      // and null where that is all it declares, which is a report as any other value is
+      NULL: answer('NULL', { work: (_input, { progress }) => (progress(null), 1), done: () => 1 }),
+      // and anything at all where it is optional and unknown, undefined included
+      OPEN: answer('OPEN', { work: (_input, { progress }) => (progress(undefined), progress(5), 1), done: () => 1 }),
+      // An ask whose shape is a union reports what the members that declare a progress declare
+      UNI: answer('UNI', { work: (_input, { progress }) => (progress(1), 1), done: () => 1 }),
+    }),
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      NUL: answer('NUL', {
+        // @ts-expect-error but not the undefined the mark adds
+        work: (_input, { progress }) => (progress(undefined), 1),
         done: () => 1,
       }),
     }),

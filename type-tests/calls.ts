@@ -12,6 +12,10 @@ type Asks = {
   SYNC: { args: {}; answer: string; progress: number }
   MAYBE: { args: {}; answer: string; progress?: number }
   NEVER: { args: {}; answer: string; progress: undefined }
+  WIDE: { args: {}; answer: string; progress: number | undefined }
+  NUL: { args: {}; answer: string; progress?: string | null }
+  OPEN: { args: {}; answer: string; progress?: unknown }
+  UNI: { args: { a: 1 }; answer: string; progress: number } | { args: { b: 1 }; answer: string }
 }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 const inNet = stateIn<Net>()
@@ -449,10 +453,56 @@ export const askProgress = [
   inNet<{ data: { seen: number }; calls: { maybe: 'single'; never: 'single' } }, never>()({
     data: { seen: 0 },
     calls: ({ single }) => ({
-      // An ask whose progress is marked optional may still report it, and what it reports is never undefined
+      // An ask whose progress is marked optional may still report it, typed without the undefined the mark adds
       maybe: single('svc', 'MAYBE', { progress: (update) => ({ data: { seen: update } }), done: () => {} }),
       // @ts-expect-error one that declares its progress undefined reports nothing
       never: single('svc', 'NEVER', { progress: () => {}, done: () => {} }),
+    }),
+  }),
+  inNet<{ calls: { wide: 'single'; nul: 'single'; open: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // A type the ask declares is kept as declared: undefined where it is required and includes it
+      wide: single('svc', 'WIDE', {
+        progress: (update) => {
+          const declared: number | undefined = update
+          // @ts-expect-error which it may report
+          const defined: number = update
+          void [declared, defined]
+        },
+        done: () => {},
+      }),
+      // null where it is optional and includes it
+      nul: single('svc', 'NUL', {
+        progress: (update) => {
+          const declared: string | null = update
+          // @ts-expect-error which it may report
+          const defined: string = update
+          void [declared, defined]
+        },
+        done: () => {},
+      }),
+      // and unknown, which undefined is a value of, where it is optional and unknown
+      open: single('svc', 'OPEN', {
+        progress: (update) => {
+          // @ts-expect-error so the call may be given undefined
+          const defined: {} | null = update
+          void defined
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  inNet<{ calls: { uni: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // An ask whose shape is a union reports what the members that declare a progress declare
+      uni: single('svc', 'UNI', {
+        args: () => ({ a: 1 as const }),
+        progress: (update) => {
+          const declared: number = update
+          void declared
+        },
+        done: () => {},
+      }),
     }),
   }),
   withPeer<{ calls: { sync: 'single'; ping: 'single' } }, never>()({

@@ -711,10 +711,12 @@ What reading apack for them found:
   an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Work's `ask` passes
   on what the ask reports, so a call written as one has a `progress`, typed as the ask's progress. Each update reaches
   it in the order it was reported, in one step for each batch the host hands on, so a host with a frame gives one
-  step a frame. An ask that reports nothing gives its call none. One whose `progress` is marked optional may still
-  report it, and what it reports is never `undefined`. A call has no `from` and no `each` field:
-  it is asked by a handler rather than by a field changing, and its key is what the handler names, so its `args`
-  reads the data whole, through `Read`, and what it was called with as read too.
+  step a frame, and each is handed on as it was reported, `undefined` included. The ask's progress is its `progress`
+  as `Required` reads it: marking it optional adds no `undefined`, and a type that includes `undefined`, or is
+  `unknown`, is kept as declared. An ask that names none, or names only `undefined`, reports nothing and gives its
+  call no `progress`. A call has no `from` and no `each` field: it is asked by a handler rather than by a field
+  changing, and its key is what the handler names, so its `args` reads the data whole, through `Read`, and what it
+  was called with as read too.
   `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
