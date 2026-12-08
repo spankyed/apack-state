@@ -24,6 +24,7 @@ type E = { type: 'GO' }
 const define = stateIn<Pack>((name) => `pack/${name}`)<S, E>()
 const data = { n: 0, rows: [] } as const
 
+// holds: handler.net-checked
 export const telling = [
   define({
     data,
@@ -44,6 +45,8 @@ export const telling = [
         tell({ peer: 'nobody' }, { type: 'CHANGED', n: 1 })
         // @ts-expect-error an event that peer does not take
         tell({ peer: 'window' }, { type: 'CLEAR' })
+        // @ts-expect-error an event without what it carries, told to a peer
+        tell({ peer: 'window' }, { type: 'CHANGED' })
         // @ts-expect-error a state of this system is not told as a peer
         tell({ peer: 'notes' }, { type: 'CLEAR' })
         // One of several names is refused, since the event would be held to what any of them takes
@@ -62,6 +65,7 @@ export const telling = [
   }),
 ]
 
+// holds: handler.net-checked
 export const asking = [
   define({
     data,
@@ -108,6 +112,10 @@ export const asking = [
   }),
 ]
 
+// A value no program can make is of every type: only what the follow is named for refuses it
+declare const anything: never
+
+// holds: handler.net-checked
 export const following = [
   define({
     data,
@@ -138,6 +146,8 @@ export const following = [
         // @ts-expect-error the rows are what the view declares
         updated: (rows) => ({ data: { rows } }),
       }),
+      // @ts-expect-error and a feature named outright is one the net has, whatever entry it is given
+      named: follow<'nobody', 'all'>(anything),
     }),
   }),
 ]
@@ -147,6 +157,7 @@ const untyped: Work<undefined, number> = async (_input, { ask }) => {
   await ask('nobody', 'DROP', {})
   return 0
 }
+// holds: handler.net-checked
 export const foreign = [
   define({
     data,
@@ -164,6 +175,7 @@ type Both = {
   peers: Record<never, never>
   views: Record<never, never>
 }
+// holds: handler.net-checked
 export const either = [
   stateIn<Both>()<S, E>()({
     data,
@@ -188,6 +200,7 @@ const small: Work<undefined, number, never, Small> = async (_input, { ask }) => 
   return counted.ok ? counted.value : 0
 }
 const whole: Work<undefined, number, never, Pack> = async () => 0
+// holds: handler.net-checked
 export const sized = [
   define({
     data,
@@ -263,6 +276,7 @@ type Filed = {
   views: {}
 }
 type FileAsks = Filed['here']['files']['asks']
+// holds: answer.refusals-typed
 export const refusing = [
   stateIn<Filed>()<{ data: { n: number } }, never, FileAsks>()({
     data: { n: 0 },
@@ -327,6 +341,7 @@ export const refusing = [
 
 // A net that says nothing of peers has none: its states are told by name, and no peer is
 type Bare = { here: { logs: { events: { type: 'LINE'; line: string } } }; views: {} }
+// holds: handler.net-checked
 export const bare = [
   stateIn<Bare>()<S, E>()({
     data,
@@ -337,5 +352,62 @@ export const bare = [
         tell({ peer: 'logs' }, { type: 'LINE', line: 'x' })
       },
     },
+  }),
+]
+
+// A net that declares no peers has none to tell
+type Alone = {
+  here: { logs: { events: { type: 'LINE'; line: string } } }
+  peers: Record<never, never>
+  views: Record<never, never>
+}
+// holds: handler.net-checked
+export const alone = [
+  stateIn<Alone>()<S, E>()({
+    data,
+    on: {
+      GO: (_event, { tell }) => {
+        tell('logs', { type: 'LINE', line: '' })
+        // @ts-expect-error a peer, whatever its name
+        tell({ peer: 'runHistory' }, { type: 'ANY' })
+      },
+    },
+  }),
+]
+
+// What an answer's work asks is held to the net as what a read's work asks is
+type Stops = { STOP: { args: { id: string }; answer: { id: string } } }
+type Bus = {
+  here: { bus: { events: never; asks: { STOPPED: { args: { id: string }; answer: boolean } } } }
+  peers: Record<never, never>
+  views: Record<never, never>
+}
+const bus = stateIn<Bus>()<S, E, Stops>()
+// holds: handler.net-checked
+export const answering = [
+  bus({
+    data,
+    answers: (answer) => ({
+      STOP: answer('STOP', {
+        work: async ({ id }, { ask }) => {
+          const stopped = await ask('bus', 'STOPPED', { id })
+          return stopped.ok && stopped.value
+        },
+        done: (_outcome, { args }) => ({ id: args.id }),
+      }),
+    }),
+  }),
+  bus({
+    data,
+    answers: (answer) => ({
+      STOP: answer('STOP', {
+        work: async ({ id }, { ask }) => {
+          // @ts-expect-error the arguments of the ask are what it declares
+          const stopped = await ask('bus', 'STOPPED', { id: id.length })
+          return stopped.ok && stopped.value
+        },
+        done: (_outcome, { args }) => ({ id: args.id }),
+      }),
+    }),
   }),
 ]
