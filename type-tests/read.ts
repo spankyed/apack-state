@@ -53,7 +53,7 @@ export const handled = [
   }),
 ]
 
-// What an exit, `onExit`, `read`, `snapshot` and what an answer awaits are handed cannot be written either, and what
+// What an exit, `read`, `snapshot` and what an answer awaits are handed cannot be written either, and what
 // was read is an answer as it is
 type Lists = { LIST: { args: {}; answer: string[] } }
 
@@ -67,8 +67,6 @@ export const leaving = [
   state<Shelf, ShelfEvent>()({
     ...shelf,
     on: {
-      // @ts-expect-error nor is what a handler gives `onExit`
-      ASSIGN: (_event, { onExit }) => onExit(({ data }) => void (data.count = 1)),
       // @ts-expect-error nor is a handler's snapshot
       PUSH: (_event, { snapshot }) => void snapshot.data.items.push('pushed'),
       SORT: (_event, { read }) => {

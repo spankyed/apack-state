@@ -86,8 +86,8 @@ mutation-tested on a copy.
 | An answer that awaits, as one function, and a one-line forward | `awaits(work, then?)`; `forward(to)` | 217 |
 | `load(to, ASK, …)` whose `done` gets the outcome | The door's ask load, and the call form `single/each/many(to, ASK, …)` | 216, 220 |
 | Draft updaters | `{ data: (draft) => void }` on every `Next` | 216 |
-| Setup cleanup, `onExit`, `defer` | `effect: (scope) => cleanup`, whose scope tells and reports as a handler's does and gives `onExit`; `exit` and `onExit` in the step that leaves; `defer` on work | 216, 217, PR |
-| A sync entry step that may move | `entered`, the contract's `setup`: run inside the move that enters its state, its move made once the states are entered | 216, PR |
+| Setup cleanup, `onExit`, `defer` | `effect: (scope) => cleanup`, whose scope tells and reports as a handler's does and gives `onExit`; `exit` in the step that leaves; `defer` on work | 216, 217, 226 |
+| A sync entry step that may move | `entered`, the contract's `setup`: run inside the move that enters its state, its move made once the states are entered | 216, 226 |
 | A handler reads a state its own started | `read(ref)`, typed by the child's shape | 217 |
 | Every scope member of `legacy` | Restored, or replaced at no cost with the claim that restoring it would break (design.md, Legacy's scope, member by member) | 217 |
 | `tell` the same on both sides of a net | `tell('name', e)` takes a name of `here` or `peers`; `stateIn<N>({ peers })` | 216 |
@@ -170,10 +170,11 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - Progress is typed by the ask's `progress` as `Required` reads it: `progress?: number` reports `number`, marking it
   optional adding no `undefined`; a type that includes `undefined`, or is `unknown` or `any`, is kept as declared; an
   ask that names no progress, or names only `undefined`, reports nothing.
-- An author writes three lifecycle forms: `entered`, `exit` and `effect`; the door has no `setup`. `effect` is
-  `legacy`'s cleanup-returning `setup`, renamed so a step stays pure: a hold run after the entering step commits,
-  which tells and reports as a handler of its state does. `entered` is the contract's `setup`: it runs inside the
-  move that enters its state, and a move it gives is made once the move has entered everything, outermost first.
+- An author writes three lifecycle forms: `entered`, `exit` and `effect`; the door has no `setup`, and a step is given
+  no `onExit`, what its state does as it is left being its `exit`. `effect` is `legacy`'s cleanup-returning `setup`,
+  renamed so a step stays pure: a hold run after the entering step commits, which tells and reports as a handler of
+  its state does. `entered` is the contract's `setup`: it runs inside the move that enters its state, and a move it
+  gives is made once the move has entered everything, outermost first.
 - What is held is released where it was acquired: what a state holds outside, by its effect's cleanup or what the
   effect scope's `onExit` is given, when the state is left; what work holds, by work's `defer`, when the work ends or
   is dropped. `flow-system.ts:612` and `git-watcher-actor.ts:107` are the two uses each keeps as short as on master.
@@ -224,8 +225,8 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 ## Inference parity
 
 Every type inference `legacy`'s type-tests hold, one row each, against the type-test on `master` that holds it. 212
-rows are **held**, the same or stronger; 6 are **better**, a form the rewrite decided is better, with the line of
-`docs/design.md` that decides it; 17 are **replaced**, the legacy form gone, with the form that replaces it and the
+rows are **held**, the same or stronger; 5 are **better**, a form the rewrite decided is better, with the line of
+`docs/design.md` that decides it; 18 are **replaced**, the legacy form gone, with the form that replaces it and the
 type-test that holds that. No row is without a type-test.
 
 Legacy citations are of `legacy`'s `type-tests/` at 491fb47. Master citations are of `type-tests/` unless a path says
@@ -257,12 +258,12 @@ type-tests failed at the row's cited lines.
 | 3 | `setup` returns no move | setup-and-stop.ts:105-106 | forms.ts:59 a state has no setup; forms.ts:28 `entered` moves, and changes its fields as it does; forms.ts:69 nor does it give a function; forms.ts:94-97 each refusal says why | replaced by `entered`, which may move (design.md:731, 1189) |
 | 4 | `setup` may return a cleanup (async, or nothing) | setup-and-stop.ts:33, 40 | forms.ts:117 an effect's cleanup may finish later; forms.ts:120 an effect gives nothing; forms.ts:128 nor a value; forms.ts:133 nor a promise | replaced by `effect` (design.md:270, 1189) |
 | 5 | `setup`'s scope can `raise` the state's events and its internal ones, `tell` a system of the net, and read `data` | setup-and-stop.ts:25-31 | raising.ts:129 `entered` raises, tells and reads data; raising.ts:140 what it raises there is what it raises anywhere; raising.ts:148 what it tells is held to the net | replaced by `entered`'s scope, a handler's (design.md:731) |
-| 6 | `setup`'s scope has `onExit(fn)` | setup-and-stop.ts:32 | scope.ts:161 `entered` gives `onExit` a step; scope.ts:173 what runs at exit is no promise | better (design.md:287) |
-| 7 | `setup`'s scope has `signal` | setup-and-stop.ts:27 | forms.ts:111 an effect reads its own `signal`; forms.ts:148 a step has no signal; scope.ts:207 nor `entered`'s scope | replaced by `effect`'s signal (design.md:293, 703) |
-| 8 | A step (event handler, `setup`) is not given `ask` | leaving.ts:15-16; setup-and-stop.ts:73-74 | scope.ts:199 `entered` is given no ask; scope.ts:228 a handler is given no ask | held |
-| 9 | A step is not given `sleep` | clock.ts:16-17; setup-and-stop.ts:81-82 | scope.ts:201 `entered`, nor a sleep; scope.ts:230 a handler, nor a sleep | held |
-| 10 | A step is not given `outside` | clock.ts:26-27; setup-and-stop.ts:89-90 | scope.ts:203 `entered`, nor outside work; scope.ts:232 a handler, nor outside work | held |
-| 11 | A step is not given `defer` | clock.ts:36-37; setup-and-stop.ts:97-98 | scope.ts:205 `entered`, nor work to defer; scope.ts:234 a handler, nor work to defer; forms.ts:154 nor does it defer | held |
+| 6 | `setup`'s scope has `onExit(fn)` | setup-and-stop.ts:32 | scope.ts:168 a step has no `onExit`; scope.ts:173 a handler's neither; scope.ts:178 nor an answer's; scope.ts:196 the refusal says why; forms.ts:113 an effect is given `onExit` | replaced by the state's `exit`, and the effect scope's `onExit` for what is outside (design.md:1197, 287) |
+| 7 | `setup`'s scope has `signal` | setup-and-stop.ts:27 | forms.ts:111 an effect reads its own `signal`; forms.ts:148 a step has no signal; scope.ts:212 nor `entered`'s scope | replaced by `effect`'s signal (design.md:293, 703) |
+| 8 | A step (event handler, `setup`) is not given `ask` | leaving.ts:15-16; setup-and-stop.ts:73-74 | scope.ts:204 `entered` is given no ask; scope.ts:233 a handler is given no ask | held |
+| 9 | A step is not given `sleep` | clock.ts:16-17; setup-and-stop.ts:81-82 | scope.ts:206 `entered`, nor a sleep; scope.ts:235 a handler, nor a sleep | held |
+| 10 | A step is not given `outside` | clock.ts:26-27; setup-and-stop.ts:89-90 | scope.ts:208 `entered`, nor outside work; scope.ts:237 a handler, nor outside work | held |
+| 11 | A step is not given `defer` | clock.ts:36-37; setup-and-stop.ts:97-98 | scope.ts:210 `entered`, nor work to defer; scope.ts:239 a handler, nor work to defer; forms.ts:154 nor does it defer | held |
 | 12 | Every callback is `this: void`: `initial`, `setup`, `run`, `failed`, `on`, `internal`, `answers`, table builders, invariants | setup-and-stop.ts:118-144; invariants.ts:86-94 | callbacks.ts:38 `initial`; callbacks.ts:45 `entered`; callbacks.ts:245 the run builder; callbacks.ts:267 a run's done; callbacks.ts:54 an event handler; callbacks.ts:63 an internal handler; callbacks.ts:72 an answer; callbacks.ts:80 a table builder; callbacks.ts:428 an invariant | held |
 | 13 | An invariant is typed by its state: `data` narrowed to the state's path (ancestor and own fields), `at` that path, a compound state sees its children's union | invariants.ts:22-57 | invariants.ts:67 `ready` is at `ready` and reads its own and its ancestors' fields; invariants.ts:76 a compound state is at one of its children; invariants.ts:94 a state is at no other; invariants.ts:107 no field off its path; invariants.ts:121 a child's field only once it knows which | held |
 | 14 | An invariant reads `pending` typed | invariants.ts:27-29 | calls.ts:1276 an invariant reads `pending.save` and `pending.burst`; calls.ts:1277 typed as a reader reads them | held |
@@ -275,10 +276,10 @@ type-tests failed at the row's cited lines.
 | 21 | A handler cannot assign a field of `data` | data.ts:19-20 | read.ts:28 a field is changed by returning a change; data.ts:14 the same | held |
 | 22 | A list a field holds cannot be pushed or sorted in place | data.ts:21-24 | read.ts:30 not changed in place; read.ts:32 nor sorted in place; read.ts:50 at any depth of the path | held |
 | 23 | An entry of a record a field holds, or a field of an object however deep, cannot be assigned | data.ts:25-28 | read.ts:34 nor an entry of a table a field holds; read.ts:38 nor a field of an object, however far in | held |
-| 24 | What is read from a state cannot be assigned | data.ts:41-42 | data.ts:24 what is read from a state cannot be assigned; data.ts:38, 41 at the top and inside; read.ts:211 the same | held |
-| 25 | A list read from a state cannot be changed in place | data.ts:43-44 | read.ts:213 a list it holds cannot be changed in place; read.ts:459 with no states inside it either | held |
-| 26 | A read value is handed to a helper typed for the mutable shape, and a branded id stays branded | data.ts:34-40 | data.ts:67 a read value and its id handed to a helper; data.ts:69 one from a table; data.ts:70 a title is still no id; data.ts:56 the same in a handler; read.ts:217-218 the same of `Read` | held |
-| 27 | A read value is handed on as is: sent, raised, given back as a change, answered, reported as progress | data.ts:47-62, 70-73 | data.ts:96-110 raised, told, a change, answered, progress; data.ts:125 sent; data.ts:116 and 126 still of its own type; read.ts:180-195 the same with report and run | held |
+| 24 | What is read from a state cannot be assigned | data.ts:41-42 | data.ts:24 what is read from a state cannot be assigned; data.ts:38, 41 at the top and inside; read.ts:209 the same | held |
+| 25 | A list read from a state cannot be changed in place | data.ts:43-44 | read.ts:211 a list it holds cannot be changed in place; read.ts:457 with no states inside it either | held |
+| 26 | A read value is handed to a helper typed for the mutable shape, and a branded id stays branded | data.ts:34-40 | data.ts:67 a read value and its id handed to a helper; data.ts:69 one from a table; data.ts:70 a title is still no id; data.ts:56 the same in a handler; read.ts:215-216 the same of `Read` | held |
+| 27 | A read value is handed on as is: sent, raised, given back as a change, answered, reported as progress | data.ts:47-62, 70-73 | data.ts:96-110 raised, told, a change, answered, progress; data.ts:125 sent; data.ts:116 and 126 still of its own type; read.ts:178-193 the same with report and run | held |
 | 28 | A draft's fields are typed writable, so a readonly read value is not assigned into one | data.ts:67-68 | forms.ts:257 a draft's field is typed writable, and what is read is not; forms.ts:233-239 a draft is written at any depth; forms.ts:1188 a read list given as a field is not assigned into a draft | held |
 | 29 | A move into a state gives that state's `given` fields | answers.ts:21-22 | answers.ts:71 a move into `closed` beside an answer gives its reason too; answers.ts:29 the move that does; door.ts:226 a move from a handler; given.ts:79 the same | held |
 | 30 | A child state cannot declare again a field an ancestor declares (direct, deep, `any`-typed, each named) | starts.ts:123-176 | shadow.ts:27 direct; shadow.ts:36 whatever the value is typed; shadow.ts:45 each field named; shadow.ts:58 however far in; shadow.ts:130 three states in; shadow.ts:138 the refusal names the field | held |
@@ -288,8 +289,8 @@ type-tests failed at the row's cited lines.
 | 34 | A value typed `any` is a field's value in the initial state like any other | starts.ts:227-232 | data.ts:136 a value typed `any`; data.ts:139 a value of another type is not | held |
 | 35 | A function `initial` returns a declared child name | starts.ts:265-275 | initial.ts:41 a function gives a name the state has | held |
 | 36 | A function `initial` cannot return a widened `string` | starts.ts:276-286 | initial.ts:47 and not any text; initial.ts:62 where the shape says one of several too | held |
-| 37 | `initial(data)` cannot assign a field | starts.ts:290-292 | initial.ts:73 what initial is given is read; read.ts:119 the same; read.ts:444, 453 where it may start in one of several | held |
-| 38 | `initial(data)` cannot change a list in place | starts.ts:293-294 | read.ts:121 a list it holds is not changed in place | held |
+| 37 | `initial(data)` cannot assign a field | starts.ts:290-292 | initial.ts:73 what initial is given is read; read.ts:117 the same; read.ts:442, 451 where it may start in one of several | held |
+| 38 | `initial(data)` cannot change a list in place | starts.ts:293-294 | read.ts:119 a list it holds is not changed in place | held |
 | 39 | A nested function `initial` is given its ancestors' and its own data | starts.ts:303-333 | initial.ts:99 reads `rootFlag` and `focusId`; initial.ts:111 none of a state beside its own; initial.ts:124 nor of one below it | held |
 | 40 | The state a state starts in cannot mark a field `given` (direct or nested) | starts.ts:93-121 | door.ts:342 a move into `p` gives the field of the state it starts in; door.ts:349 and with its type; door.ts:749 a start gives the fields of the states it starts in | better (design.md:656) |
 | 41 | A child a function `initial` may pick cannot mark a field `given` (nested, and a function returning `any`) | starts.ts:254-264, 334-361 | door.ts:300, 314 a move names the child it enters; door.ts:320 children given the same fields are entered with them; door.ts:284, 292, 307, 327 children given different fields leave nothing a move could give | better (design.md:660) |
@@ -303,8 +304,8 @@ type-tests failed at the row's cited lines.
 | 49 | `answered()` needs an answer | answers.ts:54-55 | answers.ts:90 "it is given an answer" | held |
 | 50 | The answered type takes a conditional change (`Answered<T, N>`) | answers.ts:47-53 | answers.ts:79-83 `AnsweredWith<number, undefined>` and the conditional `AnsweredWith<number, {..} \| undefined>`; answers.ts:88 what it says it answers is what it was given | held |
 | 51 | A synchronous answer gives `answered(value, change \| undefined)` | answers.ts:59-72 | answers.ts:28 `ADD` with `flag ? {..} : undefined` compiles; answers.ts:56 a change beside an answer is checked | held |
-| 52 | An async answer changes data after an `await` by a draft, not by fields worked out before it | answers.ts:19-20 | door.ts:39 an async ask handler is refused; scope.ts:281-289 `awaits(work, then)` whose `then` is a step given the state's `data` | replaced by `awaits(work, then)`, `then` a step with the data as it is then (design.md:290, 296-298) |
-| 53 | After an `await`, a move's given data takes read-only values from `data` | answers.ts:74-88 | read.ts:474 a list read from data given to the state a handler moves into; read.ts:476 by an answer that moves; read.ts:480 by the step its awaited work ends in; read.ts:492 what it gives is what the state entered takes | held |
+| 52 | An async answer changes data after an `await` by a draft, not by fields worked out before it | answers.ts:19-20 | door.ts:39 an async ask handler is refused; scope.ts:272-280 `awaits(work, then)` whose `then` is a step given the state's `data` | replaced by `awaits(work, then)`, `then` a step with the data as it is then (design.md:290, 296-298) |
+| 53 | After an `await`, a move's given data takes read-only values from `data` | answers.ts:74-88 | read.ts:472 a list read from data given to the state a handler moves into; read.ts:474 by an answer that moves; read.ts:478 by the step its awaited work ends in; read.ts:490 what it gives is what the state entered takes | held |
 | 54 | A two-phase answer: what `prepare` gives is `work`'s input, what `work` gives is `done`'s outcome | answers.ts:100-121 | answers.ts:105-114 `byWork` `ADD_LATER`; door.ts:124-133 `prepare` length into `work` into `done` | held |
 | 55 | A two-phase `done` may answer with a change, `answered(v, { data })` | answers.ts:111-115 | answers.ts:112 `answered('added', { data })` from `done` compiles; answers.ts:161 the change `done` gives is checked | held |
 | 56 | A two-phase answer's name matches its key | answers.ts:123-138 | answers.ts:125 "an answer by work is answered under its own name" | held |
@@ -328,7 +329,7 @@ type-tests failed at the row's cited lines.
 | 74 | Work's parameter is inferred from `args`, or from the call's input where there is no `args` | own-work.ts:14-50 | work.ts:15-18 load `args` into `work`; door.ts:187-189 `run` and `holds`; door.ts:636-639 load; calls.ts:291-295 a call's input with no `args`; calls.ts:331-333 inferred either way | held |
 | 75 | What `args` gives must be what `work` takes | own-work.ts:58-63 | work.ts:25 args gives text, the work takes a number; calls.ts:305 a call's input that is no number; calls.ts:338 args and work must agree | held |
 | 76 | `done`'s outcome is what `work` gave | own-work.ts:22, 34, 64-69 | door.ts:641 load `done` reads `outcome.value` as the work's list; work.ts:55 `outcome.value satisfies 'ok'`; door.ts:697 "done is given what the work gave" | held |
-| 77 | What work is given from `data` is read-only (a load's input) | own-work.ts:38, 76-86 | read.ts:136 a load's work cannot push a list from data; read.ts:144 nor assign a field of an object from data; read.ts:129 nor a run's; read.ts:153-154 a copy is the work's own, a read list is read | held |
+| 77 | What work is given from `data` is read-only (a load's input) | own-work.ts:38, 76-86 | read.ts:134 a load's work cannot push a list from data; read.ts:142 nor assign a field of an object from data; read.ts:127 nor a run's; read.ts:151-152 a copy is the work's own, a read list is read | held |
 | 78 | An `args` that gives `null`, `undefined` or `false` asks for nothing (loads, follows; keyed too) | own-work.ts:24-29, follows.ts:47-62 | entries.ts:218-241 `askedForNothing` loads giving `null`, `false`, `undefined`, keyed `null`; entries.ts:247-259 follows, keyed too; entries.ts:271 nothing else | held |
 | 79 | Progress's type is inferred from the work scope's annotation | own-work.ts:103-125, 143-154 | work.ts:57-60 `fromScope`; door.ts:639-640 annotated `progress` types the handler | held |
 | 80 | Progress's type is inferred from the progress handler's annotated parameter | own-work.ts:126-142 | work.ts:50-54 `fromHandler`; work.ts:69 work reports what its handler is declared to take | held |
@@ -338,9 +339,9 @@ type-tests failed at the row's cited lines.
 | 84 | What work reports is checked against the declared progress | own-work.ts:240-253 | work.ts:69 a load; door.ts:502 a run; door.ts:536 an answer; work.ts:183 an answer with `prepare` | held |
 | 85 | A keyed load's progress handler has `key` | own-work.ts:149-152; loads.ts:321-324 | work.ts:145-148 `each` load's handler reads `key`; work.ts:154 one with no key is handed none; door.ts:800 likewise | held |
 | 86 | Work's scope carries `signal` and not `rootSignal` | setup-and-stop.ts:169-177 | work.ts:32-33 `scope.signal.aborted`; work.ts:34 "work has its own signal, and none that outlasts it" | held |
-| 87 | `rootSignal` is a read-only `AbortSignal` on setup, run and answer scopes | setup-and-stop.ts:146-168 | scope.ts:209 none on `entered`; scope.ts:238 on a handler; scope.ts:262 on an answer; work.ts:32-34 work's own `signal` | replaced by work's own `signal`, aborted when the system closes (design.md:294) |
+| 87 | `rootSignal` is a read-only `AbortSignal` on setup, run and answer scopes | setup-and-stop.ts:146-168 | scope.ts:214 none on `entered`; scope.ts:243 on a handler; scope.ts:253 on an answer; work.ts:32-34 work's own `signal` | replaced by work's own `signal`, aborted when the system closes (design.md:294) |
 | 88 | Work that awaits says where its state goes if it fails (`failed`) | failure.ts:11-21 | door.ts:487-496 `run` whose `done` is handed the outcome and may move; door.ts:572 `run({ work })` with no `done` | replaced by `run`, standing work with an optional `done` given how it ended (design.md:272, 323) |
-| 89 | `outside(fn, { defer \| onExit \| onCancel })`: a callback, one cleanup | clock.ts:42-63 | scope.ts:279-289 an answer `awaits` work given `{ signal, progress }`; scope.ts:296-301 `then` and `failed`; scope.ts:203 a step has no `outside` | replaced by `awaits(work, then?, failed?)` (design.md:290) |
+| 89 | `outside(fn, { defer \| onExit \| onCancel })`: a callback, one cleanup | clock.ts:42-63 | scope.ts:270-280 an answer `awaits` work given `{ signal, progress }`; scope.ts:287-292 `then` and `failed`; scope.ts:208 a step has no `outside` | replaced by `awaits(work, then?, failed?)` (design.md:290) |
 | 90 | `defer(fn)` in work returns a way to take it back | clock.ts:47-49 | forms.ts:168-171 `const takeBack: () => void = defer(..)`; forms.ts:202 what work defers is a function | held |
 | 91 | `run`'s scope is a handler's after an await (`ask`, `reload`) | setup-and-stop.ts:41, loads.ts:350-353 | door.ts:487-491 a run's work asks; entries.ts:332-336 its `progress` and `done` steps reload; entries.ts:384 work has no `reload` | replaced by `run({ work, done })`, work that asks and steps after it (design.md:290-291, 323) |
 | 92 | `child(name)` of a keyed start needs its key | starts.ts:23-24 | forms.ts:374-375 `child('kids', 'a')` and `child('one')` compile; forms.ts:396 "a state started for each key is reached by its key"; forms.ts:409 one started once has none | held |
@@ -349,7 +350,7 @@ type-tests failed at the row's cited lines.
 | 95 | `report` is typed by the shape's `reports`, and refused where it declares none | starts.ts:29-30 | door.ts:584 `report({ type: 'READY', .. })` compiles; door.ts:844 a state reports what its shape says; door.ts:849 one whose shape names nothing reports nothing; forms.ts:1303 an effect reports what its shape says; forms.ts:1317 and nothing else; forms.ts:1322 nor where it names nothing | held |
 | 96 | A shape that declares `starts` has to define them | starts.ts:41-42 | forms.ts:453 "a shape that says what a state starts has it define them"; forms.ts:539 each one it says | held |
 | 97 | A keyed start's `each` names a list or keyed record | starts.ts:43-51 | entries.ts:56-57 a list and a table compile; entries.ts:73 a title; entries.ts:78 a number; entries.ts:83 a list of numbers; entries.ts:88 a function | held |
-| 98 | `read(child(..))` is typed by the child and may be `undefined` | starts.ts:194-209 | scope.ts:111-112 read as `string \| undefined`, keyed too; scope.ts:120 typed by the child's shape; scope.ts:122 it may not be running | held |
+| 98 | `read(child(..))` is typed by the child and may be `undefined` | starts.ts:194-209 | scope.ts:113-114 read as `string \| undefined`, keyed too; scope.ts:122 typed by the child's shape; scope.ts:124 it may not be running | held |
 | 99 | `tell(name, e)` to a state of the net, typed by its events | setup-and-stop.ts:30 | net.ts:34-35 tells a state of the net by name; forms.ts:687 tell('log') in `entered`; net.ts:39 name the net does not have; net.ts:41 event that state does not take; net.ts:43 event without what it carries | held |
 | 100 | `tell({ surface }, e)` refuses a surface there is not, and an event it does not take | internal.ts:25-28 | net.ts:45 a peer the net does not have; net.ts:47 an event that peer does not take; forms.ts:774 a peer told by its name is told what it takes | replaced by `tell` of a peer: the net names states, peers and views, and has no surfaces (design.md:292, design.md:629-630) |
 | 101 | `tell({ peer }, e)` refuses a peer the net does not declare | peers.ts:34-35 | net.ts:45 a peer the net does not have | held |
@@ -447,7 +448,7 @@ type-tests failed at the row's cited lines.
 | 193 | `child(name)` of a keyed start needs its key | vue.ts:22-23 | package.ts:43-44 a state started for each key is reached by its key; package.ts:45-48 no key for one, no such name | held |
 | 194 | A started state's value may be `undefined` | vue.ts:24-27 | package.ts:54-55 a state another started may not be running; package.ts:56 read with `?.` | held |
 | 195 | A component has no `ask` | vue.ts:28-29 | package.ts:30-31 a component sends, and does not ask | held |
-| 196 | `BoundTo<typeof state>` and `Child<starts>` are exported types | vue.ts:10-13 | forms.ts:609, 614-617 `BoundTo<typeof kid>`; forms.ts:608, 611-613 `ChildOf<ParentShape>` | replaced by `ChildOf<Shape>` for `Child<starts>`, `BoundTo` held (design.md:1268) |
+| 196 | `BoundTo<typeof state>` and `Child<starts>` are exported types | vue.ts:10-13 | forms.ts:609, 614-617 `BoundTo<typeof kid>`; forms.ts:608, 611-613 `ChildOf<ParentShape>` | replaced by `ChildOf<Shape>` for `Child<starts>`, `BoundTo` held (design.md:1275) |
 | 197 | `send` takes readonly values read from `state.value.data` | vue.ts:33-39 | package.ts:90-91 `send` with `state.value.data.items`; package.ts:92-93 still of its own type | held |
 | 198 | Template: a destructured `state` reads without `.value`; a record field iterates in `v-for` | Board.vue:13-14, 20-21, 34-36 | Board.vue:14, 20-21 `board.data.title`, `board.at`; Board.vue:34-36 `v-for` over `board.data.items` | held |
 | 199 | Template: `v-if` on `within(..)` or `at ===` narrows | Board.vue:23-25, 46-47 | Board.vue:24-25 both narrow; Board.vue:46-47 `openId` exists only at `open` | held |

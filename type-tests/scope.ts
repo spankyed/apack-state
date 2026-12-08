@@ -7,10 +7,12 @@ import {
   type Each,
   type Started,
   type StartedText,
+  type Scope,
   type State,
   state,
   stateIn,
 } from '../door/index.ts'
+import type { Refused } from '../door/shadow.ts'
 
 type S = { data: { n: number }; states: { a: {}; b: {} } }
 type E = { type: 'GO' }
@@ -158,25 +160,23 @@ export const reading = [
 export const exiting = [
   define({
     ...base,
-    entered: ({ onExit }) => {
-      onExit(({ tell }) => {
-        tell({ peer: 'window' }, { type: 'GONE' })
-      })
-    },
     exit: ({ tell, report }) => {
       tell({ peer: 'window' }, { type: 'BYE' })
       void report
     },
+    entered: (scope) => {
+      // @ts-expect-error a step has no onExit: what its state does as it is left is its exit
+      scope.onExit?.(() => {})
+    },
     on: {
-      GO: (_event, { onExit }) => {
-        onExit(() => {})
-        // @ts-expect-error what runs at exit is a step, and a promise is no step
-        onExit(async () => {})
-        // @ts-expect-error what runs at exit changes nothing of its state, so it gives no change
-        onExit(() => ({ at: 'b' }))
-        // @ts-expect-error what runs at exit is a function
-        onExit(5)
+      GO: (_event, scope) => {
+        // @ts-expect-error a handler's neither
+        scope.onExit?.(() => {})
       },
+    },
+    answers: {
+      // @ts-expect-error nor an answer's
+      GET: (_args, { onExit }) => (onExit?.(() => {}), 1),
     },
   }),
   define({
@@ -190,6 +190,11 @@ export const exiting = [
     exit: () => ({ at: 'b' }),
   }),
 ]
+
+// The refusal says why, as what the compiler says of it
+type OnExitRefused = NonNullable<Scope<S, '', E, never>['onExit']> extends Refused<infer W> ? W : 'none'
+export const exitingSaid = (): OnExitRefused =>
+  'a step has no onExit: what its state does as it is left is its exit, and what is undone outside is given by its effect'
 
 // holds: handler.no-waiting
 export const notWaiting = [
@@ -237,20 +242,6 @@ export const notWaiting = [
         void scope.signal
         // @ts-expect-error nor the system's signal
         void scope.rootSignal
-        scope.onExit((leaving) => {
-          // @ts-expect-error what runs at exit is a step, and is given no ask
-          void leaving.ask
-          // @ts-expect-error nor a sleep
-          void leaving.sleep
-          // @ts-expect-error nor outside work
-          void leaving.outside
-          // @ts-expect-error nor work to defer
-          void leaving.defer
-          // @ts-expect-error nor a signal
-          void leaving.signal
-          // @ts-expect-error nor the system's signal
-          void leaving.rootSignal
-        })
       },
     },
     answers: {

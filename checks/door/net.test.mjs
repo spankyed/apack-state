@@ -519,12 +519,8 @@ for (const [name, kernel] of kernels) {
       on: { READ: (_event, scope) => void read.push(scope.read(scope.child('kid'))?.data) },
       states: {
         a: {
-          on: {
-            LEAVE: (_event, { onExit }) => (
-              onExit(({ tell }) => tell({ peer: 'window' }, { type: 'BYE' })),
-              { at: 'b' }
-            ),
-          },
+          exit: ({ tell }) => tell({ peer: 'window' }, { type: 'BYE' }),
+          on: { LEAVE: () => ({ at: 'b' }) },
         },
         b: {
           exit: ({ tell }) => tell({ peer: 'window' }, { type: 'LEFT' }),
@@ -565,8 +561,8 @@ for (const [name, kernel] of kernels) {
 
     b.event('pack/s', 'READ')
     equal(read, [{ n: 7 }], 'a read of what child gave reads that state')
-    equal(only(b.event('pack/s', 'LEAVE'), 'send').peer, 'pack/window', 'and what runs at exit tells the name resolved')
-    equal(only(b.event('pack/s', 'BACK'), 'send').peer, 'pack/window', 'as does an exit')
+    equal(only(b.event('pack/s', 'LEAVE'), 'send').peer, 'pack/window', 'and an exit tells the name resolved')
+    equal(only(b.event('pack/s', 'BACK'), 'send').peer, 'pack/window', 'each time')
 
     asked.length = 0
     const failing = only(b.ask('pack/s', 'FAILS', 'me'), 'launch').work

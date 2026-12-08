@@ -1233,6 +1233,33 @@ for (const [name, kernel] of kernels) {
     ok(/the entered of the state at 'b' gives a function: .* given by its effect/.test(defects[0]), defects[0])
   })
 
+  test(`${name}: a step is given no onExit: what its state does as it is left is its exit`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'a',
+        on: {
+          GO: (_event, scope) => ((seen.push('onExit' in scope), scope.onExit(() => {})), { at: 'b' }),
+          LOOK: (_event, scope) => void seen.push('onExit' in scope),
+        },
+        answers: { GET: (_args, scope) => (seen.push('onExit' in scope), 1) },
+        states: {
+          a: { entered: (scope) => void seen.push('onExit' in scope), exit: () => void seen.push('a exit') },
+          b: {},
+        },
+      }),
+    )
+    sys.send(s, { type: 'LOOK' })
+    await sys.ask(s, 'GET', {})
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal(seen, [false, false, false, false], 'neither an entered, a handler nor an answer is given one')
+    equal(sys.read(s).at, 'a', 'and a handler that calls one fails, its move not made')
+    equal(defects.length, 1)
+  })
+
   // ---- What every callback is held to ----
 
   test(`${name}: a call's own work defers, and what its handlers give may be an edit of a draft`, async (t) => {

@@ -536,19 +536,6 @@ export const unbound = [
   }),
   define({
     ...base,
-    on: {
-      GO: (_event, { onExit }) =>
-        onExit(
-          // @ts-expect-error nor what a handler gives `onExit`
-          function (this: Bound) {
-            void this.a
-            return undefined
-          },
-        ),
-    },
-  }),
-  define({
-    ...base,
     answers: {
       READ: (_args, { awaits }) =>
         awaits(
@@ -641,12 +628,6 @@ export const unbound = [
   }),
   define({
     ...base,
-    on: {
-      GO: (_event, { onExit }) =>
-        onExit(function () {
-          return undefined
-        }),
-    },
     answers: {
       READ: (_args, { awaits }) =>
         awaits(

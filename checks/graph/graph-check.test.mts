@@ -1216,7 +1216,7 @@ export const cycles = state<Cycles, { type: 'GO' }>()({
   ],
   // holds: graph.dead-is-said
   [
-    'what a step takes back by leaving the state that declares it is never begun: a call an exit, or what is given `onExit`, makes of its own state, and a call or a timer of a handler every run of which leaves; one made where a run stays is begun, and one where a run may do either is begun and said',
+    'what a step takes back by leaving the state that declares it is never begun: a call an exit makes of its own state, and a call or a timer of a handler every run of which leaves; one made where a run stays is begun, and one where a run may do either is begun and said',
     () => {
       const leaving = (events: string, handlers: string): string => `
 type Leaves = {
@@ -1257,7 +1257,7 @@ export const exits = state<Exits, { type: 'GO' } | { type: 'TWO' } | { type: 'BA
     },
     s2: {
       calls: ({ single }) => ({ y: single({ work: async () => 1, done: () => ({ at: 'got2' }) }) }),
-      entered: ({ onExit }) => { onExit(({ call }) => { call('y') }) },
+      exit: ({ call }) => { call('y') },
     },
     got: {},
     gotR: {},
@@ -1350,7 +1350,7 @@ export const exits = state<Exits, { type: 'GO' } | { type: 'TWO' } | { type: 'BA
   ],
   // holds: graph.dead-is-said
   [
-    'an exit, or what is given `onExit`, of a state inside the one that declares a call calls it where some move out of the state stays in the declaring one; where every move out leaves that one too it is never launched, where some may it is called and said, and where what the exit raises is taken by a handler that leaves it, it is called and said for the budget, which may halt the step first',
+    'an exit of a state inside the one that declares a call calls it where some move out of the state stays in the declaring one; where every move out leaves that one too it is never launched, where some may it is called and said, and where what the exit raises is taken by a handler that leaves it, it is called and said for the budget, which may halt the step first',
     () => {
       const exitIn = (place: string, on: string, idle: string, events: string, done = 'got'): string => `
 type T = { states: { idle: {}; p: { calls: { x: 'single' }; states: { s: {}; t: {} } }; got: {} } }
@@ -1376,17 +1376,6 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
       const leaves = "GO: () => ({ at: 'p' }), BACK: () => ({ at: 'idle' })"
       deepStrictEqual(
         read(exitIn("states: { s: { exit: ({ call }) => { call('x') } }, t: {} },", leaves, '{}', "{ type: 'BACK' }")),
-        dead,
-      )
-      deepStrictEqual(
-        read(
-          exitIn(
-            "states: { s: { entered: ({ onExit }) => { onExit(({ call }) => { call('x') }) } }, t: {} },",
-            leaves,
-            '{}',
-            "{ type: 'BACK' }",
-          ),
-        ),
         dead,
       )
       // An exit that raises what leaves `p` is taken back with the move that leaves `p.s`, where that move leaves `p` too.
@@ -1495,24 +1484,6 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
           ['x in p: work, single'],
           [
             'could not statically read whether the step in which exit in p.s calls x is halted by its budget before it leaves p, which declares it: leaving it takes x back',
-          ],
-          false,
-        ],
-      )
-      // What is given `onExit` is named so where some move out of `p.s` stays in `p`.
-      deepStrictEqual(
-        read(
-          exitIn(
-            "states: { s: { entered: ({ onExit }) => { onExit(({ call }) => { call('x') }) }, on: { NEXT: () => ({ at: 'p.t' }) } }, t: {} },",
-            "BACK: () => ({ at: 'idle' })",
-            enters,
-            "{ type: 'BACK' } | { type: 'NEXT' }",
-          ),
-        ),
-        [
-          ['x in p: work, single'],
-          [
-            'could not statically read whether leaving p.s leaves p where onExit in p.s calls x, which p declares: leaving it takes x back',
           ],
           false,
         ],
@@ -2103,7 +2074,7 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
   ],
   // holds: graph.unread-is-said
   [
-    'a call an exit, or what is given `onExit`, makes by a name that could not be read, or by a scope handed on, may be any around it, and an exit not read arms nothing',
+    'a call an exit makes by a name that could not be read, or by a scope handed on, may be any around it, and an exit not read arms nothing',
     () => {
       const two = (name: string, place: string): string => `
 export const ${name} = state<Two, { type: 'GO' } | { type: 'BACK' }>()({
@@ -2121,8 +2092,6 @@ declare const callFor: (scope: { call: (...args: never[]) => void }) => void
 type Two = { calls: { a: 'single'; b: 'single' }; states: { idle: {}; s: {}; gotA: {}; gotB: {} } }
 ${two('named', 'exit: ({ call }) => { call(anyName, undefined as never) }')}
 ${two('handed', 'exit: ({ call }) => { callFor({ call }) }')}
-${two('onExitNamed', 'entered: ({ onExit }) => { onExit(({ call }) => { call(anyName, undefined as never) }) }')}
-${two('onExitHanded', 'entered: ({ onExit }) => { onExit(({ call }) => { callFor({ call }) }) }')}
 `)
       // An exit not read calls what a call by a name not read may, and arms nothing.
       const [notRead] = graphsIn(`
@@ -2144,7 +2113,7 @@ export const e = state<E, { type: 'GO' } | { type: 'BACK' }>()({
       const handed = 'could not statically read which calls s calls'
       deepStrictEqual(
         graphs.map((graph) => [graph.calls, messages(graph), graph.complete]),
-        [named, handed, named, handed].map((said) => [['a: work, single', 'b: work, single'], [said], false]),
+        [named, handed].map((said) => [['a: work, single', 'b: work, single'], [said], false]),
       )
     },
   ],
