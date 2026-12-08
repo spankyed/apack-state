@@ -138,8 +138,11 @@ export interface Started<S extends Shape = Shape, E extends AnyEvent = AnyEvent,
 export type StartedText<S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks> = string &
   Carries<S, E, A>
 
-/** `T` where it carries no started state's types: what any address or peer is, outside a net, that `child` did not give. */
-type Loose<T> = T extends Carries<Shape, AnyEvent, Asks> ? never : unknown
+/**
+ * `T` where nothing it may be carries a started state's types: what any address or peer is, outside a net, that
+ * `child` did not give. A union that holds what `child` gave is not loose, whatever else it holds.
+ */
+type Loose<T> = [Extract<T, Carries<Shape, AnyEvent, Asks>>] extends [never] ? unknown : never
 
 /**
  * What a reader is shown of a state: where it is, and the fields of the states on the way there, frozen through, so

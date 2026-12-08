@@ -884,6 +884,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   an address are the same text, and the kernel takes it as it is. A value of its own, as in a net, would need every
   definition without a net to have its scope wrapped and would make `child` give text or a value by what the shape
   says, which nothing at run time knows. A plain string carries no types, so it is still told and asked as any address.
+- **What `child` gave, beside text or a peer, is refused, even where the state it started would take it.** A call is
+  held to one target's types, and `early ? child('kid') : 'x'` is two targets, one of which carries none. A net
+  refuses the same union, since none of its overloads takes it, and outside one it is refused rather than taken as
+  any address. Two children are refused as well. A program that means text says so, `child('kid') as string`, and
+  is then held to nothing, as any text is.
 - **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
   peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
   with no peers need not be given the record, and one given it names none. A record is a value, and one wider than

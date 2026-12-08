@@ -41,6 +41,10 @@ type Starting = {
 const starting = { data: { n: 0, ids: [] }, initial: 'a', states: { a: {}, b: {} } } as const
 /** A state of that shape with no net: what `child` gives is text, typed by the shape as in a net. */
 const outside = state<Starting, E, A>()
+/** Which of two addresses a program reaches, as it learns at run time. */
+declare const early: boolean
+/** Whether `T` is `any`, which every assignment to or from it passes. */
+type IsAny<T> = 0 extends 1 & T ? true : false
 
 // holds: handler.scope-reads-under
 export const reading = [
@@ -552,6 +556,13 @@ export const passing = [
           })
           // @ts-expect-error what is reported is of the type the started state's ask declares
           await ask(kid, 'SAVE', args, (updates) => updates.map((update) => update.percent))
+          // @ts-expect-error what it is asked with is what the shape that started it says the ask takes
+          await ask(kid, 'SAVE', { text: 1 })
+          // @ts-expect-error how it ends is what the shape that started it says the ask answers
+          const wrong: { nope: 1 } = await ask(kid, 'SAVE', args)
+          // and it is no `any`, which every assignment passes
+          const typed: IsAny<typeof ended> = false
+          void [wrong, typed]
           return ended.ok ? ended.value : false
         })
       },
@@ -627,15 +638,31 @@ export const reachingOutside = [
         tell({ peer: 'window' }, { type: 'ANYTHING' })
         // @ts-expect-error what is told a state this one started is what the shape that started it says it takes
         tell(child('kid'), { type: 'NOPE' })
+        // @ts-expect-error what `child` gave beside text is held to no one state's types, so it is refused, as in a net
+        tell(early ? child('quiet') : 'x', { type: 'NOPE' })
+        // @ts-expect-error and so beside a peer
+        tell(early ? child('quiet') : { peer: 'far' }, { type: 'NOPE' })
+        // @ts-expect-error even where the state it started takes the event
+        tell(early ? child('kid') : 'x', { type: 'POKE' })
       },
     },
     answers: {
       SAVE: (args, { awaits, child }) => {
         const kid = child('kid')
+        const to = early ? child('quiet') : 'x'
         return awaits(async ({ ask, progress }) => {
           const ended = await ask(kid, 'SAVE', args, (updates) => {
             for (const update of updates) progress({ done: update.done })
           })
+          // @ts-expect-error what it is asked with is what the shape that started it says the ask takes
+          void (await ask(kid, 'SAVE', { text: 1 }))
+          // @ts-expect-error how it ends is what the shape that started it says the ask answers
+          const wrong: { nope: 1 } = await ask(kid, 'SAVE', { text: 'x' })
+          // and it is no `any`, which every assignment passes
+          const typed: IsAny<typeof ended> = false
+          void [wrong, typed]
+          // @ts-expect-error what `child` gave beside text is held to no one state's types, so it is refused
+          void (await ask(to, 'SAVE', { text: 'x' }))
           const one: 1 | undefined = await ask(kid, 'GET', { by: 1 }).then((got) => (got.ok ? got.value : undefined))
           void one
           void (await ask('anyone', 'ANY', 1))
@@ -646,6 +673,47 @@ export const reachingOutside = [
           return ended.ok ? ended.value : false
         })
       },
+    },
+  }),
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: {
+      // @ts-expect-error what `child` gave beside text is held to no one state's types, so it is refused, as in a net
+      SAVE: (_args, { forward, child }) => forward(early ? child('quiet') : 'other'),
+    },
+  }),
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: {
+      // @ts-expect-error and so beside a peer
+      SAVE: (_args, { forward, child }) => forward(early ? child('quiet') : { peer: 'far' }),
+    },
+  }),
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: {
+      // @ts-expect-error even where the state it started answers the ask
+      GET: (_args, { forward, child }) => forward(early ? child('quiet') : 'other'),
+      // A program that means text says so, and is then held to nothing, as any text is
+      SAVE: (_args, { forward, child }) => forward(early ? (child('quiet') as string) : 'other'),
     },
   }),
 ]
