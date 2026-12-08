@@ -81,7 +81,7 @@ mutation-tested on a copy.
 | Children typed | `Shape.starts` types `child(name, key)`, and `tell`, `ask` and `read` of one | 216 |
 | Keyed timers | `Arm.each`; `arm(name, key, ms?)`, `disarm(name, key?)`; `expired` is handed the key | 220 |
 | Typed `pending` | `pending` and `armed` typed from `Shape.calls`, `Shape.loads`, `Shape.arms` | 220 |
-| The step log | `sent`, `cause`, `origin`, `since`; `Changed` says `pending` and `armed` | 217 |
+| The step log | `sent`, `cause`, `origin`, `since`; `Changed` says `pending` and `armed` | 217, 220 |
 | `Matches`, `AnyState`, `EventsOf`, `Read`, `Cancelled` | In the package, with `AsksOf`, `ShapeOf`, `HandleOf`; `Matches` names the mismatch | 216 |
 | An answer that awaits, as one function, and a one-line forward | `awaits(work, then?)`; `forward(to)` | 217 |
 | `load(to, ASK, …)` whose `done` gets the outcome | The door's ask load, and the call form `single/each/many(to, ASK, …)` | 216, 220 |
@@ -158,16 +158,18 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - The package is packed from each `master` commit as `legacy`'s are, under the same tag form, `pkg-<commit>`.
 - Work asks a peer as it tells one, and the first system joined is asked; the kernel has no part in it.
 - A view that fails is the program's to say in its rows: apack's rows are its own envelope.
-- A state declares no call, load or timer a state above or below it declares, and sibling states that share a name
-  declare it alike, as `legacy` had it; a call and a timer may share a name. The kernel refuses a definition that
-  does otherwise as it starts, and the door refuses the shape.
+- A state declares no call, load or timer a state above or below it declares, and any two states that share a name
+  declare it as the same kind with the same cardinality; a call and a timer may share a name, being read apart. The
+  one exception is `legacy`'s: loads beside each other may share a name as one load and as a load for each key. The
+  kernel refuses a definition that does otherwise as it starts, and the door refuses the shape.
 - **A step never begins what it ends itself** (`step.withdraws-what-it-ends`): a call, a `run`, a hold, a timer or an
   answer's work that the same step cancels, restarts or leaves is never launched, rather than launched and aborted.
   An exit's call launches if its state stays.
 - `pending` lists its keys in launch order. A call-as-ask relays its answer's progress, one step per batch the host
   hands on, one per frame under a frame.
-- Progress is typed by what the ask declares: `any` and `unknown` are kept, an optional `progress?` that may be
-  `undefined` is no progress, and one declared `undefined` or `null` is kept.
+- Progress is typed by the ask's `progress` as `Required` reads it: `progress?: number` reports `number`, marking it
+  optional adding no `undefined`; a type that includes `undefined`, or is `unknown` or `any`, is kept as declared; an
+  ask that names no progress, or names only `undefined`, reports nothing.
 - `effect` is `legacy`'s cleanup-returning `setup`, renamed so a step stays pure: a hold run after the entering step
   commits. `entered` is a sync entry step that may move.
 - A port is an object, so `peer` and `attach` call its members as methods; a bare function peer is called unbound.
@@ -180,8 +182,8 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - `args` may be left out where `{}` is a value of the arguments, or where they are `undefined` or `void` alone; a
   union with either is written. Left out, or written as an `args` function of `undefined`, the asker hands `{}`;
   `undefined` written as what work's `ask` or `sys.ask` asks with is handed on as it is. The one value that does not
-  match its declaration is arguments declared `undefined` alone and left out, handed `{}` as under `legacy`, since
-  nothing at run time knows the declared type.
+  match its declaration is arguments declared `undefined` or `void` alone and left out, handed `{}` as under
+  `legacy`, since nothing at run time knows the declared type.
 - The graph says a call or a timer is never made only when the step surely leaves its declaring state by a move that
   cannot be halted: the handler's own move, or the move whose exits made it. A leave that goes through the queue (a
   raise, `entered`, what a `setup` raises, an exit's raise) may be cut by the step's budget, which the graph cannot
@@ -242,10 +244,10 @@ type-tests failed at the row's cited lines.
 | 1 | An `on` handler's event is narrowed to its `type`, so its fields are readable | data.ts:56; loads.ts:355 | raising.ts:17 `PICK` reads `event.id`; door.ts:241 `GO` reads `event.id` in a move | held |
 | 2 | `setup` must be synchronous | setup-and-stop.ts:113-114 | door.ts:44 what a state does as it is entered is done when it returns | held |
 | 3 | `setup` returns no move | setup-and-stop.ts:105-106 | forms.ts:58 setup moves nowhere; forms.ts:27 `entered` is the step that moves | held |
-| 4 | `setup` may return a cleanup (async, or nothing) | setup-and-stop.ts:33, 40 | forms.ts:83 an effect's cleanup may finish later; forms.ts:86 an effect gives nothing; forms.ts:94 nor a value; forms.ts:99 nor a promise | replaced by `effect` (design.md:270, 967) |
+| 4 | `setup` may return a cleanup (async, or nothing) | setup-and-stop.ts:33, 40 | forms.ts:83 an effect's cleanup may finish later; forms.ts:86 an effect gives nothing; forms.ts:94 nor a value; forms.ts:99 nor a promise | replaced by `effect` (design.md:270, 1145) |
 | 5 | `setup`'s scope can `raise` the state's events and its internal ones, `tell` a system of the net, and read `data` | setup-and-stop.ts:25-31 | raising.ts:129 setup raises, tells and reads data; raising.ts:140 what it raises there is what it raises anywhere; raising.ts:148 what it tells is held to the net | held |
 | 6 | `setup`'s scope has `onExit(fn)` | setup-and-stop.ts:32 | scope.ts:161 setup gives `onExit` a step; scope.ts:173 what runs at exit is no promise | better (design.md:287) |
-| 7 | `setup`'s scope has `signal` | setup-and-stop.ts:27 | forms.ts:77 an effect reads its own `signal`; forms.ts:114 a step has no signal; scope.ts:207 nor setup's scope | replaced by `effect`'s signal (design.md:293, 693) |
+| 7 | `setup`'s scope has `signal` | setup-and-stop.ts:27 | forms.ts:77 an effect reads its own `signal`; forms.ts:114 a step has no signal; scope.ts:207 nor setup's scope | replaced by `effect`'s signal (design.md:293, 695) |
 | 8 | A step (event handler, `setup`) is not given `ask` | leaving.ts:15-16; setup-and-stop.ts:73-74 | scope.ts:199 setup is given no ask; scope.ts:228 a handler is given no ask | held |
 | 9 | A step is not given `sleep` | clock.ts:16-17; setup-and-stop.ts:81-82 | scope.ts:201 setup, nor a sleep; scope.ts:230 a handler, nor a sleep | held |
 | 10 | A step is not given `outside` | clock.ts:26-27; setup-and-stop.ts:89-90 | scope.ts:203 setup, nor outside work; scope.ts:232 a handler, nor outside work | held |
@@ -290,7 +292,7 @@ type-tests failed at the row's cited lines.
 | 49 | `answered()` needs an answer | answers.ts:54-55 | answers.ts:90 "it is given an answer" | held |
 | 50 | The answered type takes a conditional change (`Answered<T, N>`) | answers.ts:47-53 | answers.ts:79-83 `AnsweredWith<number, undefined>` and the conditional `AnsweredWith<number, {..} \| undefined>`; answers.ts:88 what it says it answers is what it was given | held |
 | 51 | A synchronous answer gives `answered(value, change \| undefined)` | answers.ts:59-72 | answers.ts:28 `ADD` with `flag ? {..} : undefined` compiles; answers.ts:56 a change beside an answer is checked | held |
-| 52 | An async answer changes data after an `await` by a draft, not by fields worked out before it | answers.ts:19-20 | door.ts:39 an async ask handler is refused; scope.ts:281-289 `awaits(work, then)` whose `then` is a step given the state's `data` | replaced by `awaits(work, then)`, `then` a step with the data as it is then (design.md:290, 294-296) |
+| 52 | An async answer changes data after an `await` by a draft, not by fields worked out before it | answers.ts:19-20 | door.ts:39 an async ask handler is refused; scope.ts:281-289 `awaits(work, then)` whose `then` is a step given the state's `data` | replaced by `awaits(work, then)`, `then` a step with the data as it is then (design.md:290, 296-298) |
 | 53 | After an `await`, a move's given data takes read-only values from `data` | answers.ts:74-88 | read.ts:474 a list read from data given to the state a handler moves into; read.ts:476 by an answer that moves; read.ts:480 by the step its awaited work ends in; read.ts:492 what it gives is what the state entered takes | held |
 | 54 | A two-phase answer: what `prepare` gives is `work`'s input, what `work` gives is `done`'s outcome | answers.ts:100-121 | answers.ts:105-114 `byWork` `ADD_LATER`; door.ts:124-133 `prepare` length into `work` into `done` | held |
 | 55 | A two-phase `done` may answer with a change, `answered(v, { data })` | answers.ts:111-115 | answers.ts:112 `answered('added', { data })` from `done` compiles; answers.ts:161 the change `done` gives is checked | held |
@@ -326,10 +328,10 @@ type-tests failed at the row's cited lines.
 | 85 | A keyed load's progress handler has `key` | own-work.ts:149-152; loads.ts:321-324 | work.ts:145-148 `each` load's handler reads `key`; work.ts:154 one with no key is handed none; door.ts:800 likewise | held |
 | 86 | Work's scope carries `signal` and not `rootSignal` | setup-and-stop.ts:169-177 | work.ts:32-33 `scope.signal.aborted`; work.ts:34 "work has its own signal, and none that outlasts it" | held |
 | 87 | `rootSignal` is a read-only `AbortSignal` on setup, run and answer scopes | setup-and-stop.ts:146-168 | scope.ts:209 none on `setup`; scope.ts:238 on a handler; scope.ts:262 on an answer; work.ts:32-34 work's own `signal` | replaced by work's own `signal`, aborted when the system closes (design.md:294) |
-| 88 | Work that awaits says where its state goes if it fails (`failed`) | failure.ts:11-21 | door.ts:487-496 `run` whose `done` is handed the outcome and may move; door.ts:572 `run({ work })` with no `done` | replaced by `run`, standing work with an optional `done` given how it ended (design.md:272, 321) |
+| 88 | Work that awaits says where its state goes if it fails (`failed`) | failure.ts:11-21 | door.ts:487-496 `run` whose `done` is handed the outcome and may move; door.ts:572 `run({ work })` with no `done` | replaced by `run`, standing work with an optional `done` given how it ended (design.md:272, 323) |
 | 89 | `outside(fn, { defer \| onExit \| onCancel })`: a callback, one cleanup | clock.ts:42-63 | scope.ts:279-289 an answer `awaits` work given `{ signal, progress }`; scope.ts:296-301 `then` and `failed`; scope.ts:203 a step has no `outside` | replaced by `awaits(work, then?, failed?)` (design.md:290) |
 | 90 | `defer(fn)` in work returns a way to take it back | clock.ts:47-49 | forms.ts:134-137 `const takeBack: () => void = defer(..)`; forms.ts:168 what work defers is a function | held |
-| 91 | `run`'s scope is a handler's after an await (`ask`, `reload`) | setup-and-stop.ts:41, loads.ts:350-353 | door.ts:487-491 a run's work asks; entries.ts:332-336 its `progress` and `done` steps reload; entries.ts:384 work has no `reload` | replaced by `run({ work, done })`, work that asks and steps after it (design.md:290-291, 321) |
+| 91 | `run`'s scope is a handler's after an await (`ask`, `reload`) | setup-and-stop.ts:41, loads.ts:350-353 | door.ts:487-491 a run's work asks; entries.ts:332-336 its `progress` and `done` steps reload; entries.ts:384 work has no `reload` | replaced by `run({ work, done })`, work that asks and steps after it (design.md:290-291, 323) |
 | 92 | `child(name)` of a keyed start needs its key | starts.ts:23-24 | forms.ts:340-341 `child('kids', 'a')` and `child('one')` compile; forms.ts:362 "a state started for each key is reached by its key"; forms.ts:375 one started once has none | held |
 | 93 | `child(name)` refuses a name nothing starts | starts.ts:25-26 | forms.ts:388 "a name nothing starts" | held |
 | 94 | `child` reaches only a start declared on this state or one above | starts.ts:27-28, 33-36 | forms.ts:349-350 reached from inside `open`; forms.ts:401 not from the state around it; forms.ts:414 nor from a state beside it | held |
