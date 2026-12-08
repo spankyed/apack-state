@@ -68,7 +68,11 @@ export const run = async (kernel: Kernel): Promise<void> => {
 
   finish.get('second')?.('two rows')
   await h.settled()
-  equal(h.read('db'), { at: 'idle', data: { results: ['one row', 'two rows'], error: null } }, 'both commit, in order')
+  equal(
+    h.read('db'),
+    { at: 'idle', data: { results: ['one row', 'two rows'], error: null }, pending: {}, armed: {} },
+    'both commit, in order',
+  )
 
   h.send('db', { type: 'TRANSACTION.EXECUTE', code: 'third' })
   h.stop('db')

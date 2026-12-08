@@ -2,6 +2,7 @@
 import type { Kernel } from '../contract/index.ts'
 import { run as listing } from './listing.ts'
 import { run as openFiles } from './open-files.ts'
+import { run as staging } from './staging.ts'
 import { run as tabs } from './tabs.ts'
 import { run as transaction } from './transaction.ts'
 
@@ -17,4 +18,5 @@ export const exemplars: readonly Exemplar[] = [
   { name: 'a write of a state’s own, with the next one postponed and none cancelled', run: transaction },
   { name: 'a read that a newer one replaces, with no handler cancelling it', run: listing },
   { name: 'a state for each open file, started and stopped by the list of them', run: tabs },
+  { name: 'a call for each file, one at a time, and a call that a newer one replaces', run: staging },
 ]

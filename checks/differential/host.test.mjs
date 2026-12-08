@@ -629,7 +629,17 @@ for (const [name, kernel] of kernels) {
       data: { n: 0 },
       initial: 'low',
       states: { low: { on: { UP: () => ({ at: 'high' }) } }, high: {} },
-      on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }), SAME: () => {} },
+      arms: { t: { after: 5, expired: () => {} }, k: { each: true, after: 5, expired: () => {} } },
+      on: {
+        ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }),
+        SAME: () => {},
+        ARM: (_event, { arm }) => arm('t'),
+        KEY: (_event, { arm }) => arm('k', undefined, 'a'),
+        SWAP: (_event, { arm, disarm }) => {
+          disarm('k', 'a')
+          arm('k', undefined, 'b')
+        },
+      },
     })
     const names = ['zeta', 'alpha', 'pack/m10', 'pack/m9', 'b', '10', '2', 'ä', 'Z', '4294967295', '4294967294', '01']
     for (const ref of names) h.start(ref, counts)
@@ -651,6 +661,25 @@ for (const [name, kernel] of kernels) {
     const added = h.read('alpha')
     ok(added !== moved && added.data !== moved.data, 'and one whose data changed as another again')
     equal([moved.data.n, added.data.n, added === h.snapshot().alpha], [0, 1, true])
+    h.send('alpha', { type: 'ARM' })
+    const armed = h.read('alpha')
+    ok(armed !== added && armed.data === added.data, 'and one whose timer was set, its data as it was, as another')
+    equal(
+      [added.armed.t, armed.armed.t, armed === h.read('alpha') && armed === h.snapshot().alpha],
+      [false, true, true],
+    )
+    h.send('alpha', { type: 'KEY' })
+    const keyed = h.read('alpha')
+    ok(keyed !== armed && keyed === h.read('alpha'), 'a timer set for a key reads as another value, the same each time')
+    h.send('alpha', { type: 'SAME' })
+    ok(keyed === h.read('alpha'), 'and still once a step has changed nothing of it')
+    h.send('alpha', { type: 'SWAP' })
+    const swapped = h.read('alpha')
+    equal(
+      [swapped !== keyed, { ...keyed.armed.k }, { ...swapped.armed.k }],
+      [true, { a: true }, { b: true }],
+      'one whose keys are others, as many as before, reads as another value',
+    )
   })
 
   // holds: publish.reads-are-stable
@@ -661,7 +690,7 @@ for (const [name, kernel] of kernels) {
       if (value === undefined) return undefined
       const key = JSON.stringify(value.data)
       if (!kept.has(key)) kept.set(key, value.data)
-      return Object.freeze({ at: value.at, data: kept.get(key) })
+      return Object.freeze({ ...value, data: kept.get(key) })
     }
     const keeps = {
       ...kernel,
@@ -699,6 +728,30 @@ for (const [name, kernel] of kernels) {
     ok(there.data === back.data && there.at === 'high', 'the kernel hands both states one data object')
     ok(h.read('s') === back && h.read('t') === there && h.read('s') === back, 'and each reads as its own value')
     equal([h.snapshot().s === back, h.snapshot().t === there], [true, true], 'as it does when listed')
+    // A state started again from another definition, at the same place and with the same data object
+    h.start('u', define({ calls: { a: { kind: 'single', work: () => {} } } }))
+    const one = h.read('u')
+    h.stop('u')
+    h.start('u', define({ calls: { a: { kind: 'single', work: () => {} }, b: { kind: 'single', work: () => {} } } }))
+    const two = h.read('u')
+    ok(two.data === one.data && two.at === one.at, 'the kernel hands the second the first one’s data object')
+    equal([two !== one, Object.keys(two.pending)], [true, ['a', 'b']], 'and it reads as another value, with its names')
+    // The same names, one each way: a call for each key shows a table, and one for no key does not
+    const keyed = define({ calls: { a: { kind: 'each', work: () => {} } } })
+    const single = define({ calls: { a: { kind: 'single', work: () => {} } } })
+    h.start('v', keyed)
+    const byKey = h.read('v')
+    h.stop('v')
+    h.start('v', single)
+    const byNone = h.read('v')
+    h.stop('v')
+    h.start('v', keyed)
+    const again = h.read('v')
+    equal(
+      [byNone !== byKey, byNone.pending.a, again !== byNone, { ...again.pending.a }],
+      [true, false, true, {}],
+      'and so does one whose name is declared another way',
+    )
   })
 
   test(`${name}: an ask handed in to a host that has stopped holds no name`, async () => {
@@ -1441,6 +1494,38 @@ for (const [name, kernel] of kernels) {
         ['done kept', 'client kept'],
       ],
       'it is prepared in the step the event began, delivered as nothing, and done inside its own delivery',
+    )
+  })
+
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: a call an answer makes is made inside its ask's delivery, and settles inside none`, async () => {
+    const { h, read, said } = delivered(kernel)
+    let land
+    h.start(
+      's',
+      define({
+        calls: {
+          save: {
+            kind: 'single',
+            args: (input) => (said(`args ${input}`), input),
+            work: (input) => new Promise((resolve) => (land = () => resolve(input))),
+            done: (outcome) => void said(`call done ${outcome.ok && outcome.value}`),
+          },
+        },
+        answers: { SAVE: (args, { call }) => (said(`answer ${args}`), call('save', args), args) },
+      }),
+    )
+    equal(await h.ask('s', 'SAVE', 'one', { delivery: 'client' }).outcome, { ok: true, value: 'one' })
+    land?.()
+    await h.settled()
+    equal(
+      read,
+      [
+        ['answer one', 'client'],
+        ['args one', 'client'],
+        ['call done one', undefined],
+      ],
+      'its args are read in the step the ask began, and its work, which answers nothing, settles in no delivery',
     )
   })
 

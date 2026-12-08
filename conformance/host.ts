@@ -68,7 +68,11 @@ export const host: readonly Case[] = [
         'which carries the string',
       )
       equal(of(b.event('s', 'INC'), 'defect').length, 3, 'and one that throws is a defect')
-      equal(b.read('s'), { at: 'a', data: { n: 4 } }, 'the step commits whatever its invariants say')
+      equal(
+        b.read('s'),
+        { at: 'a', data: { n: 4 }, pending: {}, armed: {} },
+        'the step commits whatever its invariants say',
+      )
 
       ok(
         of(b.all, 'defect').every((reported) => !reported.message.includes('never')),
@@ -211,7 +215,11 @@ export const host: readonly Case[] = [
         'numbered in order, with what began each and how it ended',
       )
       equal(logs[1]?.handled, [{ ref: 's', kind: 'event', name: 'GO', outcome: 'ok' }], 'what was handled')
-      equal(logs[1]?.changed, { s: { fields: ['n'], moved: true, at: 'b' } }, 'and what changed')
+      equal(
+        logs[1]?.changed,
+        { s: { fields: ['n'], moved: true, at: 'b', pending: false, armed: false } },
+        'and what changed',
+      )
       equal(logs[2]?.changed, {}, 'which may be nothing')
       equal(logs[3]?.changed['s']?.at, undefined, 'or a state that is gone')
     },
@@ -243,12 +251,12 @@ export const host: readonly Case[] = [
       b.start('s', state)
       equal(
         logOf(b.event('s', 'BOTH'))?.changed,
-        { s: { fields: ['m', 'n'], moved: false, at: 'a' } },
+        { s: { fields: ['m', 'n'], moved: false, at: 'a', pending: false, armed: false } },
         'the fields two handlers changed are named together, in order, and nothing moved',
       )
       equal(
         logOf(b.event('s', 'MOVE'))?.changed,
-        { s: { fields: ['inA', 'inB', 'n'], moved: true, at: 'b' } },
+        { s: { fields: ['inA', 'inB', 'n'], moved: true, at: 'b', pending: false, armed: false } },
         'a move names the fields of the states it left and entered, and stays a move whatever follows',
       )
       const empty = b.event('s', 'EMPTY')
@@ -287,9 +295,9 @@ export const host: readonly Case[] = [
       const marked = (name: string): Pick<Def, 'setup' | 'arms'> => ({
         setup: ({ ref, arm }) => {
           entered.push(`${ref} ${name}`)
-          arm('t')
+          arm(name)
         },
-        arms: { t: { after: 1, expired: () => {} } },
+        arms: { [name]: { after: 1, expired: () => {} } },
       })
       const nested = define({ ...marked('outer'), initial: 'in', states: { in: marked('inner') } })
       const keeper = define({ postpones: ['GET'] })

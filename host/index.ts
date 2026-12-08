@@ -396,9 +396,9 @@ export const host = (ports: Ports): Host => {
 
   /**
    * What a reader is given for what a kernel reads: the value it was given before for the same state, while that
-   * state holds the same data at the same place, so a state no step changed reads as the same value whichever kernel
-   * runs it. A kernel may hand two states one data object, so each is kept by its data and then its name, and so for
-   * no longer than that data is.
+   * state holds the same data at the same place with the same in flight, so a state no step changed reads as the same
+   * value whichever kernel runs it. A kernel may hand two states one data object, so each is kept by its data and
+   * then its name, and so for no longer than that data is.
    */
   const shownAs = new WeakMap<Data, Map<string, Value>>()
   function same(ref: string, value: Value): Value
@@ -408,10 +408,24 @@ export const host = (ports: Ports): Host => {
     let states = shownAs.get(value.data)
     if (states === undefined) shownAs.set(value.data, (states = new Map()))
     const last = states.get(ref)
-    if (last !== undefined && last.at === value.at) return last
+    if (last !== undefined && last.at === value.at && sameFlight(last, value)) return last
     states.set(ref, value)
     return value
   }
+
+  /** Whether two values show the same calls, loads and timers in flight, each by its name and its keys. */
+  const sameFlight = (one: Value, other: Value): boolean =>
+    (['pending', 'armed'] as const).every((under) => {
+      const names = Object.keys(one[under])
+      if (names.length !== Object.keys(other[under]).length) return false
+      return names.every((name) => {
+        const held: unknown = one[under][name]
+        const also: unknown = other[under][name]
+        if (typeof held !== 'object' || held === null || typeof also !== 'object' || also === null) return held === also
+        const keys = Object.keys(held)
+        return keys.length === Object.keys(also).length && keys.every((key) => Object.hasOwn(also, key))
+      })
+    })
 
   /**
    * Runs a step within what began it, where something did: once, whether `deliver` runs it, runs it twice, throws,

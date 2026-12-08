@@ -263,9 +263,9 @@ Against the kernel on `legacy`:
 
 | | |
 |---|---|
-| **Goes** | An `async` handler, and the scopes it was given after an `await`. `call` and `cancel`. Acquiring something outside in `setup` and giving it back in `onExit` |
-| **Stays** | `on`, `internal`, `answers`, `starts`, `follows`, `loads`, `arms`, `invariants`, and an answer written `{ prepare, work, done }` |
-| **Changes** | `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
+| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside`, `defer` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit` |
+| **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare, work, done }` |
+| **Changes** | A call is launched once its handler has returned, and undone with a handler that fails. `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
 | **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent |
 
 ### Legacy's scope, member by member
@@ -312,12 +312,13 @@ A state declares:
 | `on`, `internal` | Handlers of events. `internal` takes only what the state itself raised |
 | `answers` | A function, or `{ prepare?, work, done }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)` to answer at once and launch nothing |
 | `postpones` | Names kept while the state is active |
-| `arms` | Timers a handler may set |
+| `arms` | Timers a handler may set, one to a name, or with `each` one to a key |
+| `calls` | Work a handler may call by name, each `{ kind, whenPending?, concurrency?, args?, work, progress?, done? }`: a `single` one at a time, an `each` one at a time for each key, a `many` as many as are called |
 | `holds` | What it holds outside, each `{ args?, acquire, release, acquired?, failed? }`. `acquire` is given a `report` |
 | `write` | A write of its own, `{ args?, work, done }`, launched when it is entered |
 | `run` | Standing work, `{ args?, work, done? }`, dropped when it is left |
 | `setup` | What it raises, tells and arms as it is entered |
-| `exit` | What it tells, raises, reports and writes as it is left |
+| `exit` | What it tells, raises, reports, calls and writes as it is left |
 | `invariants` | What is read from each step that changed it |
 
 Settled in it, each a claim in [claims.md](claims.md):
@@ -408,7 +409,35 @@ Settled in it, each a claim in [claims.md](claims.md):
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.
 - **A timer belongs to the state that declares it**, whichever handler on or under that state set it. Its
-  `expired` runs as that state's handler, so it lives as long as that state does.
+  `expired` runs as that state's handler, so it lives as long as that state does. One declared with `each` is a timer
+  for each key it is set for, each restarted or left as its `whenArmed` says, and its `expired` is given the key.
+- **A call is launched once its handler has returned** and the change it returned is made, so its `args` is given the
+  data as the change left it, and it is launched as the step leaves. A handler that fails takes its calls with it.
+  What the step itself takes back, by a `cancel` or by a `restart`, is never launched: no work runs for a call its
+  own step ended, and only what the step leaves in flight is launched, in the order it was called. A step that leaves
+  the state of a call it made, by a handler it raised, takes that call back the same way; one launched before is
+  aborted.
+- **A call belongs to the state that declares it.** Leaving that state, or entering it again, takes back what it has
+  in flight and drops what waits for a slot, and their `done` never runs. A `cancel` does the same for the call it
+  names, in the order the handler wrote it among its calls, and is undone with the handler as a call is.
+- **What a call does while one is pending** is its `whenPending`: a `single`, or an `each` under one key, called
+  again while one is in flight or waiting does nothing and says so in a trace, or with `'restart'` takes that one back
+  and launches anew. An `each` or a `many` with a `concurrency` runs that many at once, and the rest wait in the order
+  called; a `loads` with an `each` takes `concurrency` the same way.
+- **A load may poll**, `every: ms` or `{ ms, first: 'after' }`: it is asked again `ms` after each read settles, with
+  what it was asked, by a timer of its own for each key that its `done` sets, for as long as it is asked for.
+- **A name is declared alike wherever it is.** Calls and loads are read under one `pending`, and timers under
+  `armed`. A state declares no call, load or timer whose name a state above or below it declares, and two states
+  that share a name declare it as the same kind with the same cardinality; a call and a timer may share a name, as
+  they are read apart. A definition that does otherwise is not started. The one exception is legacy's: loads beside
+  each other may share a name as one load and as a load for each key, since a load is never worse for it, and such a
+  name is shown as the state that has it in flight declares it, and with nothing in flight as the first state to
+  declare it does. `pending` and `armed` name everything the definition declares, and what a state that is not
+  active declared has nothing in flight.
+- **Keys are shown in the order they were called, asked or set**, by every kernel alike, so a reader that serializes
+  what is in flight, or compares two by their text, gets one answer. A key called, asked or set anew, by a restart or
+  a timer set again, counts from then and goes last, and a reader is told its `pending` or `armed` changed, since what
+  it is shown did. Keys that are indices of an array come first, smallest first, as any table orders them.
 - **Past the limit on steps a failure nothing handles is still a defect.** No handler runs for it.
 - **A definition is checked whole before anything is started**: every table is a table, every function a
   function, a timer's `after` a time to wait. A start of one that is wrong is a step that says it was refused, and
@@ -441,11 +470,11 @@ Settled in it, each a claim in [claims.md](claims.md):
   the last given first: innermost first, after what it started has been stopped, and before its timers, work and holds
   are taken down; in a move, before what the move enters is entered. Each sees its state as it was. Each is a handler
   of its own, logged as `exit` under the state's path, in a unit inside the unit of whatever left the state, and
-  counts against the step's budget. It may tell, raise, report and write rows. What it returns is not looked at, and
-  setting or taking back a timer, reloading and `onExit` are refused, since the state is going. One that fails is a
-  defect and is taken back alone, and the leaving goes on. Past the limit on steps none runs. A move whose entering
-  fails has run the exits of what it left, and takes back what they did with the rest of it, so an exit and what
-  `onExit` is given run once in what is kept, and do nothing outside the system.
+  counts against the step's budget. It may tell, raise, report, call and write rows. What it returns is not looked
+  at, and setting or taking back a timer, reloading and `onExit` are refused, since the state is going. One that fails
+  is a defect and is taken back alone, and the leaving goes on. Past the limit on steps none runs. A move whose
+  entering fails has run the exits of what it left, and takes back what they did with the rest of it, so an exit and
+  what `onExit` is given run once in what is kept, and do nothing outside the system.
 - **What a handler gives `onExit` is its state's**, and is taken back with the rest of a handler that fails.
 - **A store's unit is not believed.** A handler fails as one that threw where its unit throws by itself, keeps the
   handler's throw to itself, returns without running the handler, or runs it twice: `run` runs the handler on its
@@ -603,20 +632,24 @@ contract's definition back, having checked it. The shape says the fields of each
 `type-tests/` holds each of these as a program that must not compile beside one that must.
 
 An exemplar is something apack does today, written on the door and run on the reference by a small host
-(`exemplars/host.ts`) that does what each output asks. Three are here, and what each settled:
+(`exemplars/host.ts`) that does what each output asks. Five are here, and what each settled:
 
 | Exemplar | apack today | Here |
 |---|---|---|
 | `open-files.ts` | A watcher made in `setup`, kept in a module map, pushing events back with `raise`, closed in the function `setup` returns | The watcher is held: acquired and released as declared, reporting through `report` |
 | `transaction.ts` | A second transaction cancels the first's call and takes its place; the first still commits and its result is lost | The write is a state. A second is postponed while one is in flight, so each commits, in order, and each result is seen |
 | `listing.ts` | A handler cancels the read in flight and calls again | The read is standing work of a state the event enters again: the old read is dropped, and no handler cancels anything |
+| `tabs.ts` | A surface spawns a state for each open file and keeps it among its children, so whatever changes which files are open starts and stops them | Which tabs run follows from the list of open files, and nothing starts or stops a tab but the list |
+| `staging.ts` | Staging is a call for each file, asking the repository; a commit cancels the one before it | Staging is an `each` call with a `concurrency` of one, the mark a timer for each file, and a commit a `single` that restarts |
 
 What reading apack for them found:
 
 - **About 45 handlers cancel a call to start another**, in 15 files, and 28 more calls say `whenPending: 'restart'`.
-  Nearly all are reads: listings, queries, checks against GitHub. Those are standing work entered again. A few are
-  writes to git, disk or a database, where the first still happens and only its answer is lost: those are a `write`
-  with the next one postponed.
+  Nearly all are reads: listings, queries, checks against GitHub. A read that follows a state's data is standing work
+  entered again, as `listing.ts` is; one a handler asks for with what the event carried is a call, and a `single`
+  that restarts says at its declaration what the handlers said at each place. A few are writes to git, disk or a
+  database, where the first still happens and only its answer is lost: those are a `write` with the next one
+  postponed.
 - **About 17 `setup`s hold something outside**: watchers, broker sessions, subscriptions, listeners. Each is a
   `holds` entry. Most push events back, which `report` is for.
 - **About 15 states run their own work as they are entered** and handle its failure, which `run` and `write` are.
@@ -669,7 +702,28 @@ What reading apack for them found:
 - **A shape says what its state reports to the state that started it**, as `reports`, and `report` takes that and
   nothing else. A state may start only a state whose reports are events it raises for itself, since that is how they
   are handled.
-- **The names `child` and `reload` take are plain strings**, as timer names are.
+- **The names `call`, `cancel`, `arm`, `disarm` and `reload` take are the shape's**, from its `calls`, `arms` and
+  `loads`, and each takes a key where the name's cardinality says it is for each key and no key where it does not.
+  A name the shape does not declare, or one only a state below declares, does not compile. The name `child` takes is a
+  plain string.
+- **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
+  ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
+  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Work's `ask` passes
+  on what the ask reports, so a call written as one has a `progress`, typed as the ask's progress. Each update reaches
+  it in the order it was reported, in one step for each batch the host hands on, so a host with a frame gives one
+  step a frame, and each is handed on as it was reported, `undefined` included. The ask's progress is its `progress`
+  as `Required` reads it: marking it optional adds no `undefined`, and a type that includes `undefined`, or is
+  `unknown` or `any`, is kept as declared. An ask that names none, or names only `undefined`, reports nothing and
+  gives its call no `progress`. A call has no `from` and no `each` field: it is asked by a handler rather than by a
+  field changing, and its key is what the handler names, so its `args` reads the data whole, through `Read`, and what
+  it was called with as read too.
+  `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
+- **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
+  timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
+  each other that share a name as one and for each key compile, and `pending` types that name as either. Loads on a
+  state whose shape names none are free of the shape, so they are checked against it as they are built: one named as
+  a call anywhere, or as a load above or below, does not compile. Two such loads are not checked against each other;
+  the kernel refuses that pair as it starts.
 - **A step's scope has no way to wait.** A handler's, a `setup`'s, an `exit`'s and an `onExit`'s scope have no
   `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`, and an answer's scope has none of them either: using
   one does not compile. `exit` and what `onExit` is given are synchronous, as a handler is.
@@ -818,8 +872,6 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   and what was acquired are told nothing when the system closes, and what was dropped is no longer live as its
   listeners run, so one that asks a peer asks nothing.
 - **`defined` is the package's too**: apack tells a state the door built from a table that looks like one.
-- **Timers stay one to a name.** apack has seven keyed timers; each becomes one timer over the soonest of the
-  deadlines its state keeps, which needs nothing new of a kernel.
 - **A view that fails is the program's to say in its rows**: apack's rows are its own envelope, ok or not.
 - **`within` is the package's**, since every component that reads a state needs it.
 - **`setup` stays, and `exit` is its counterpart.** Both are steps: what a state says as it is entered and as it is
@@ -827,6 +879,8 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **An exit may raise**, and what it raises is handled in the step that leaves its state, by whatever is then active
   to handle it. It is refused only what needs its state to stay: a timer, a reload and an `onExit`. Its log entry is
   named by the state's path, the root's empty.
+- **An exit may call**, as a handler does, once it has returned: what a state that stays declares is launched, what a
+  state it leaves declares is never launched, since the step leaves it, and an exit that fails has called nothing.
 - **A step's exits see the state they leave.** A move leaves before it records where it went, so an exit reads its
   state where it was.
 - **`since` is said for what work gave and for a timer's expiry**, and not for an acquire's: what is held is not

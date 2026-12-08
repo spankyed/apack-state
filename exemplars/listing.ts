@@ -1,9 +1,10 @@
 // apack's file explorer lists a directory, and a newer listing replaces one under way. In apack that is
 // `cancel('list'); call('list', ...)`, written at each of the places a listing goes stale. Most of the places apack
-// cancels one call to start another are reads like this one.
+// cancels one call to start another are reads like this one. A `single` call that restarts when it is pending says
+// the same at one place, its declaration.
 //
-// Here the listing is standing work of a state. Asking again enters the state again, which drops the listing under
-// way and starts the one asked for. No handler cancels anything.
+// Here the listing is standing work of a state instead. Asking again enters the state again, which drops the listing
+// under way and starts the one asked for. No handler cancels anything, and nothing calls.
 import { given, type Kernel } from '../contract/index.ts'
 import { state } from '../door/index.ts'
 import { equal, ok } from '../conformance/expect.ts'
@@ -61,7 +62,7 @@ export const run = async (kernel: Kernel): Promise<void> => {
   await h.settled()
   equal(
     h.read('explorer'),
-    { at: 'shown', data: { entries: ['b.ts'], error: null, dir: '/b' } },
+    { at: 'shown', data: { entries: ['b.ts'], error: null, dir: '/b' }, pending: {}, armed: {} },
     'and what it gives late is not shown over the newer one',
   )
   ok(h.idle() && h.defects().length === 0, 'with nothing owed and nothing reported')
