@@ -738,6 +738,92 @@ test('what a store runs once a step has committed sends in its turn: after that 
   sys.close()
 })
 
+// holds: package.called-unbound
+test('every function a program gives the system or the testing kit is called unbound', async () => {
+  const seen = {}
+  /** A function that says whether it was called with a `this`, under its name. */
+  const see = (what, does = () => {}) =>
+    function (...args) {
+      seen[what] = seen[what] === 'bound' || this !== undefined ? 'bound' : 'unbound'
+      return does(...args)
+    }
+  const sys = system({
+    clock: manualClock(),
+    deliver: see('deliver', (_delivery, run) => run()),
+    frame: see('frame', (run) => run()),
+  })
+  sys.onClose(see('onClose'))
+  sys.peer('log', see('peer'))
+  sys.peer('window', { tell: see('port tell') })
+  const s = sys.start(
+    's',
+    state()({
+      data: { n: 0 },
+      on: {
+        INC: (_event, { data, tell }) => (
+          tell({ peer: 'log' }, { type: 'LINE' }),
+          tell({ peer: 'window' }, { type: 'HELLO' }),
+          { data: { n: data.n + 1 } }
+        ),
+      },
+      answers: (answer) => ({
+        SAVE: answer('SAVE', {
+          work: (_args, { progress }) => (progress(1), Promise.resolve(1)),
+          done: (outcome) => outcome.value,
+        }),
+      }),
+    }),
+  )
+  await sys.send(s, { type: 'INC' })
+  await sys.ask(s, 'SAVE', undefined, undefined, { delivery: 'client' })
+  await waitFor(
+    sys,
+    s,
+    see('waitFor is', (shown) => shown.data.n === 1),
+  )
+  sys.close()
+  await fromEvents({
+    state: counter,
+    events: { INC: see('maker', () => ({ type: 'INC' })) },
+    around: see('around'),
+    always: see('always'),
+    steps: 2,
+    runs: 1,
+    seed: 1,
+  })
+  let hide
+  const frame = windowFrame({
+    hidden: see('hidden', () => false),
+    // A paint that never comes, so hiding hands what waits for it to a turn
+    frame: see('env frame'),
+    later: see('later', (run) => run()),
+    onHidden: see('onHidden', (listener) => void (hide = listener)),
+  })
+  frame(() => {})
+  frame(() => {})
+  hide()
+  equal(
+    seen,
+    Object.fromEntries(
+      [
+        'deliver',
+        'frame',
+        'onClose',
+        'peer',
+        'port tell',
+        'waitFor is',
+        'maker',
+        'around',
+        'always',
+        'hidden',
+        'env frame',
+        'later',
+        'onHidden',
+      ].map((what) => [what, 'unbound']),
+    ),
+  )
+})
+
 // holds: package.peer-port
 test('a peer may be a port, told its name, the event and the step that told it', async (t) => {
   const sys = system({ clock: manualClock(), name: 'backend' })

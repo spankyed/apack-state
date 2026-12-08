@@ -82,19 +82,19 @@ export interface WaitForOptions {
 export function waitFor<S extends Shape, V extends Shown<S>>(
   system: System,
   of: Handle<S, never>,
-  is: (shown: Shown<S>) => shown is V,
+  is: (this: void, shown: Shown<S>) => shown is V,
   options?: WaitForOptions,
 ): Promise<V>
 export function waitFor<S extends Shape>(
   system: System,
   of: Handle<S, never>,
-  is: (shown: Shown<S>) => boolean,
+  is: (this: void, shown: Shown<S>) => boolean,
   options?: WaitForOptions,
 ): Promise<Shown<S>>
 export function waitFor<S extends Shape>(
   system: System,
   of: Handle<S, never>,
-  is: (shown: Shown<S>) => boolean,
+  is: (this: void, shown: Shown<S>) => boolean,
   options: WaitForOptions = {},
 ): Promise<Shown<S>> {
   return new Promise((resolve, reject) => {
@@ -191,7 +191,9 @@ const declared = (def: Def): Set<string> => {
 }
 
 /** One way to make each event a state takes, by its type, from numbers drawn from a seed. */
-export type Makers<E extends AnyEvent> = { readonly [K in E['type']]: (random: Random) => Extract<E, { type: K }> }
+export type Makers<E extends AnyEvent> = {
+  readonly [K in E['type']]: (this: void, random: Random) => Extract<E, { type: K }>
+}
 
 /** What `fromEvents` runs: a state, the events it is sent and what holds after each, drawn from a seed. */
 export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks> = {
@@ -199,9 +201,9 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks> = {
   readonly state: State<S, E, A>
   readonly events: Makers<E>
   /** Sets up what the state runs among, on the system and the clock of the run, before the state is started. */
-  readonly around?: (system: System, clock: ManualClock) => void
+  readonly around?: (this: void, system: System, clock: ManualClock) => void
   /** Holds after every step that changed anything: what is read of the state then, and what was sent so far. */
-  readonly always: (shown: Shown<S> | undefined, sent: readonly Read<E>[]) => void
+  readonly always: (this: void, shown: Shown<S> | undefined, sent: readonly Read<E>[]) => void
   /** How many events a run sends, how many runs there are, and the seed the first is drawn from. */
   readonly steps: number
   readonly runs: number
@@ -225,22 +227,24 @@ export const fromEvents = async <S extends Shape, E extends AnyEvent, A extends 
   for (let run = 0; run < options.runs; run++) {
     const seed = (options.seed + run) >>> 0
     const random = seeded(seed)
-    const events = Array.from({ length: options.steps }, () =>
-      (makers[random.pick(types)] as (r: Random) => Read<E>)(random),
-    )
+    const events = Array.from({ length: options.steps }, () => {
+      const make = makers[random.pick(types)] as (r: Random) => Read<E>
+      return make(random)
+    })
     const sent: Read<E>[] = []
     let failed: { readonly error: unknown } | undefined
     const fail = (error: unknown): void => void (failed ??= { error })
     const clock = manualClock()
     const sys = made({ clock, onDefect: (defect) => fail(new Error(`a defect: ${defect.message}`, { cause: defect })) })
     try {
-      options.around?.(sys, clock)
+      const { around, always } = options
+      around?.(sys, clock)
       const start = sys.start as (ref: string, state: State<S, E, A>, ...given: unknown[]) => Handle<S, E, A>
       const handle =
         'given' in options ? start('under test', options.state, options.given) : start('under test', options.state)
       sys.subscribe(() => {
         try {
-          options.always(sys.read(handle), sent)
+          always(sys.read(handle), sent)
         } catch (error) {
           fail(error)
         }

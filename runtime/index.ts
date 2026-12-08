@@ -96,11 +96,11 @@ export type ViewHost = (feature: string, view: string, args: unknown, rows: (row
 
 /**
  * A peer: something that is told and never answers. As a function it is given the step that told it; as a port, the
- * name it was told by and that step, as `origin`, so a full `Port` is a peer too.
+ * name it was told by and that step, as `origin`, so a full `Port` is a peer too. Either is called unbound.
  */
 export type Peer<E extends AnyEvent = AnyEvent> =
-  | ((event: E, tie: Tie) => void)
-  | { readonly tell: (to: string, event: E, how?: Sending) => void }
+  | ((this: void, event: E, tie: Tie) => void)
+  | { readonly tell: (this: void, to: string, event: E, how?: Sending) => void }
 
 /**
  * The names a system held to `N` gives its peers: those `N` declares, none where it declares no peers, or any where
@@ -108,13 +108,13 @@ export type Peer<E extends AnyEvent = AnyEvent> =
  */
 export type PeerName<N extends Net> = [N] extends [never] ? string : keyof N['peers'] & string
 
-/** What a peer of that name is told, each event as it is, readonly: any event where the system is held to no net. */
+/** What a peer of that name is told, each event as `Read` types it: any event where the system is held to no net. */
 export type PeerEvent<N extends Net, K extends string> = [N] extends [never]
   ? AnyEvent
   : K extends keyof N['peers']
     ? NonNullable<N['peers']>[K]['events'] extends infer E
       ? E extends AnyEvent
-        ? Readonly<E>
+        ? Read<E>
         : never
       : never
     : never
@@ -138,12 +138,12 @@ export interface Options {
    * begins, and each step the settling of its work begins. What a handler reads of its delivery, a client say, is
    * then the ask's as it prepares and as its work is done.
    */
-  readonly deliver?: <T>(delivery: unknown, run: () => T) => T
+  readonly deliver?: <T>(this: void, delivery: unknown, run: () => T) => T
   /**
    * Runs something once, at the next frame: `windowFrame(...)` in a window. With it, what each piece of work reports
    * within a frame is one input, so a state, or whoever asked, takes it in one step. Without it, each update is one.
    */
-  readonly frame?: (run: () => void) => void
+  readonly frame?: (this: void, run: () => void) => void
   /** Serves what its states follow. Without it, a view is followed through a system it is attached to. */
   readonly views?: ViewHost
   readonly onDefect?: (defect: Defect) => void
@@ -229,7 +229,7 @@ export interface System<N extends Net = never> {
   readonly close: (why?: string) => void
   readonly closed: () => boolean
   /** Told once, with why, when the system stops, or at once where it has. It gives a way to stop being told. */
-  readonly onClose: (told: (why: string) => void) => () => void
+  readonly onClose: (told: (this: void, why: string) => void) => () => void
 }
 
 /**
@@ -284,7 +284,11 @@ export const runtime =
         peer: (name, event, tie) => {
           const peer = peers.get(name)
           if (typeof peer === 'function') return peer(event, tie)
-          if (peer !== undefined) return peer.tell(name, event, { origin: tie })
+          if (peer !== undefined) {
+            // A port is called unbound, as every function a program gives is
+            const { tell } = peer
+            return tell(name, event, { origin: tie })
+          }
           if (attached.size === 0)
             return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })

@@ -188,9 +188,13 @@ What a system adds for a program, each held by a claim:
 - **What is sent and asked can be awaited.** `send` settles once the step it began has left, so what is read then
   is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
 - **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, none where it
-  declares none or says nothing of peers, each told that peer's events, readonly. One held to no net takes any
-  name. A peer is a function or a port, so the port of a
-  transport is a peer as it is. A system held to a net is a `System` for whatever takes one.
+  declares none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net
+  takes any name. A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a
+  net is a `System` for whatever takes one.
+- **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
+  step is run inside, the frame, a peer and a port's `tell`, what is told the system closed, and in the testing kit
+  what a wait asks, how a run makes its events, what it is set up with and what holds after each step, and what a
+  window gives `windowFrame`. Each is typed `this: void` and called through a local.
 - **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
   for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
 - **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran

@@ -856,9 +856,15 @@ export const CLAIMS = [
   },
   {
     id: 'package.typed-peers',
-    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none or says nothing of peers, and the peer of a name is told that peer’s events, narrowed by their type and readonly. A system held to no net takes any name, as a function or a port.',
+    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none or says nothing of peers, and the peer of a name is told that peer’s events, narrowed by their type and read: nothing in them is written, at any depth, and a list a field holds is not changed in place. A system held to no net takes any name, as a function or a port.',
     from: PARITY,
     needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.called-unbound',
+    says: 'Every function a program gives the system or the testing kit is called unbound and typed `this: void`, so one that declares a `this` does not compile: what a step is run inside and the frame, a peer and a port’s `tell`, what is told the system closed, what a wait asks of a state, how a run makes its events, what it is set up with and what holds after each step, and what a window gives a frame. What a run has sent is handed over read.',
+    from: 'the door’s rule for what a definition gives, held of what a program gives the system',
+    needs: { ...PACKAGE, ...PACKAGE_TYPES },
   },
   {
     id: 'package.typed-system-is-a-system',

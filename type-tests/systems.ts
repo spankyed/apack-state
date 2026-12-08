@@ -2,14 +2,18 @@
 // `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
 import { state } from '../door/index.ts'
-import { address, system, type System } from '../package/index.ts'
-import { connect, fromEvents } from '../package/testing.ts'
+import { address, system, windowFrame, type System } from '../package/index.ts'
+import { connect, fromEvents, waitFor } from '../package/testing.ts'
 import type { Child } from '../package/vue.ts'
 
 type App = {
   here: {}
   peers: {
-    runHistory: { events: { type: 'STEP_RECORDED'; id: string; detail: string } | { type: 'CLEARED' } }
+    runHistory: {
+      events:
+        | { type: 'STEP_RECORDED'; id: string; detail: string; tags: string[]; by: { name: string } }
+        | { type: 'CLEARED' }
+    }
     audit: { events: { type: 'NOTE'; text: string } }
   }
   views: {}
@@ -31,6 +35,10 @@ export const peers = [
       const detail: string = event.detail
       // @ts-expect-error what a peer is told is readonly
       event.detail = 'changed'
+      // @ts-expect-error a list it holds is not changed in place
+      event.tags.push('x')
+      // @ts-expect-error nor is anything further in
+      event.by.name = 'changed'
       return detail
     }
     // @ts-expect-error an event of another type carries none of its fields
@@ -42,6 +50,16 @@ export const peers = [
   typed.peer('unknown', () => {}),
   // @ts-expect-error a peer that takes other events than its net says
   typed.peer('audit', (_event: { type: 'STEP_RECORDED'; id: string; detail: string }) => {}),
+  // @ts-expect-error a peer is called unbound, so it declares no `this`
+  typed.peer('audit', function (this: { n: number }) {
+    void this.n
+  }),
+  typed.peer('audit', {
+    // @ts-expect-error nor does a port's `tell`
+    tell(this: { n: number }) {
+      void this.n
+    },
+  }),
   // @ts-expect-error a net that says nothing of peers has none, and takes no peer
   alone.peer('runHistory', () => {}),
   // @ts-expect-error as one that declares none takes none
@@ -110,5 +128,82 @@ export const drawn = [
     events: { INC: () => ({ type: 'INC' }) },
     // What holds is read of the state as it shows, which may be nothing
     always: (shown, sent) => [shown?.data.count satisfies number | undefined, sent.map((event) => event.type)],
+  }),
+]
+
+type Bound = { readonly n: number }
+const counted = state<{ data: { n: number } }, { type: 'INC' }>()({ data: { n: 0 } })
+const running = sys.start('counted', counted)
+
+// holds: package.called-unbound
+export const unbound = [
+  system({
+    // @ts-expect-error what a system runs a step inside is called unbound, so it declares no `this`
+    deliver: function <T>(this: Bound, _delivery: unknown, run: () => T) {
+      void this.n
+      return run()
+    },
+  }),
+  system({
+    // @ts-expect-error nor does its frame
+    frame(this: Bound) {
+      void this.n
+    },
+  }),
+  // @ts-expect-error nor what is told it closed
+  sys.onClose(function (this: Bound) {
+    void this.n
+  }),
+  // @ts-expect-error nor what a wait asks of a state
+  waitFor(sys, running, function (this: Bound) {
+    return this.n > 0
+  }),
+  fromEvents({
+    ...runs,
+    state: kid,
+    events: {
+      // @ts-expect-error nor how a run makes an event
+      INC(this: Bound) {
+        void this.n
+        return { type: 'INC' }
+      },
+    },
+  }),
+  fromEvents({
+    ...runs,
+    state: kid,
+    events: { INC: () => ({ type: 'INC' }) },
+    // @ts-expect-error nor what holds after each step
+    always(this: Bound) {
+      void this.n
+    },
+  }),
+  fromEvents({
+    ...runs,
+    state: kid,
+    events: { INC: () => ({ type: 'INC' }) },
+    // @ts-expect-error nor what a run is set up with
+    around(this: Bound) {
+      void this.n
+    },
+  }),
+  windowFrame({
+    hidden: () => false,
+    later: () => {},
+    onHidden: () => {},
+    // @ts-expect-error nor what a window gives a frame
+    frame(this: Bound) {
+      void this.n
+    },
+  }),
+  fromEvents({
+    ...runs,
+    state: kid,
+    events: { INC: () => ({ type: 'INC' }) },
+    // What a run has sent is read, as every event a program is handed is
+    always: (_shown, sent) => {
+      // @ts-expect-error so the list is not changed in place
+      sent.push({ type: 'INC' })
+    },
   }),
 ]
