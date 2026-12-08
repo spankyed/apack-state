@@ -19,6 +19,60 @@ const kernels = [
   ['core', core],
 ]
 
+/**
+ * A host with a state `svc` that answers `SYNC` with work reporting 1 then 2, and `MAYBE`, whose progress its shape
+ * would mark optional, with work reporting 3; and a state `s` whose calls ask them, and a peer. `steps` is the updates
+ * of each step that progress of the work of `s`'s calls began, as the host hands them on.
+ */
+const asking = (kernel, ports = {}) => {
+  const seen = []
+  const steps = []
+  const asked = new Set()
+  const h = host({
+    kernel,
+    store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+    clock: { now: () => 0, after: () => () => {} },
+    watch: {
+      stepped: ({ input, outputs }) => {
+        for (const output of outputs) if (output.kind === 'launch' && output.ref === 's') asked.add(output.work)
+        // A step is what is logged: an input of progress for work whose call has no step for it takes none
+        const step = outputs.some((output) => output.kind === 'log')
+        if (input.kind === 'progress' && asked.has(input.work) && step) steps.push(input.updates)
+      },
+    },
+    ...ports,
+  })
+  const answering = (work) => ({ prepare: () => undefined, work, done: (outcome) => outcome.ok && outcome.value })
+  h.start(
+    'svc',
+    state()({
+      answers: {
+        SYNC: answering((_input, { progress }) => (progress(1), progress(2), 'synced')),
+        MAYBE: answering((_input, { progress }) => (progress(3), 'maybe')),
+      },
+    }),
+  )
+  const told = { progress: (update) => void seen.push(update), done: (outcome) => void seen.push(outcome) }
+  h.start(
+    's',
+    state()({
+      calls: ({ single }) => ({
+        sync: single('svc', 'SYNC', told),
+        quiet: single('svc', 'SYNC', { done: told.done }),
+        maybe: single('svc', 'MAYBE', told),
+        peer: single({ peer: 'remote' }, 'GET', told),
+      }),
+      on: {
+        GO: (_event, { call }) => call('sync'),
+        QUIET: (_event, { call }) => call('quiet'),
+        MAYBE: (_event, { call }) => call('maybe'),
+        PEER: (_event, { call }) => call('peer'),
+      },
+    }),
+  )
+  return { h, seen, steps }
+}
+
 for (const [name, kernel] of kernels) {
   test(`${name}: a timer built with no options, or with some, is armed by its kind`, () => {
     const timers = state()({
@@ -124,46 +178,53 @@ for (const [name, kernel] of kernels) {
     )
   })
 
-  test(`${name}: a call written as an ask is given what the ask reports, in order, before how it ended`, async () => {
-    const seen = []
-    const h = host({
-      kernel,
-      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
-      clock: { now: () => 0, after: () => () => {} },
-    })
-    h.start(
-      'svc',
-      state()({
-        answers: {
-          SYNC: {
-            prepare: () => undefined,
-            work: (_input, { progress }) => (progress(1), progress(2), 'synced'),
-            done: (outcome) => outcome.ok && outcome.value,
-          },
-        },
-      }),
-    )
-    h.start(
-      's',
-      state()({
-        calls: ({ single }) => ({
-          sync: single('svc', 'SYNC', {
-            progress: (update) => void seen.push(update),
-            done: (outcome) => void seen.push(outcome),
-          }),
-          quiet: single('svc', 'SYNC', { done: (outcome) => void seen.push(outcome) }),
-        }),
-        on: { GO: (_event, { call }) => call('sync'), QUIET: (_event, { call }) => call('quiet') },
-      }),
-    )
+  test(`${name}: a call written as an ask is given every update the ask reports, in order, before how it ended`, async () => {
+    const { h, seen, steps } = asking(kernel)
     await h.send('s', { type: 'GO' })
     await h.settled()
     await h.send('s', { type: 'QUIET' })
     await h.settled()
     equal(
-      seen,
-      [1, 2, { ok: true, value: 'synced' }, { ok: true, value: 'synced' }],
-      'each update as its own step, and one with no step for them is given its end alone',
+      [seen, steps],
+      [
+        [1, 2, { ok: true, value: 'synced' }, { ok: true, value: 'synced' }],
+        [[1], [2]],
+      ],
+      'each a handler run, in one step for each batch the host hands on, and one with no progress given its end alone',
     )
+  })
+
+  test(`${name}: under a frame, what the ask reports in one frame is given in order, in one step`, async () => {
+    const { h, seen, steps } = asking(kernel, { frame: (run) => void setImmediate(run) })
+    await h.send('s', { type: 'GO' })
+    await h.settled()
+    equal(
+      [seen, steps],
+      [[1, 2, { ok: true, value: 'synced' }], [[1, 2]]],
+      'every update of the frame, first to last, in the step the frame hands on',
+    )
+  })
+
+  test(`${name}: a call written as an ask of a peer is given every update of a batch the peer hands it, in order`, async () => {
+    const { h, seen } = asking(kernel, {
+      outside: {
+        ask: (_peer, _name, _args, done, _tie, progress) => {
+          progress?.(['x', 'y'])
+          progress?.(['z'])
+          done({ ok: true, value: 'asked' })
+          return () => {}
+        },
+      },
+    })
+    await h.send('s', { type: 'PEER' })
+    await h.settled()
+    equal(seen, ['x', 'y', 'z', { ok: true, value: 'asked' }], 'each update of each batch, as the peer reported them')
+  })
+
+  test(`${name}: an ask whose progress is marked optional reports it, to the call that asks it`, async () => {
+    const { h, seen } = asking(kernel)
+    await h.send('s', { type: 'MAYBE' })
+    await h.settled()
+    equal(seen, [3, { ok: true, value: 'maybe' }], 'what its work reports reaches the call, before its end')
   })
 }

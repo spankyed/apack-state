@@ -370,3 +370,66 @@ export const twoPhaseApart = [
     },
   }),
 ]
+
+// An ask whose progress is marked optional may still report it, and the work that answers it reports that type and
+// never `undefined`; an ask that declares its progress `undefined` has work that reports nothing
+type Reporting = {
+  MAYBE: { args: {}; answer: number; progress?: number }
+  NEVER: { args: {}; answer: number; progress: undefined }
+}
+const reporting = state<{ data: { count: number } }, never, Reporting>()
+// holds: work.progress-typed
+export const optionalProgress = [
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      MAYBE: answer('MAYBE', {
+        work: (_input, { progress }) => (progress(1), 1),
+        done: (outcome) => (outcome.ok ? 1 : 0),
+      }),
+      NEVER: answer('NEVER', { work: () => 1, done: () => 1 }),
+    }),
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: {
+      // What an answer awaits reports the same, whether its value is the answer or `then` makes one of it
+      MAYBE: (_args, { awaits }) =>
+        flag
+          ? awaits(({ progress }) => (progress(1), 1))
+          : awaits(
+              ({ progress }) => (progress(2), 'two'),
+              (value) => value.length,
+            ),
+    },
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: {
+      MAYBE: (_args, { awaits }) =>
+        flag
+          ? // @ts-expect-error never undefined, in work whose value is the answer
+            awaits(({ progress }) => (progress(undefined), 1))
+          : awaits(
+              // @ts-expect-error nor in work whose value `then` makes one of
+              ({ progress }) => (progress(undefined), 'two'),
+              (value: string) => value.length,
+            ),
+    },
+  }),
+  reporting({
+    data: { count: 0 },
+    answers: (answer) => ({
+      MAYBE: answer('MAYBE', {
+        // @ts-expect-error what it reports is the declared type without undefined
+        work: (_input, { progress }) => (progress(undefined), 1),
+        done: () => 1,
+      }),
+      NEVER: answer('NEVER', {
+        // @ts-expect-error and there is nothing to report through
+        work: (_input, { progress }) => (progress(1), 1),
+        done: () => 1,
+      }),
+    }),
+  }),
+]

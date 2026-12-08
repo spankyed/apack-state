@@ -10,12 +10,16 @@ type Asks = {
   STAGE_HUNK: { args: { path: string; hunk: number }; answer: void }
   UPLOAD: { args: { file: string }; answer: string }
   SYNC: { args: {}; answer: string; progress: number }
+  MAYBE: { args: {}; answer: string; progress?: number }
+  NEVER: { args: {}; answer: string; progress: undefined }
 }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 const inNet = stateIn<Net>()
 type PeerNet = { here: {}; peers: { remote: { events: never; asks: Asks } }; views: {} }
 const withPeer = stateIn<PeerNet>()
 declare const flag: boolean
+/** Whether a type is `any`, which takes every value and is taken where any is. */
+type IsAny<T> = 0 extends 1 & T ? true : false
 
 // ---- Calls ----
 
@@ -419,6 +423,36 @@ export const askProgress = [
     calls: ({ single }) => ({
       // @ts-expect-error an ask that reports nothing gives its call no progress
       ping: single('svc', 'PING', { progress: () => {}, done: () => {} }),
+    }),
+  }),
+  inNet<{ data: { seen: number }; calls: { sync: 'single' } }, never>()({
+    data: { seen: 0 },
+    calls: ({ single }) => ({
+      // @ts-expect-error what it returns is a change of its state, as any step's is
+      sync: single('svc', 'SYNC', { progress: () => ({ at: 'nowhere' }), done: () => {} }),
+    }),
+  }),
+  inNet<{ data: { seen: number }; calls: { sync: 'single' } }, never>()({
+    data: { seen: 0 },
+    calls: ({ single }) => ({
+      sync: single('svc', 'SYNC', {
+        progress: (_update, scope) => {
+          const typed: IsAny<typeof scope> = false
+          // @ts-expect-error and its scope is its state's, which has no such field
+          void scope.data.nope
+          void typed
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  inNet<{ data: { seen: number }; calls: { maybe: 'single'; never: 'single' } }, never>()({
+    data: { seen: 0 },
+    calls: ({ single }) => ({
+      // An ask whose progress is marked optional may still report it, and what it reports is never undefined
+      maybe: single('svc', 'MAYBE', { progress: (update) => ({ data: { seen: update } }), done: () => {} }),
+      // @ts-expect-error one that declares its progress undefined reports nothing
+      never: single('svc', 'NEVER', { progress: () => {}, done: () => {} }),
     }),
   }),
   withPeer<{ calls: { sync: 'single'; ping: 'single' } }, never>()({

@@ -48,7 +48,10 @@ export interface AskShape {
   readonly answer: unknown
   /** The kinds it may refuse as: their names, or each with the fields a refusal of that kind carries. */
   readonly refuses?: string | Readonly<Record<string, object>>
-  /** What its work may report to whoever asked, while it runs. An ask that names none reports nothing. */
+  /**
+   * What its work may report to whoever asked, while it runs, whether it is marked optional or not. An ask that
+   * names none reports nothing.
+   */
   readonly progress?: unknown
 }
 export type Asks = Readonly<Record<string, AskShape>>
@@ -558,8 +561,15 @@ export type Awaiting<Q extends AskShape> = Awaits & {
   readonly [AWAITING]: readonly [answer: Q['answer'], refuses: Refuses<Q>]
 }
 
-/** What the work of an ask may report to whoever asked: what the ask declares, and nothing where it declares none. */
-type ProgressOf<Q> = Q extends { readonly progress: infer P } ? P : never
+/**
+ * What the work of an ask may report to whoever asked: what the ask declares, optional or not, without `undefined`,
+ * which is no report; and nothing where it declares none.
+ */
+type ProgressOf<Q> = Q extends unknown
+  ? 'progress' extends keyof Q
+    ? Exclude<Q[keyof Q & 'progress'], undefined>
+    : never
+  : never
 
 interface Awaiter<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, K extends string> {
   /** What the work gives is the answer, and a failure of it answers `failed` where `failed` is not given. */
@@ -705,7 +715,7 @@ interface Phases<
     | Awaiting<Q>
     | AnsweredWith<Answer<Q> | Refusal | Awaiting<Q>, Next<R, H> | undefined>
   /** What it reports is for whoever asked, and is what the ask says its progress is. */
-  readonly work: Work<Handed<In>, Out, Q extends { readonly progress: infer P } ? P : never, NetOf<R>>
+  readonly work: Work<Handed<In>, Out, ProgressOf<Q>, NetOf<R>>
   /** A step of its own, run while the answering state is active. */
   readonly done: (
     this: void,

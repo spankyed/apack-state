@@ -709,8 +709,10 @@ What reading apack for them found:
 - **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
   ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
   an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Work's `ask` passes
-  on what the ask reports, so a call written as one has a `progress`, given each update in its own step and typed
-  as the ask's progress; an ask that reports nothing gives its call none. A call has no `from` and no `each` field:
+  on what the ask reports, so a call written as one has a `progress`, typed as the ask's progress. Each update reaches
+  it in the order it was reported, in one step for each batch the host hands on, so a host with a frame gives one
+  step a frame. An ask that reports nothing gives its call none. One whose `progress` is marked optional may still
+  report it, and what it reports is never `undefined`. A call has no `from` and no `each` field:
   it is asked by a handler rather than by a field changing, and its key is what the handler names, so its `args`
   reads the data whole, through `Read`, and what it was called with as read too.
   `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
