@@ -112,16 +112,34 @@ type In<S, N extends Net> = S & { readonly [NET]?: N }
 type NetOf<R> = R extends { readonly [NET]?: infer N extends Net } ? N : never
 
 declare const STARTED: unique symbol
+/** What `child` gives carries of the state the shape says runs there: its shape, its events and its asks. */
+interface Carries<S extends Shape, E extends AnyEvent, A extends Asks> {
+  readonly [STARTED]: { readonly shape: S; readonly events: E; readonly asks: A }
+}
+
 /**
  * A state another started, as `child` gives it in a net: its address, held apart from a name, and the shape, the
  * events and the asks of the state the shape says runs there. Text is always a name, whoever is handed it, and this
  * is always an address. One whose starter's shape says nothing of it takes any event, answers any ask, and reading it
  * gives any value.
  */
-export interface Started<S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks> {
+export interface Started<S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks> extends Carries<
+  S,
+  E,
+  A
+> {
   readonly started: string
-  readonly [STARTED]: { readonly shape: S; readonly events: E; readonly asks: A }
 }
+
+/**
+ * A state another started, as `child` gives it outside a net, where nothing is resolved and a name and an address
+ * are the same text: the address, typed as the state the shape says runs there, as a `Started` is.
+ */
+export type StartedText<S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks> = string &
+  Carries<S, E, A>
+
+/** `T` where it carries no started state's types: what any address or peer is, outside a net, that `child` did not give. */
+type Loose<T> = T extends Carries<Shape, AnyEvent, Asks> ? never : unknown
 
 /**
  * What a reader is shown of a state: where it is, and the fields of the states on the way there, frozen through, so
@@ -138,7 +156,7 @@ type Bare<S> = (<X>() => X extends S ? 1 : 2) extends <X>() => X extends Shape ?
  * What `read` gives of what it is handed where something runs there: a started state's value, as the shape that
  * started it says, or any value where it says nothing or the address is text.
  */
-export type ReadOf<T> = T extends Started<infer S, AnyEvent, Asks> ? (Bare<S> extends true ? Value : Shown<S>) : Value
+export type ReadOf<T> = T extends Carries<infer S, AnyEvent, Asks> ? (Bare<S> extends true ? Value : Shown<S>) : Value
 
 /**
  * `K` where it is one name. One of several is refused: the event would be held to what any of them takes, and the
@@ -157,7 +175,12 @@ type Named<N extends Net, K> = K extends keyof N['here']
 
 /** Tells a state of this system or a peer of it an event. Nobody waits. */
 type Tell<N extends Net> = [N] extends [never]
-  ? (to: string | Peer, event: AnyEvent) => void
+  ? {
+      /** A state this one started takes what the shape that started it says it takes. */
+      <CE extends AnyEvent>(to: StartedText<Shape, CE, Asks>, event: NoInfer<Read<CE>>): void
+      /** Anything else, by its address or as a peer, takes any event. */
+      <T extends string | Peer>(to: T & Loose<T>, event: AnyEvent): void
+    }
   : {
       /** By its name, whichever it is: a state of this system, or a peer of it. */
       <K extends NameIn<N>>(to: Single<K>, event: Read<Named<N, K>['events']>): void
@@ -219,7 +242,22 @@ export type AskEnded<Q extends AskShape> =
  * made it ends or is dropped.
  */
 type Ask<N extends Net> = [N] extends [never]
-  ? WorkScope['ask']
+  ? {
+      /** A state this one started answers what the shape that started it says it answers. */
+      <CA extends Asks, Q extends keyof CA & string>(
+        to: StartedText<Shape, AnyEvent, CA>,
+        name: Q,
+        args: Read<Shaped<CA[Q]>['args']>,
+        progress?: (this: void, updates: readonly ProgressOf<CA[Q]>[]) => void,
+      ): PromiseLike<AnsweredBy<CA, Q>>
+      /** Anything else, by its address or as a peer, answers any ask. */
+      <T extends string | Peer>(
+        to: T & Loose<T>,
+        name: string,
+        args: unknown,
+        progress?: (updates: readonly unknown[]) => void,
+      ): ReturnType<WorkScope['ask']>
+    }
   : {
       /** By its name, whichever it is: a state of this system, or a peer of it. */
       <K extends NameIn<N>, Q extends keyof AsksNamed<N, K> & string>(
@@ -450,6 +488,9 @@ export type StartKey<C> = [C] extends [Each<AnyState>]
 /** What `child` gives for a state a shape says is started: the address with what runs there. */
 type StartedOf<C> =
   C extends Each<infer X> ? StartedOf<X> : C extends State<infer S, infer E, infer A> ? Started<S, E, A> : never
+/** What `child` gives outside a net for a state a shape says is started: the address as text, typed as that state. */
+type StartedTextOf<C> =
+  C extends Each<infer X> ? StartedTextOf<X> : C extends State<infer S, infer E, infer A> ? StartedText<S, E, A> : never
 
 /** What a handler of the state at `H` reaches a state it started by. */
 type Child<R, H extends string> = [keyof StartsAlong<R, H>] extends [never]
@@ -457,7 +498,7 @@ type Child<R, H extends string> = [keyof StartsAlong<R, H>] extends [never]
   : <K extends keyof StartsAlong<R, H> & string>(
       name: K,
       ...key: StartKey<StartsAlong<R, H>[K]>
-    ) => [NetOf<R>] extends [never] ? string : StartedOf<StartsAlong<R, H>[K]>
+    ) => [NetOf<R>] extends [never] ? StartedTextOf<StartsAlong<R, H>[K]> : StartedOf<StartsAlong<R, H>[K]>
 
 export interface AnswerScope<
   R,
@@ -530,7 +571,15 @@ type FitsStarted<CA extends Asks, K extends string, Q extends AskShape> = string
   : Fits<CA, K, Q>
 
 type Forward<N extends Net, K extends string, Q extends AskShape> = [N] extends [never]
-  ? (to: string | Peer) => Awaiting<Q>
+  ? {
+      /**
+       * A state this one started answers what the shape that started it says it answers, and what it reports is
+       * this ask's progress.
+       */
+      <CA extends Asks>(to: StartedText<Shape, AnyEvent, CA> & FitsStarted<CA, K, Q>): Awaiting<Q>
+      /** Anything else, by its address or as a peer, as whatever it answers. */
+      <T extends string | Peer>(to: T & Loose<T>): Awaiting<Q>
+    }
   : {
       /**
        * A state this one started answers what the shape that started it says it answers, and what it reports is

@@ -544,8 +544,10 @@ contract's definition back, having checked it. The shape says the fields of each
   event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
   it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes one:
   its type has a key no handler can write. A state with no net is given the address as text, as before. Where the
-  shape says what the state starts, the address is typed as that state, and what is told it is held to its events;
-  where it does not, it takes any event, since an address does not carry its definition.
+  shape says what the state starts, the address is typed as that state, by the shape alone, in a net or outside one
+  (`StartedText`, text that carries the same types, outside one): what is told it is held to its events, what work
+  asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape says
+  nothing, it takes any event, since an address does not carry its definition.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
@@ -685,9 +687,10 @@ What reading apack for them found:
 - **A step's scope has no way to wait.** A handler's, a `setup`'s, an `exit`'s and an `onExit`'s scope have no
   `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`, and an answer's scope has none of them either: using
   one does not compile. `exit` and what `onExit` is given are synchronous, as a handler is.
-- **`read` of a `Started` is typed as that state's value**, or `undefined`: where it is, as a path of the shape that
-  started it, and the fields that shape gives each, so `since` is read only once `at` says it is `busy`. One whose
-  starter's shape says nothing of it reads as any value. `snapshot` is the handler's own state.
+- **`read` of what `child` gave is typed as that state's value**, or `undefined`, in a net or outside one: where it
+  is, as a path of the shape that started it, and the fields that shape gives each, so `since` is read only once
+  `at` says it is `busy`. One whose starter's shape says nothing of it reads as any value. `snapshot` is the
+  handler's own state.
 - **What an answer awaits is typed through the answer.** `awaits(work, then?, failed?)` on the answer's scope holds
   the value work gives to `then`, and what `then` answers, or the value where there is no `then`, to the ask's answer,
   through a chain of them. An `awaits` from the contract, which is held to no ask, does not compile as an answer.
@@ -695,9 +698,9 @@ What reading apack for them found:
   input of its work's: the work's input is what `prepare` hands on otherwise.
   `forward(to)` compiles only to a state or peer of the net, or a state this one started, whose ask of that name
   takes this ask's arguments and answers, refuses and reports within what this ask may. What `child` gave carries
-  the asks of the state the shape that started it says runs there, so `forward(child(...))` holds that state's ask
-  to this one, its progress included, and an ask that state does not declare does not compile. One whose starter's
-  shape says nothing of it may be forwarded to whatever it answers.
+  the asks of the state the shape that started it says runs there, in a net or outside one, so
+  `forward(child(...))` holds that state's ask to this one, its progress included, and an ask that state does not
+  declare does not compile. One whose starter's shape says nothing of it may be forwarded to whatever it answers.
 
 ## The models
 
@@ -859,8 +862,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   sends: tells of peers and answers.
 - **A forwarded ask's progress is passed on** to whoever asked, in order, as legacy's forwarding through work's `ask`
   did: work's `ask` takes a `progress` sink, and `forward`'s work reports what it is handed as its own. Where the
-  target's asks are known, a state or a peer of the net or a state this one started that its starter's shape says,
-  `forward(to)` compiles only to an ask the target declares whose progress is within this ask's.
+  target's asks are known, a state or a peer of the net, or a state this one started that its starter's shape says,
+  whether or not there is a net, `forward(to)` compiles only to an ask the target declares whose progress is within
+  this ask's.
 - **An exit and what `onExit` is given are steps, and do nothing outside.** They run in every leaving that is
   attempted, one taken back included, and what they did is taken back with it. Running them only once a leaving is
   known to be kept would part them from the step that leaves, where they tell and raise. Outside work at a leaving is
@@ -873,8 +877,13 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **`rootSignal` is not restored.** Every piece of work's own `signal` is aborted when the system closes
   (`work.signal-aborts-on-close`), so it would be a second name for the same signal on work, and a signal on a step
   would be aborted only after the step left. apack uses it nowhere.
-- **`read` of a started state is typed by its value**, which `Started` carries from the shape that started it, or
-  `undefined`. One whose starter's shape says nothing of it reads as the contract's `Value`.
+- **`read` of a started state is typed by its value**, which what `child` gives carries from the shape that started
+  it, a `Started` in a net and `StartedText` outside one, or `undefined`. One whose starter's shape says nothing of it
+  reads as the contract's `Value`.
+- **Outside a net, a typed child is text that carries its state's types.** No text is resolved there, so a name and
+  an address are the same text, and the kernel takes it as it is. A value of its own, as in a net, would need every
+  definition without a net to have its scope wrapped and would make `child` give text or a value by what the shape
+  says, which nothing at run time knows. A plain string carries no types, so it is still told and asked as any address.
 - **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
   peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
   with no peers need not be given the record, and one given it names none. A record is a value, and one wider than

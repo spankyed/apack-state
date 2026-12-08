@@ -39,6 +39,8 @@ type Starting = {
   starts: { kid: typeof kidState; kids: Each<typeof kidState>; loud: typeof loudState; quiet: typeof quietState }
 }
 const starting = { data: { n: 0, ids: [] }, initial: 'a', states: { a: {}, b: {} } } as const
+/** A state of that shape with no net: what `child` gives is text, typed by the shape as in a net. */
+const outside = state<Starting, E, A>()
 
 // holds: handler.scope-reads-under
 export const reading = [
@@ -108,6 +110,31 @@ export const reading = [
         void read(child('kid')).data
         // @ts-expect-error what is read is frozen through
         void (read(child('kid'))!.data.label = '')
+        void mistyped
+      },
+    },
+  }),
+  // Outside a net as well, by the shape alone
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    on: {
+      GO: (_event, { read, child }) => {
+        const shown = read(child('kid'))
+        const since: number | undefined = shown?.at === 'busy' ? shown.data.since : undefined
+        const label: string | undefined = read(child('kids', 'a'))?.data.label
+        void [since, label]
+        // @ts-expect-error a place it may be is one its shape says
+        void (shown?.at === 'gone')
+        // @ts-expect-error a field is held where its shape says, and `since` is only `busy`'s
+        void shown?.data.since
+        // @ts-expect-error what it holds is of the type its shape says
+        const mistyped: number | undefined = read(child('kid'))?.data.label
         void mistyped
       },
     },
@@ -441,6 +468,30 @@ export const forwarding = [
       SAVE: (_args, { forward, child }) => forward(child('quiet')),
     },
   }),
+  // Outside a net, a state this one started answers what the shape that started it says, as in one
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: { GET: (_args, { forward, child }) => forward(child('quiet')) },
+  }),
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: {
+      // @ts-expect-error one whose shape says it answers no ask of this name
+      SAVE: (_args, { forward, child }) => forward(child('quiet')),
+    },
+  }),
 ]
 
 // holds: answer.forward-progress
@@ -529,6 +580,72 @@ export const passing = [
           const ended = await ask('slow', 'SAVE', args, (updates) => updates.map((update) => update.percent))
           return ended.ok ? ended.value : false
         }),
+    },
+  }),
+  // Outside a net as well
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: { SAVE: (_args, { forward, child }) => forward(child('kid')) },
+  }),
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    answers: {
+      // @ts-expect-error one that reports what this ask does not, which forwarding would report as this ask's
+      SAVE: (_args, { forward, child }) => forward(child('loud')),
+    },
+  }),
+]
+
+// What is told a state this one started, and what its work asks of it, outside a net as in one
+// holds: door.children-typed
+export const reachingOutside = [
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    on: {
+      GO: (_event, { tell, child }) => {
+        tell(child('kid'), { type: 'POKE' })
+        // Text that `child` did not give is any address, told any event
+        tell('anyone', { type: 'ANYTHING' })
+        tell({ peer: 'window' }, { type: 'ANYTHING' })
+        // @ts-expect-error what is told a state this one started is what the shape that started it says it takes
+        tell(child('kid'), { type: 'NOPE' })
+      },
+    },
+    answers: {
+      SAVE: (args, { awaits, child }) => {
+        const kid = child('kid')
+        return awaits(async ({ ask, progress }) => {
+          const ended = await ask(kid, 'SAVE', args, (updates) => {
+            for (const update of updates) progress({ done: update.done })
+          })
+          const one: 1 | undefined = await ask(kid, 'GET', { by: 1 }).then((got) => (got.ok ? got.value : undefined))
+          void one
+          void (await ask('anyone', 'ANY', 1))
+          // @ts-expect-error an ask the shape that started it does not say it answers
+          void (await ask(kid, 'NOPE', args))
+          // @ts-expect-error what is reported is of the type the started state's ask declares
+          void (await ask(kid, 'SAVE', args, (updates) => updates.map((update) => update.percent)))
+          return ended.ok ? ended.value : false
+        })
+      },
     },
   }),
 ]

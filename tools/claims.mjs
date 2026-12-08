@@ -194,7 +194,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.scope-reads-under',
-    says: 'A handler reads its own running state, or one running under its address, as the step has it at that moment: what the reader would be shown, or `undefined` where nothing runs there. In a net what `child` gave is read as the value of the state the shape that started it says runs there: where it is, as a path that shape has, and the fields that shape gives each. Its `snapshot` is its own state as the handler was given it. Any other address is refused, which fails the handler. What it reads is in the configuration, so a step is still a function of that and its input.',
+    says: 'A handler reads its own running state, or one running under its address, as the step has it at that moment: what the reader would be shown, or `undefined` where nothing runs there. What `child` gave is read as the value of the state the shape that started it says runs there, in a net or outside one: where it is, as a path that shape has, and the fields that shape gives each. Its `snapshot` is its own state as the handler was given it. Any other address is refused, which fails the handler. What it reads is in the configuration, so a step is still a function of that and its input.',
     from: 'core-kernel parity, item 4',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
@@ -542,7 +542,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.forward-progress',
-    says: 'What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, until the ask has ended, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes. Where the target’s asks are known, a state or a peer of the net or a state this one started that the shape that started it says, `forward(to)` compiles only to an ask the target declares under this name whose progress is within this ask’s; one this one started that its shape says nothing of may be forwarded to whatever it answers.',
+    says: 'What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, until the ask has ended, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes. Where the target’s asks are known, a state or a peer of the net, or a state this one started that the shape that started it says, in a net or outside one, `forward(to)` compiles only to an ask the target declares under this name whose progress is within this ask’s; one this one started that its shape says nothing of may be forwarded to whatever it answers.',
     from: 'core-kernel parity, item 6',
     needs: { ...BEHAVIOUR, ...TYPES, real: 5 },
   },
@@ -904,7 +904,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.children-typed',
-    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and in a net gives an address told as that state. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives an address typed as that state, by the shape alone: in a net a `Started`, held apart from a name, and outside one the address as text, which carries the same types. What is told it, what work asks of it and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
     from: `${API}, starts`,
     needs: TYPES,
   },

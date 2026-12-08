@@ -43,6 +43,7 @@ export {
   type Shape,
   type ShapeOf,
   type Started,
+  type StartedText,
   type State,
   type Unanswered,
   type Work,
