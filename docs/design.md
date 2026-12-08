@@ -863,12 +863,12 @@ What reading apack for them found:
   helper's included; a draft edit; an `args` that may ask for nothing, or none written; a declaration for each key; a
   change that drops or adds a key of `each`, which `from` does not name and which the reconcile asks or ends by
   itself; a change to another field, or to a field another declaration is asked from; a move that leaves or enters
-  again; a call whose `done` sets the field, which is the fix; and an internal event the delivery raises whose
-  handler sets the field, which the kernel reports as a circle, since the step that heard the delivery handles it,
-  and which neither the door nor the graph follows. The kernel keeps such a change, reporting it where it asks the
-  declaration again by value, which no type says. `type-tests/circle-apack.ts` writes each of apack's follows and
-  loads asked from a field through the door, every one compiling, and `checks/door/circle.test.mjs` runs those whose
-  delivery sets that field on the reference and on `core/`, which keep it with no defect.
+  again; a call whose `done` sets the field, which is the fix the door names; and an internal event the delivery
+  raises whose handler sets the field, which the kernel reports as a circle, since the step that heard the delivery
+  handles it, and which neither the door nor the graph follows. The kernel keeps such a change, reporting it where it
+  asks the declaration again by value, which no type says. `type-tests/circle-apack.ts` writes each of apack's
+  follows and loads asked from a field through the door, every one compiling, and `checks/door/circle.test.mjs` runs
+  those whose delivery sets that field on the reference and on `core/`, which keep it with no defect.
 - **The door refuses no more than the kernel reports, but for two programs**: a change that gives a field it is asked
   from the very value it has, and one whose `args` gives what it gave though the field changed. The kernel takes both
   with no defect, since neither asks anything new (the one departure from legacy, A circle, above). The types cannot

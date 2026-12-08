@@ -126,11 +126,12 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 - A state another started is stopped only by its starter's data; a `stop` naming it is a defect that has finished.
   Its own stop is said as `ended`, which nothing waits for.
 - A drain waits for everything under its owner, whichever stop left it, and refuses that owner's starts meanwhile.
-- A circle is `legacy`'s rule whole: a step that heard a follow's or a load's delivery and would ask it again, or
-  ask again what led to it, keeps its change, and the declaration goes on and is asked again only for a later change.
-  The one departure, strictly more permissive: a change after which `args` gives what it gave is no defect, where
-  `legacy` reported one and did the same. The fix the message names is a call's `done`, which a later step takes.
-  The door refuses no declaration for each key, whose change may drop its key; the graph reads those.
+- A circle is `legacy`'s rule whole: a step that heard a follow's or a load's delivery and would ask it again, or ask
+  again what led to it, keeps its change, and the declaration goes on and is asked again only for a later change. The
+  one departure, strictly more permissive: a change after which `args` gives what it gave is no defect, where
+  `legacy` reported one and did the same. The fix the message names is a call's `done`, which a later step takes, or,
+  where no field it is asked from changed, an `args` that reads only them. The door refuses no declaration for each
+  key, whose change may drop its key; the graph reads those.
 - A key of a started state is any text, a file's path for one. Its `%` and `/` are written `%25` and `%2F` in the
   address.
 - Only a state that `state` made is started through the door, and it is given its fields and no other.

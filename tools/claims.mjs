@@ -693,7 +693,7 @@ export const CLAIMS = [
   },
   {
     id: 'reconcile.circle-kept',
-    says: 'A delivery whose step asks its own declaration nothing again under that key is no circle, whatever field it sets: one after which `args` asks for nothing, `null`, `undefined` or `false`, and what the key has live is ended; one after which `args` gives what it gave, a declaration with no `args` among them; one that drops its own key; one that adds another key or asks another key again; and one after which `each` or `args` throws, which is the defect of asking it. A call’s `done` is heard by a step of its own, which hears no follow or load, so a field it sets asks again as any change does: the fix a circle names. A started state’s report delivers nothing, so what its handler sets asks again too.',
+    says: 'A delivery whose step asks its own declaration nothing again under that key is no circle, whatever field it sets: one after which `args` asks for nothing, `null`, `undefined` or `false`, and what the key has live is ended; one after which `args` gives what it gave, a declaration with no `args` among them; one that drops its own key; one that adds another key or asks another key again; and one after which `each` or `args` throws, which is the defect of asking it. A call’s `done` is heard by a step of its own, which hears no follow or load, so a field it sets asks again as any change does: the fix a circle names where the step changed a field the declaration is asked from. A started state’s report delivers nothing, so what its handler sets asks again too.',
     from: 'legacy src/kernel.ts, settle, as the owner approved for apack’s uses',
     needs: BEHAVIOUR,
   },
