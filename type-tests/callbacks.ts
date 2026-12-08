@@ -2,7 +2,7 @@
 // compile, wherever it goes. Each refusal is under the `@ts-expect-error` that fails the build if it compiles.
 // Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state } from '../door/index.ts'
+import { state, stateIn } from '../door/index.ts'
 
 type S = { data: { n: number; keys: string[] }; states: { a: {}; b: {} } }
 type E = { type: 'GO' }
@@ -15,6 +15,14 @@ type Bound = { readonly a: number }
 const counts = (_input: undefined, { progress }: { progress: (update: number) => void }): void => progress(1)
 const progressing = state<S & { progress: number }, E, A, I>()
 const kid = state<{ given: { id: string } }>()({ data: { id: given } })
+const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
+type Notes = {
+  here: {}
+  peers: {}
+  views: { notes: { all: { args: { page: number }; rows: number }; count: { args: undefined; rows: number } } }
+}
+const inNet = stateIn<Notes>()<S, E, A, I>()
+const either = state<{ data: S['data']; initial: 'a' | 'b'; states: { a: {}; b: {} } }>()
 
 // holds: handler.called-unbound
 export const unbound = [
@@ -334,6 +342,101 @@ export const unbound = [
         return this.a > 0
       },
     },
+  }),
+  define({
+    ...base,
+    holds: (hold) => ({
+      w: hold({
+        // @ts-expect-error nor what acquiring is given
+        args(this: Bound) {
+          return this.a
+        },
+        acquire: () => 1,
+        release: () => {},
+      }),
+    }),
+  }),
+  define({
+    ...base,
+    // @ts-expect-error nor the function a write is built in
+    write(this: Bound) {
+      void this.a
+      return undefined as never
+    },
+  }),
+  define({
+    ...base,
+    write: (write) =>
+      write({
+        work: () => 1,
+        // @ts-expect-error nor a write's done
+        done(this: Bound) {
+          void this.a
+        },
+      }),
+  }),
+  define({
+    ...base,
+    starts: (start) => ({
+      quiet: start({
+        // @ts-expect-error nor what a state that is given nothing is started with
+        args(this: Bound) {
+          void this.a
+          return {}
+        },
+        state: quiet,
+      }),
+    }),
+  }),
+  inNet({
+    ...base,
+    follows: (follow) => ({
+      v: follow({
+        feature: 'notes',
+        view: 'all',
+        // @ts-expect-error nor what a view the net names is given
+        args(this: Bound) {
+          return { page: this.a }
+        },
+        updated: () => {},
+      }),
+    }),
+  }),
+  inNet({
+    ...base,
+    follows: (follow) => ({
+      v: follow({
+        feature: 'notes',
+        view: 'count',
+        // @ts-expect-error where what it is given may be left out
+        args(this: Bound) {
+          void this.a
+          return undefined
+        },
+        updated: () => {},
+      }),
+    }),
+  }),
+  inNet({
+    ...base,
+    follows: (follow) => ({
+      v: follow({
+        feature: 'notes',
+        view: 'count',
+        // @ts-expect-error nor what is given its rows
+        updated(this: Bound) {
+          void this.a
+        },
+      }),
+    }),
+  }),
+  either({
+    data,
+    // @ts-expect-error nor `initial` where the shape says it may start in one of several
+    initial(this: Bound) {
+      return this.a > 0 ? 'a' : 'b'
+    },
+    states: { a: {}, b: {} },
   }),
   // A method that declares no `this` is taken wherever a function goes
   define({

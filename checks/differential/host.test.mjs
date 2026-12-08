@@ -1280,3 +1280,38 @@ for (const [name, kernel] of kernels) {
     t.diagnostic(`${orders} orders`)
   })
 }
+
+for (const [name, kernel] of kernels) {
+  // holds: handler.called-unbound
+  test(`${name}: the host calls work, what acquires and what releases unbound, in every order`, async (t) => {
+    const called = new Set()
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const seen = {}
+      const see = (what, gives) =>
+        function () {
+          seen[what] = seen[what] === 'bound' || this !== undefined ? 'bound' : 'unbound'
+          return gives
+        }
+      const h = host({ kernel, store: s.store, clock: s.clock, calls: s.calls })
+      const held = { h: { acquire: see('acquire', 1), release: see('release', undefined) } }
+      // What is held is given back when the state holding it is left, or when the gate closes while it is held
+      const state = define({
+        run: { work: see('work', 1) },
+        initial: 'open',
+        states: { open: { holds: held, on: { LEAVE: () => ({ at: 'left' }) } }, left: {} },
+      })
+      h.start('s', state)
+      schedule.does('user', ['leaves', () => h.send('s', { type: 'LEAVE' })])
+      schedule.does('system', ['stops', () => h.close('it was stopped')])
+      return async () => {
+        for (const [what, how] of Object.entries(seen)) {
+          called.add(what)
+          equal(how, 'unbound', `${what} is called unbound`)
+        }
+      }
+    })
+    equal([...called].sort(), ['acquire', 'release', 'work'], 'each is called in some order')
+    t.diagnostic(`${orders} orders`)
+  })
+}

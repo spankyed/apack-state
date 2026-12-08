@@ -486,6 +486,15 @@ export const followed = [
   }),
 ]
 
+// holds: reconcile.from-narrows-args
+export const listOfText = [
+  state<{ data: { ids: number[] } }>()({
+    data: { ids: [] },
+    // @ts-expect-error a list of numbers gives no keys
+    follows: (follow) => ({ f: follow({ feature: 'x', view: 'v', each: 'ids', updated: () => {} }) }),
+  }),
+]
+
 // A view of a definition that says nothing of what it can reach: what it is given is what `args` gives
 // holds: reconcile.from-narrows-args
 export const followedUntyped = [
@@ -663,29 +672,60 @@ export const loaded = [
   }),
 ]
 
-// A state this one starts
+// A state this one starts is given what it starts with once, so it reads its starter's data, all of it, as it is then:
+// one for each key is given its key first. `from` says only what starts it again.
+type Kid = { given: { id: string } }
 // holds: reconcile.from-narrows-args
 export const started = [
   plain({
     data,
     starts: (start) => ({
-      each: start({ each: 'ids', args: (id) => ({ id }), state: kid }),
-      table: start({ each: 'byId', from: ['rev'], args: (id, { rev }) => ({ id: `${id}@${rev}` }), state: kid }),
-      one: start({ from: ['note'], args: ({ note }) => ({ id: note }), state: kid }),
+      one: start({ args: (data) => ({ id: data.note }), state: kid }),
+      each: start({ each: 'ids', args: (id, data) => ({ id: data.byId[id] ?? id }), state: kid }),
+      alone: start({ each: 'byId', args: (id) => ({ id }), state: kid }),
+      again: start({ from: ['rev'], args: (data) => ({ id: `${data.note}@${data.rev}` }), state: kid }),
+      eachAgain: start({ each: 'ids', from: ['rev'], args: (id, data) => ({ id: `${id}@${data.rev}` }), state: kid }),
+      // Given its type arguments outright: the started state's types first, then the fields that start it again
+      outright: start<Kid, never, {}, { id: string }, 'rev'>({
+        from: ['rev'],
+        args: (data) => ({ id: data.note }),
+        state: kid,
+      }),
     }),
   }),
   plain({
     data,
     starts: (start) => ({
-      // @ts-expect-error it reads the note, which it did not name
-      unnamed: start({ from: ['rev'], args: ({ note }) => ({ id: note }), state: kid }),
+      // @ts-expect-error what it reads of its starter's data it cannot change
+      pushes: start({ args: (data) => ({ id: String(data.ids.push('x')) }), state: kid }),
     }),
   }),
   plain({
     data,
     starts: (start) => ({
-      // @ts-expect-error one for each key that names no fields is given its key alone
-      alone: start({ each: 'ids', args: (id, from) => ({ id: id + String(from) }), state: kid }),
+      // @ts-expect-error one for each key is given its key first, which is text, and the data after it
+      keyless: start({ each: 'ids', args: ({ note }) => ({ id: note }), state: kid }),
+    }),
+  }),
+  plain({
+    data,
+    starts: (start) => ({
+      // @ts-expect-error what starts it again is a field the state has
+      missing: start({ from: ['locale'], args: () => ({ id: '' }), state: kid }),
+    }),
+  }),
+  plain({
+    data,
+    starts: (start) => ({
+      // @ts-expect-error and not the field of its keys, which starts and ends them by itself
+      twice: start({ each: 'ids', from: ['ids'], args: (id) => ({ id }), state: kid }),
+    }),
+  }),
+  plain({
+    data,
+    starts: (start) => ({
+      // @ts-expect-error given the fields that start it again outright, it names them
+      unnamed: start<Kid, never, {}, { id: string }, 'rev'>({ args: (data) => ({ id: data.note }), state: kid }),
     }),
   }),
   plain({

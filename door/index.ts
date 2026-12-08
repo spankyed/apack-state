@@ -21,6 +21,7 @@ import {
 import {
   standing,
   type ArgsGiven,
+  type StartGiven,
   type Asking,
   type KeyOf,
   type KeysField,
@@ -558,7 +559,7 @@ interface StartBuilder<R, H extends string, I extends AnyEvent> {
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
     From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
   >(
-    start: Asking<From, Many> & Start<I, CS, CE, CA, ArgsGiven<DataAt<R, H>, From, Many>, Gives>,
+    start: Asking<From, Many> & Start<I, CS, CE, CA, StartGiven<DataAt<R, H>, Many>, Gives>,
   ): Built<'start'>
 }
 
@@ -737,9 +738,9 @@ const BUILDERS: Readonly<Record<string, (entry: Readonly<Record<string, unknown>
   holds: same,
   write: same,
   run: same,
-  starts: standing,
-  follows: standing,
-  loads: standing,
+  starts: (entry) => standing(entry, 'whole'),
+  follows: (entry) => standing(entry, 'named'),
+  loads: (entry) => standing(entry, 'named'),
 }
 
 /** The contract's definition of a typed one: each table a builder made is built, and the rest is as written. */

@@ -415,17 +415,29 @@ contract's definition back, having checked it. The shape says the fields of each
 - **What a builder gives cannot be written by hand.** An entry of `write`, `run`, `holds` or a two-phase answer is
   what its builder returned, and `{}` in its place does not compile.
 - **A two-phase answer is the answer of the state it was built for.** Its type carries the root's shape, the
-  state's path, its events and the ask, so it is no answer of a state of another shape or of another state of the
-  same root, whose data and scope its steps were not written for. A table of answers written as it is takes steps
+  state's path, the events it takes and raises, and the ask, so it is no answer of a state of another shape, one it
+  extends included, of another state of the same root, or of a state that takes or raises other events, whose data
+  and scope its steps were not written for. A table of answers written as it is takes steps
   only; a two-phase answer goes in the table the builder's function returns.
 - **What an author is handed of data cannot be written.** `Read<T>` is what a handler's and every scope's `data`
   is, and what `initial`, an `args`, an invariant and a reader or a component is shown: a field is not assigned, a
-  list or table a field holds is not changed in place, and a field of an object is not assigned however far in. A
-  list further in than a field keeps the type it was declared with, as legacy's did, and is frozen when it runs.
-  Wherever a value is handed on, as a change, an event, an answer, progress or what a state is started with, the
-  door takes what was read as it is, so nothing read needs a copy to be passed along.
+  list or table a field holds is not changed in place, and a field of a plain object is not assigned however far
+  in. A list further in than a field keeps the type it was declared with, as legacy's did, and is frozen when it
+  runs. Wherever a value is handed on, as a change, an event, an ask, a view's args, an answer, progress or what a
+  state is started with, the door takes what was read as it is, so nothing read needs a copy to be passed along.
+- **`Read` types as frozen only what a kernel freezes**, a plain object or an array. What a kernel leaves alone
+  keeps its own type: a `Map`, a `Set`, a `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, a promise and an `Error`,
+  which `door/read.ts` names (a map by the set, since the compiler takes a read-only map as a read-only set of its
+  entries), and two kinds told apart because a table of their fields is not assignable to them: a function, which a
+  table cannot call, and an instance of a class with private members. Two cases the compiler cannot tell apart, since
+  its types are structural: an instance of a class whose members are all public has the type of a table of them, so
+  `Read` types its fields as frozen though the kernel leaves it alone, and it is still taken wherever the class is;
+  and a plain object whose type has every member of one of the kinds above, an `Error`'s `name` and `message` for
+  one, is typed as that kind and left writable in its type though the kernel freezes it. Legacy's `Read` mapped
+  every object, and lost a class's private members.
 - **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
-  `this` to read does not compile, whichever table it is in.
+  `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
+  local, so none is called as a method of the table it was declared in.
 - **An invariant is typed by its state.** It is given `{ at, data }` for each path at or inside its state, `at` a
   path and `data` the fields of the states on it, so reading `at` narrows `data`. A compound state's invariant reads
   a child's field only once `at` says which child it is.
@@ -490,17 +502,24 @@ What reading apack for them found:
 - **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
   one entry are those of one call: what `args` gives is what the work or the started state is given, and what the work
   gives is what `done` takes.
-- **`args` is given the fields `from` names and no other**, since a field it read and did not name could change
-  without its being asked again. An entry with no `from` is asked once and given an empty table; `from: []` is the
-  same, and a `from` of `undefined` is none. One that may be `undefined` gives `Partial` fields, and one typed `any`
-  gives none, since it says nothing of there being any.
+- **A view's or a read's `args` is given the fields `from` names and no other**, since what it asks with is what it
+  asks for, and a field it read and did not name could change without its being asked again. One with no `from` is
+  asked once and given an empty table; `from: []` is the same, and a `from` of `undefined` is none. One that may be
+  `undefined` gives `Partial` fields, and one typed `any` gives none, since it says nothing of there being any.
+- **A start's `args` is given its starter's data, all of it, read once**, as legacy's `given` was: what a state starts
+  with is given to it once, and a change to the data its starter read does not start it again. Its `from` names only
+  what does: a field named there that changes ends the state and starts it again, given anew. One started for each
+  key is given the key first, `(key, data)`, and the field of its keys starts and ends them by itself. Where that
+  field changes, a key that stays is asked again, and kept where what it is given holds the same; legacy kept it
+  whatever it would have been given.
 - **`each` is the name of a field**, a list of text or a table by its keys, as legacy had it, and the entry is
-  declared once for each key. Its `args` is given the key first and then the fields `from` names, or the key alone
-  where there is no `from`, so a keyed `args` reads `(key, from)` and an unkeyed one `(from)`. Its `from` does not
-  name the `each` field, which asks it again by itself, and `each` cannot be a value that may be `undefined`,
-  since whether there is one or one for each key is what the entry is. The door makes the contract's declaration of
-  it (`door/from.ts`): `each` a function of the data giving the field's keys, `from` that field and the ones named,
-  and `args` given the data and the key as the kernel calls it. A function as `each` is not taken at the door.
+  declared once for each key. A view's or a read's `args` is given the key first and then the fields `from` names, or
+  the key alone where there is no `from`, so a keyed `args` reads `(key, from)` and an unkeyed one `(from)`. Its
+  `from` does not name the `each` field, which asks it again by itself, and `each` cannot be a value that may be
+  `undefined`, since whether there is one or one for each key is what the entry is. The door makes the contract's
+  declaration of it (`door/from.ts`): `each` a function of the data giving the field's keys, `from` that field and
+  the ones named, and `args` given the data and the key as the kernel calls it. A function as `each` is not taken at
+  the door.
 - **The type arguments after a builder's own are legacy's**: the fields that may be named, then the field of keys,
   then what `from` was written as. A view the net names is `follow<Feature, View, Fields, Each>`, and a read of the
   state's own `load<In, Out, Progress, Fields, Each>`, each as legacy wrote it. A view of a definition that says

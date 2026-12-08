@@ -3,6 +3,7 @@
 // runs.
 import { given } from '../contract/index.ts'
 import { state, stateIn } from '../door/index.ts'
+import type { Refused, Unshadowed } from '../door/shadow.ts'
 
 type Direct = { data: { error: string | null }; states: { a: { data: { error: string } }; b: {} } }
 declare const untyped: any
@@ -84,4 +85,38 @@ export const shadowed = [
     initial: 'a',
     states: { a: { data: { note: '' } }, b: { data: { note: 0 } } },
   }),
+]
+
+// However far in: three states in
+type Three = {
+  data: { error: string | null }
+  initial: 'a'
+  states: { a: { initial: 'b'; states: { b: { initial: 'c'; states: { c: { data: { error: string } } } } } } }
+}
+// The refusal names the field, as what the compiler says of it
+type Shadowing = { data: { error: string }; initial: 'a'; states: { a: { data: { error: string } } } }
+type Why =
+  Unshadowed<Shadowing> extends { readonly states: { readonly a: { readonly data: Refused<infer W> } } } ? W : 'none'
+
+// holds: data.field-one-owner
+export const deep = [
+  state<Three>()({
+    data: { error: null },
+    initial: 'a',
+    states: {
+      a: {
+        initial: 'b',
+        states: {
+          b: {
+            initial: 'c',
+            states: {
+              // @ts-expect-error three states in
+              c: { data: { error: '' } },
+            },
+          },
+        },
+      },
+    },
+  }),
+  (): Why => "the field 'error' is declared by a state around this one",
 ]

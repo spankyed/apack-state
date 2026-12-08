@@ -59,6 +59,44 @@ export const twoPhase = [
   }),
 ]
 
+// An entry built for one shape is no entry of a shape it extends, nor of one that takes or raises other events
+type Wide = { data: { count: number; extra: string } }
+type Narrow = { data: { count: number } }
+type ReadAsk = { READ: { args: {}; answer: number } }
+
+// holds: answer.two-phase-is-its-states
+export const twoPhaseApart = [
+  state<Wide, never, ReadAsk>()({
+    data: { count: 0, extra: '' },
+    answers: (answer) => {
+      const entry = answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) })
+      state<Narrow, never, ReadAsk>()({
+        data: { count: 0 },
+        // @ts-expect-error built for a shape that extends this one
+        answers: () => ({ READ: entry }),
+      })
+      return { READ: entry }
+    },
+  }),
+  state<Narrow, { type: 'A' }, ReadAsk>()({
+    data: { count: 0 },
+    answers: (answer) => {
+      const entry = answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) })
+      state<Narrow, { type: 'B' }, ReadAsk>()({
+        data: { count: 0 },
+        // @ts-expect-error built for a state that takes other events
+        answers: () => ({ READ: entry }),
+      })
+      state<Narrow, { type: 'A' }, ReadAsk, { type: 'INNER' }>()({
+        data: { count: 0 },
+        // @ts-expect-error or raises other ones
+        answers: () => ({ READ: entry }),
+      })
+      return { READ: entry }
+    },
+  }),
+]
+
 // What `isRefusal` takes is an `Error`, so it narrows what was caught to one, and leaves what it does not take as it was
 declare const caught: unknown
 declare const failed: Error
@@ -129,6 +167,13 @@ export const progressless = [
           // @ts-expect-error and what stands for it is nothing, not a value of every type
           const leaked: string = progress
           return leaked
+        },
+        done: () => {},
+      }),
+      none: load({
+        work: (_input, { progress }) => {
+          const none: undefined = progress
+          return none
         },
         done: () => {},
       }),

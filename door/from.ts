@@ -1,7 +1,11 @@
 // What `starts`, `follows` and `loads` are asked from. Each is asked when its state is entered and again when a field
-// its `from` names changes, so its `args` is given those fields and no other: a field it read and did not name could
-// change without its being asked again. One declared for each key of a field names that field as `each`, is asked
-// again as its keys come and go, and is given its key first.
+// its `from` names changes. One declared for each key of a field names that field as `each`, is asked again as its
+// keys come and go, and is given its key first.
+//
+// What a view or a read is asked with is what it is asked for, so its `args` is given the fields `from` names and no
+// other: a field it read and did not name could change without its being asked again. A state that is started is
+// given what it starts with once, so its `args` reads its starter's data, all of it, as it is then, and `from` says
+// only what starts it again.
 //
 // This is written as the contract has it: `each` a function of the data, `from` the fields that ask it again, and
 // `args` given the data and the key. `standing` makes one of the other.
@@ -37,6 +41,9 @@ export type ArgsGiven<D, From, Many> = 0 extends 1 & From
         ? [key: string, from: Named<D, FieldsOf<From>> | undefined]
         : [key: string, from: Named<D, FieldsOf<From>>]
     : [from: undefined extends From ? Partial<Named<D, FieldsOf<From>>> : Named<D, FieldsOf<From>>]
+
+/** What a start's `args` is given: its key first where it is one of many, and its starter's data, read once. */
+export type StartGiven<D, Many> = [Many] extends [string] ? [key: string, data: Read<D>] : [data: Read<D>]
 
 /** The key a handler of what was declared is given: text for one of many, and `undefined` for one alone. */
 export type KeyOf<Many> = [Many] extends [string] ? string : undefined
@@ -87,9 +94,10 @@ const picked = (data: Table, from: readonly string[]): Table =>
 
 /**
  * The contract's declaration of one written at the door: `each` a field's name made a function of the data that
- * gives its keys, and asked again from that field; `args` given what the door says it is given.
+ * gives its keys, and asked again from that field; `args` given what the door says it is given, the fields `from`
+ * names or, for a start, the whole of its starter's data.
  */
-export const standing = (entry: Table): Declared & Table => {
+export const standing = (entry: Table, reads: 'named' | 'whole'): Declared & Table => {
   const { each, from, args, ...rest } = entry
   const made: Record<string, unknown> = { ...rest }
   const named = Array.isArray(from) ? (from as readonly string[]) : undefined
@@ -105,11 +113,15 @@ export const standing = (entry: Table): Declared & Table => {
   if (typeof args === 'function') {
     const given = args as (...given: unknown[]) => unknown
     made['args'] =
-      typeof each !== 'string'
-        ? (data: Table): unknown => given(picked(data, named ?? []))
-        : named === undefined
-          ? (_data: Table, key: string): unknown => given(key)
-          : (data: Table, key: string): unknown => given(key, picked(data, named))
+      reads === 'whole'
+        ? typeof each !== 'string'
+          ? (data: Table): unknown => given(data)
+          : (data: Table, key: string): unknown => given(key, data)
+        : typeof each !== 'string'
+          ? (data: Table): unknown => given(picked(data, named ?? []))
+          : named === undefined
+            ? (_data: Table, key: string): unknown => given(key)
+            : (data: Table, key: string): unknown => given(key, picked(data, named))
   } else if (args !== undefined) made['args'] = args
   return made as Declared & Table
 }

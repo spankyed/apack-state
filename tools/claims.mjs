@@ -143,9 +143,9 @@ export const CLAIMS = [
   },
   {
     id: 'handler.called-unbound',
-    says: 'Every function a definition gives is called unbound: one that declares a `this` does not compile, wherever it goes, a handler, an answer or its phases, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded and the function its table is built in, `initial`, `setup`, a timer’s `expired` and an invariant.',
+    says: 'Every function a definition gives is called unbound, with `this` undefined, by either kernel and by the host: a handler, an answer or its phases, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded with its `args`, `updated`, `done`, `progress` and `each`, `initial`, `setup`, a timer’s `expired` and an invariant. One that declares a `this` does not compile, wherever it goes, nor does the function a table of them is built in.',
     from: 'legacy types, `this: void` on every callback',
-    needs: TYPES,
+    needs: { types: 2, conformance: 1, differential: 4 },
   },
   {
     id: 'handler.innermost-first',
@@ -232,7 +232,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.read-only-through',
-    says: 'What an author is handed of data cannot be written: in a handler’s or any scope, in `initial`, in an `args` and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of an object is not assigned however far in it is. What was read is handed on as it is wherever a value of its type goes: raised, told, reported, given back as a change, answered, reported as progress, sent and started with.',
+    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, in `initial`, in an `args` and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. What a kernel leaves alone keeps its own type: a function, a map, a set, a weak map or set, a date, a pattern, a promise, an error, and an instance of a class with private members. What was read is handed on as it is wherever a value of its type goes: raised, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
     from: 'legacy types, `Read`',
     needs: TYPES,
   },
@@ -414,7 +414,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.two-phase-is-its-states',
-    says: 'A two-phase answer the builder made is the answer of the state it was made for: it is no answer of a state of another shape, nor of another state of the same root, and a table of answers written as it is, not through the builder, takes steps and no two-phase answer.',
+    says: 'A two-phase answer the builder made is the answer of the state it was made for: it is no answer of a state of another shape, one it extends included, nor of another state of the same root, nor of a state that takes or raises other events, and a table of answers written as it is, not through the builder, takes steps and no two-phase answer.',
     from: 'legacy type-tests, answers.ts',
     needs: TYPES,
   },
@@ -490,7 +490,7 @@ export const CLAIMS = [
   },
   {
     id: 'reconcile.from-narrows-args',
-    says: 'What is started, followed or loaded is asked from the fields its `from` names, which are fields its state has, and its `args` is given those fields and no other: an empty table for `from: []`. One declared for each key of a field names that field, a list of text or a table, as `each`, is given its key first and then the fields named, or its key alone where it names none, and is not also asked from that field. A `from` of `undefined` is none, one that may be `undefined` may give no fields, and one typed `any` gives none. Whether there is one or one for each key cannot go by a value, a misspelt option is refused, and the fields may be given outright as type arguments.',
+    says: 'What is followed or loaded is asked from the fields its `from` names, which are fields its state has, and its `args` is given those fields and no other: an empty table for `from: []`. A state that is started is given what it starts with once, so its `args` reads its starter’s data, all of it, and its `from` names only what starts it again. One declared for each key of a field names that field, a list of text or a table, as `each`, is given its key first and then the fields named or its starter’s data, or its key alone where a view or a read names none, and is not also asked from that field. A `from` of `undefined` is none, one that may be `undefined` may give no fields, and one typed `any` gives none. Whether there is one or one for each key cannot go by a value, a misspelt option is refused, and the fields may be given outright as type arguments.',
     from: 'legacy type-tests, follows.ts, loads.ts and starts.ts',
     needs: TYPES,
   },

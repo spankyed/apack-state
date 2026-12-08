@@ -1,8 +1,8 @@
 // What an author is handed of data cannot be written, at any depth, and what was read can be handed on as it is. Each
 // refusal is under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state, type Read } from '../door/index.ts'
-import type { System } from '../runtime/index.ts'
+import { state, stateIn, type Read } from '../door/index.ts'
+import type { Handle, System } from '../runtime/index.ts'
 import { vueBinding } from '../package/vue.ts'
 
 type Book = { title: string; tags: string[] }
@@ -182,4 +182,204 @@ export const starting = [
     starts: (start) => ({ kid: start({ from: ['ids'], args: ({ ids }) => ({ ids }), state: kid }) }),
   }),
   sys.start('kid', kid, { ids: shown?.data.items ?? [] }),
+]
+
+// What a kernel leaves alone keeps its type: a value of a class with private members, a function, a map, a set, a
+// date, a pattern, a promise and an error are neither frozen nor typed as frozen
+class Conn {
+  #socket = 1
+  send(): number {
+    return this.#socket
+  }
+}
+type Held = {
+  data: {
+    conn: Conn | null
+    call: () => number
+    byName: Map<string, number>
+    lookup: ReadonlyMap<string, number>
+    names: Set<string>
+    members: ReadonlySet<string>
+    weak: WeakMap<object, number>
+    seen: WeakSet<object>
+    when: Date
+    pattern: RegExp
+    later: Promise<number>
+    failure: Error
+    point: { x: number }
+  }
+}
+type HeldEvent = { type: 'USE' } | { type: 'WRITE' }
+const use = (_conn: Conn): void => {}
+const heldData: Held['data'] = {
+  conn: null,
+  call: () => 1,
+  byName: new Map(),
+  lookup: new Map(),
+  names: new Set(),
+  members: new Set(),
+  weak: new WeakMap(),
+  seen: new WeakSet(),
+  when: new Date(0),
+  pattern: /x/,
+  later: Promise.resolve(1),
+  failure: new Error('x'),
+  point: { x: 0 },
+}
+
+// holds: data.read-only-through
+export const opaque = [
+  state<Held, HeldEvent>()({
+    data: heldData,
+    on: {
+      USE: (_event, { data }) => {
+        if (data.conn !== null) use(data.conn)
+        data.byName.set('a', data.call())
+        data.names.add('a')
+        data.weak.set(data.point, 1)
+        data.seen.add(data.point)
+        data.when.setTime(0)
+        data.pattern.lastIndex = 0
+        data.failure.message = 'changed'
+        void data.later.then((n) => n + 1)
+      },
+      // @ts-expect-error what is plain is still frozen beside them
+      WRITE: (_event, { data }) => void (data.point.x = 1),
+    },
+  }),
+  // Each is the type it was declared, not a table of read-only fields
+  (data: Read<Held['data']>) => {
+    const kept: [
+      Same<typeof data.conn, Conn | null>,
+      Same<typeof data.call, () => number>,
+      Same<typeof data.byName, Map<string, number>>,
+      Same<typeof data.lookup, ReadonlyMap<string, number>>,
+      Same<typeof data.names, Set<string>>,
+      Same<typeof data.members, ReadonlySet<string>>,
+      Same<typeof data.weak, WeakMap<object, number>>,
+      Same<typeof data.seen, WeakSet<object>>,
+      Same<typeof data.when, Date>,
+      Same<typeof data.pattern, RegExp>,
+      Same<typeof data.later, Promise<number>>,
+      Same<typeof data.failure, Error>,
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true]
+    // @ts-expect-error where a plain object is
+    const plain: Same<typeof data.point, { x: number }> = true
+    return [kept, plain]
+  },
+]
+
+/** Whether two types are one, rather than each assignable to the other. */
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+
+// A class whose members are all public has the type of a table of them, so the compiler cannot tell an instance of it
+// from a plain object: it is typed as one, though a kernel leaves it as it is
+class Open {
+  x = 0
+}
+type OpenShape = { data: { open: Open } }
+export const publicOnly = [
+  state<OpenShape, { type: 'SET' }>()({
+    data: { open: new Open() },
+    on: {
+      // @ts-expect-error its fields are typed as frozen as a plain object's are
+      SET: (_event, { data }) => void (data.open.x = 1),
+    },
+  }),
+  state<OpenShape, { type: 'PASS' }>()({
+    data: { open: new Open() },
+    on: { PASS: (_event, { data }) => void ((open: Open) => open)(data.open) },
+  }),
+]
+
+// What was read is told, asked with and followed with as it is, wherever a net names where it goes
+type Reaching = {
+  here: {
+    notes: { events: { type: 'TAGS'; tags: string[] }; asks: { FIND: { args: { tags: string[] }; answer: number } } }
+  }
+  peers: {
+    window: { events: { type: 'TAGS'; tags: string[] }; asks: { SHOW: { args: { tags: string[] }; answer: number } } }
+  }
+  views: { notes: { by: { args: { tags: string[] }; rows: number } } }
+}
+type MaybeReaching = {
+  here: {}
+  peers: {}
+  views: { notes: { by: { args: { tags: string[] } | undefined; rows: number } } }
+}
+type Tagged = { data: { tags: string[] } }
+const tagged: Tagged['data'] = { tags: [] }
+const reaching = stateIn<Reaching>()<Tagged, { type: 'GO' }>()
+declare const finder: Handle<Tagged, never, { FIND: { args: { tags: string[] }; answer: number } }>
+
+// holds: data.read-only-through
+export const reached = [
+  reaching({
+    data: tagged,
+    on: {
+      GO: (_event, { data, tell }) => {
+        tell('notes', { type: 'TAGS', tags: data.tags })
+        tell({ peer: 'window' }, { type: 'TAGS', tags: data.tags })
+      },
+    },
+  }),
+  reaching({
+    data: tagged,
+    loads: (load) => ({
+      n: load({
+        from: ['tags'],
+        args: ({ tags }) => tags,
+        work: (tags, { ask }) => ask('notes', 'FIND', { tags }),
+        done: () => {},
+      }),
+      shown: load({
+        from: ['tags'],
+        args: ({ tags }) => tags,
+        work: (tags, { ask }) => ask({ peer: 'window' }, 'SHOW', { tags }),
+        done: () => {},
+      }),
+    }),
+  }),
+  reaching({
+    data: tagged,
+    follows: (follow) => ({
+      by: follow({ feature: 'notes', view: 'by', from: ['tags'], args: ({ tags }) => ({ tags }), updated: () => {} }),
+    }),
+  }),
+  stateIn<MaybeReaching>()<Tagged>()({
+    data: tagged,
+    follows: (follow) => ({
+      by: follow({ feature: 'notes', view: 'by', from: ['tags'], args: ({ tags }) => ({ tags }), updated: () => {} }),
+    }),
+  }),
+  () => {
+    const shownTags = sys.read(finder)?.data.tags ?? []
+    return sys.ask(finder, 'FIND', { tags: shownTags })
+  },
+]
+
+// What `initial` reads cannot be written, whether the shape says no state to start in or one of several
+declare const flat: Handle<{ data: { items: string[] } }, never>
+// holds: data.read-only-through
+export const initialRead = [
+  state<{ data: { n: number }; states: { a: {}; b: {} } }>()({
+    data: { n: 0 },
+    initial: (data) => {
+      // @ts-expect-error data given to initial is not assigned
+      data.n = 1
+      return 'a'
+    },
+    states: { a: {}, b: {} },
+  }),
+  state<{ data: { n: number }; initial: 'a' | 'b'; states: { a: {}; b: {} } }>()({
+    data: { n: 0 },
+    initial: (data) => {
+      // @ts-expect-error where it may start in one of several too
+      data.n = 1
+      return 'a'
+    },
+    states: { a: {}, b: {} },
+  }),
+  // @ts-expect-error and what a reader is shown of a state with no states inside it is frozen as any other
+  () => sys.read(flat)?.data.items.push('x'),
 ]
