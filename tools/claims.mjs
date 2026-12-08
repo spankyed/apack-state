@@ -1105,7 +1105,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.keys-said',
-    says: '`STATE_KEYS` says every key of a definition the contract has and what it holds as the contract types it, where a step is handed its scope, and every option of each kind of entry in the group its type puts it in: run in a step, with where it is handed its scope, a function of the state’s data, run outside any step, or a value. The analyser reads what each table hears with from it.',
+    says: '`STATE_KEYS` says every key of a definition the contract has and what it holds as the contract types it, where a step is handed its scope, and every option of each kind of entry in the group its type puts it in: run in a step, with where it is handed its scope, a function of the state’s data, run outside any step, or a value. It says each key the door takes that the contract has not, `entered` and `effect`, as the door types it: a step, or what runs outside any step, with where each is handed its scope. The analyser reads what each table hears with from it.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1123,7 +1123,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.complete-names-every-move',
-    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made.',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1141,7 +1141,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.reaches',
-    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. An `effect` moves nothing, and what it raises is its state’s own. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1153,7 +1153,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.peers-resolve',
-    says: 'Composed, a tell to a peer reaches the state of that name on the other side: from a backend the window state wired as `surface:<name>`, and from a window the backend wired as `<name>`. A peer that no state is wired as is not said to be missing.',
+    says: 'Composed, a tell to a peer, by `{ peer }` or by a name its net’s `peers` lists, reaches the state of that name on the other side: from a backend the window state wired as `surface:<name>`, and from a window the backend wired as `<name>`. A peer that no state is wired as is not said to be missing.',
     from: GRAPH,
     needs: ANALYSED,
   },

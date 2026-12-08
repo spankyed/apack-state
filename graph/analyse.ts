@@ -38,6 +38,7 @@ import {
   memberOf,
   members,
   namedFunction,
+  peersOf,
   nodeText,
   propName,
   real,
@@ -333,6 +334,8 @@ const analyseState = (
   spreadCache: SpreadCache,
 ): StateGraph => {
   const { ts, checker } = env
+  /** The names this definition's net says are peers: a tell or an ask by one of them reaches a peer. */
+  const peers = peersOf(env, callNode)
   type ScopeContext = {
     readonly syms: Set<TS.Symbol>
     readonly patterns: Set<TS.ObjectBindingPattern>
@@ -778,7 +781,7 @@ const analyseState = (
    */
   const staticTargetOf = (node: TS.Node): { readonly target: string; readonly kind: 'system' | 'peer' } | undefined => {
     const str = staticString(node)
-    if (str !== undefined) return { target: str, kind: 'system' }
+    if (str !== undefined) return { target: str, kind: peers.has(str) ? 'peer' : 'system' }
     const unwrapped = unwrapTransparentOrFreeze(env, node)
     if (unwrapped && ts.isObjectLiteralExpression(unwrapped)) {
       const flat = flattenObjectLiteral(env, unwrapped, spreadCache)
@@ -2198,6 +2201,20 @@ const analyseState = (
         const stepFn = unreadBy(property, here, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
         scanHandler(property, name === 'exit' ? leaving(here) : here, 0)
+        continue
+      }
+      if (name === 'entered') {
+        // A step of the state's own, run once it is entered: it moves as a handler does, and where it moves nowhere it
+        // is said to change the data only.
+        handlerAt(path, 'entered', 'entered')
+        scanHandler(property, here, 0)
+        handler(property, here, path, 'entered', 'entered')
+        continue
+      }
+      if (name === 'effect') {
+        // An effect runs outside any step while the state is active. It moves nowhere: what it raises is handled by
+        // the state, and what it gives `onExit` and `defer`, or returns, runs as the state is left, outside a step too.
+        scanHandler(property, here, 0)
         continue
       }
       if (name === 'write' || name === 'run') {

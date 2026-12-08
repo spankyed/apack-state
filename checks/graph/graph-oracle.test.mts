@@ -4,12 +4,13 @@
 //
 // The honest grammar keeps them so: each of its programs is read strictly and run on the reference kernel, the work of
 // each call it launches settled, and where the graph says it is complete, its initials and its moves name where the
-// kernel went, a move back to where it was and a call's `done` among them, and its timers and calls those the kernel
-// armed and launched; where it says a state is never entered, that nothing arms a timer or that nothing calls a call,
-// the kernel did not enter it, arm it or launch it. The kernel refuses none of them: what an honest program gives it is
-// a state's, a timer's or a call's name. The whole grammar adds the constructs that lie (`LIES`): the analyser reads
-// each without throwing, a graph that does not name what the kernel did is only ever one of a program that lies, and
-// one the kernel refuses gave it what names no state, timer or call (`KERNEL_REFUSED_THE_NAME`), and lies.
+// kernel went, a move back to where it was, an `entered`'s, one with an edit of a draft and a call's `done` among them,
+// and its timers and calls those the kernel armed and launched; where it says a state is never entered, that nothing
+// arms a timer or that nothing calls a call, the kernel did not enter it, arm it or launch it. The kernel refuses none
+// of them: what an honest program gives it is a state's, a timer's or a call's name. The whole grammar adds the
+// constructs that lie (`LIES`): the analyser reads each without throwing, a graph that does not name what the kernel
+// did is only ever one of a program that lies, and one the kernel refuses gave it what names no state, timer or call
+// (`KERNEL_REFUSED_THE_NAME`), and lies.
 //
 // A program that fails is shrunk, and named by its seed, its class (the constructs it is made of) and the program it
 // shrank to. A class in `KNOWN` fails for a finding not yet fixed: it is listed with that finding and a program of it,
@@ -157,6 +158,23 @@ run([
           ),
           'no call handed on was run and said not read',
         )
+        // And of the door's forms: an `entered` that moves, and a move that comes with an edit of a draft, each run and
+        // read complete.
+        for (const [form, is] of [
+          ['entered', (program: Program) => program.install === 'entered'],
+          ['draft', (program: Program) => program.draft === true],
+        ] as const)
+          ok(
+            seen.some(
+              (one, i) =>
+                programs[i]!.sink === 'move' &&
+                is(programs[i]!) &&
+                one.kind === 'read' &&
+                one.graph.complete &&
+                one.ran.moved,
+            ),
+            `no ${form} program was read complete and moved`,
+          )
       }
       const failing = seen.flatMap((one, i) => (fails(one) ? [i] : []))
       // The first few are shrunk on their own, and a class among them that is not known fails the case before the rest

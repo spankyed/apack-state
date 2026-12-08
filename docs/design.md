@@ -883,6 +883,14 @@ What it reads:
 - **`setup` and `exit`, and what a handler gives `onExit`**: none moves, and each reaches whom it tells. An `arm`
   in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
   armed nowhere else is said never to be armed.
+- **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is a handler of the
+  state's own, run once the state is entered, which moves, arms and calls as one does, under the label `entered`, the
+  name the log's event for it is read as. An `effect` runs outside any step: it moves nothing, and what it raises is
+  its state's own. A change that is an edit of a draft, `{ data: (draft) => … }`, alone or beside `at`, is the change
+  it is. A load that asks, `load(to, ASK, { … })`, however often it asks again and however many keys it reads at once,
+  is an ask edge, and its `done` moves as any load's does. What `child` gives is the address of a state this one
+  started, told and forwarded to as one, and a `read` of it is no edge. In a net, a name its `peers` lists is a peer's,
+  told and asked bare as by `{ peer }`. `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
   and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
   whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose

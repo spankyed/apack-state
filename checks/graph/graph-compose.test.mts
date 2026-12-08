@@ -1,8 +1,7 @@
 // Whole-app cross-system static graph composition (`composeGraphs` and CLI `--compose`, `--closed`, `--unused`).
 //
 // A load written in the ask form, `load(to, ASK, { done })`, is how a source here declares a read whose refusals its
-// `done` handles: the analyser reads that form, and the door's builder is typed for it once the form is in the door,
-// so until then a source hands its `loads` table an untyped `load`.
+// `done` handles.
 //
 //   node --test checks/graph/graph-compose.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
@@ -260,7 +259,7 @@ await run([
           },
         })
         export const panel = net<{}, { type: 'CLICK' }>()({
-          loads: (load: any) => ({
+          loads: (load) => ({
             edit: load('notes', 'EDIT', { done: () => {} }),
           }),
           on: {
@@ -295,7 +294,7 @@ await run([
         })
         export const partialSwitch = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
@@ -310,7 +309,7 @@ await run([
         })
         export const partialIf = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
@@ -324,7 +323,7 @@ await run([
         })
         export const genericOk = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => (outcome.ok ? undefined : { data: { err: outcome.failure.message } }),
             }),
@@ -332,7 +331,7 @@ await run([
         })
         export const exhaustiveSwitch = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
@@ -349,7 +348,7 @@ await run([
         })
         export const earlyReturnAllKinds = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -361,7 +360,7 @@ await run([
         })
         export const earlyReturnWithFallback = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -373,7 +372,7 @@ await run([
         })
         export const earlyReturnMissing = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -384,7 +383,7 @@ await run([
         })
         export const outerTrailingFallback = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
@@ -397,7 +396,7 @@ await run([
         })
         export const preBranchGeneric = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome, { tell }) => {
                 if (!outcome.ok) {
@@ -410,7 +409,7 @@ await run([
         })
         export const orKindsAndReversed = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
@@ -565,7 +564,7 @@ await run([
         })
         export const panel = net<{ data: { err: string } }, { type: 'PING' }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             item: load('svc', 'FETCH', {
               from: [],
               done: (outcome) => {
@@ -714,7 +713,7 @@ await run([
         })
         export const caller = net<{ data: { err: string } }>()({
           data: { err: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             save: load('svc', 'SAVE', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -879,7 +878,7 @@ await run([
         export const svc = net<{}, never, Asks>()({ answers: { DO: () => 'ok' } })
         export const partial = net<{ data: { msg: string } }>()({
           data: { msg: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             go: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -891,7 +890,7 @@ await run([
         })
         export const exhaustive = net<{ data: { msg: string } }>()({
           data: { msg: '' },
-          loads: (load: any) => ({
+          loads: (load) => ({
             go: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -964,7 +963,7 @@ await run([
         export const svc = net<{}, never, Asks>()({ answers: { DO: () => 'ok' } })
         export const fpPreNested = net<{ data: { flag: boolean } }>()({
           data: { flag: true },
-          loads: (load: any) => ({
+          loads: (load) => ({
             c: load('svc', 'DO', {
               done: (outcome, { data }) => {
                 if (outcome.ok) return
@@ -978,7 +977,7 @@ await run([
         })
         export const fpVarCall = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          loads: (load: any) => ({
+          loads: (load) => ({
             c: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -991,7 +990,7 @@ await run([
         })
         export const fnTrailingOk = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          loads: (load: any) => ({
+          loads: (load) => ({
             c: load('svc', 'DO', {
               done: (outcome) => {
                 if (!outcome.ok) {
@@ -1004,7 +1003,7 @@ await run([
         })
         export const fnOkTrue = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          loads: (load: any) => ({
+          loads: (load) => ({
             c: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok === true) return
@@ -1015,7 +1014,7 @@ await run([
         })
         export const fnDestructured = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          loads: (load: any) => ({
+          loads: (load) => ({
             c: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
@@ -1027,7 +1026,7 @@ await run([
         })
         export const fnAsymmetricElse = net<{ data: { flag: boolean; n: number } }>()({
           data: { flag: true, n: 0 },
-          loads: (load: any) => ({
+          loads: (load) => ({
             c: load('svc', 'DO', {
               done: (outcome, { data }) => {
                 if (outcome.ok) return

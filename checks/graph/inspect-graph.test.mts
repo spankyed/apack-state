@@ -8,6 +8,7 @@
 import { deepStrictEqual } from 'node:assert'
 import { join } from 'node:path'
 import type { Config, Def, Input, Kernel, Output, StepLog, Unit } from '../../contract/index.ts'
+import { enteredAt } from '../../door/forms.ts'
 import { host } from '../../exemplars/host.ts'
 import type { StateGraph } from '../../graph/index.ts'
 import { reference } from '../../reference/index.ts'
@@ -28,14 +29,14 @@ interface Move {
 
 /**
  * What a graph calls what a step's log says began a move: an event by its type, an ask by its name answering, and
- * what a declaration heard by its name and what it heard. The log names the work of an answer `done`, under the ask's
+ * what a declaration heard by its name and what it heard, and the event the door raises for `entered` by that name. The log names the work of an answer `done`, under the ask's
  * name, where the graph reads it as the answer's own; and a hold that was not acquired `acquired`, where the graph
  * reads it as `failed`, which only the input the step began with says.
  */
 const named = (graph: StateGraph, entry: StepLog['handled'][number], input: Input): string => {
   switch (entry.kind) {
     case 'event':
-      return entry.name
+      return entry.name.startsWith(enteredAt('')) ? 'entered' : entry.name
     case 'ask':
       return `${entry.name} (answering)`
     case 'done':
@@ -70,7 +71,11 @@ const withViews = (steps: Array<{ readonly input: Input; readonly outputs: reado
   },
 })
 
-/** Each move the kernel made of each state, in the order it made them, named as `graphs` names what began it. */
+/**
+ * Each move the kernel made of each state, in the order it made them, named as `graphs` names what began it. A step
+ * says only where it ended, and an `entered` runs in the step that entered its state: so the event the door raises for
+ * one, which names the state it was raised for, ends the move before it there, and begins one from there.
+ */
 const movesOf = (
   steps: ReadonlyArray<{ readonly input: Input; readonly outputs: readonly Output[] }>,
   graphs: Readonly<Record<string, StateGraph>>,
@@ -83,9 +88,20 @@ const movesOf = (
       for (const [ref, changed] of Object.entries(output.step.changed)) {
         const graph = graphs[ref]
         if (graph === undefined || !changed.moved || changed.at === undefined) continue
-        const began = output.step.handled.filter((entry) => entry.ref === ref && entry.kind !== 'start')
-        if (at[ref] !== undefined)
-          for (const entry of began) made[ref]!.push({ from: at[ref], on: named(graph, entry, input), to: changed.at })
+        let from = at[ref]
+        let since: string[] = []
+        for (const entry of output.step.handled) {
+          if (entry.ref !== ref || entry.kind === 'start') continue
+          const entered = entry.kind === 'event' && entry.name.startsWith(enteredAt('')) ? entry.name : undefined
+          if (entered !== undefined) {
+            const to = entered.slice(enteredAt('').length)
+            if (from !== undefined) for (const on of since) made[ref]!.push({ from, on, to })
+            from = to
+            since = []
+          }
+          since.push(named(graph, entry, input))
+        }
+        if (from !== undefined) for (const on of since) made[ref]!.push({ from, on, to: changed.at })
         at[ref] = changed.at
       }
     }
@@ -126,6 +142,7 @@ run([
       const system = host(withViews(steps))
       for (const [name, state] of Object.entries(moved)) system.start(name, state as Def)
       system.send('sent', { type: 'WAIT' })
+      system.send('drafting', { type: 'EDIT' })
       await system.ask('shifting', 'SHIFT', {})
       await system.ask('shifting', 'LATER', {})
       await system.ask('awaiting', 'AWAIT', {})
@@ -155,6 +172,15 @@ run([
         { from: 'hearing', on: 'slow (done)', to: 'heard' },
       ])
       deepStrictEqual(made['refused'], [{ from: 'taking', on: 'lock (failed)', to: 'without' }])
+      deepStrictEqual(made['entering'], [
+        { from: 'idle', on: 'entered', to: 'next' },
+        { from: 'next', on: 'entered', to: 'last' },
+      ])
+      deepStrictEqual(made['drafting'], [
+        { from: 'idle', on: 'EDIT', to: 'edited' },
+        { from: 'edited', on: 'RAISED', to: 'raised' },
+      ])
+      deepStrictEqual(made['asking']!.map((move) => move.on).sort(), ['keyed (done)', 'once (done)'])
       deepStrictEqual(made['shifting'], [
         { from: 'idle', on: 'SHIFT (answering)', to: 'shifted' },
         { from: 'shifted', on: 'LATER (answering)', to: 'later' },

@@ -1,6 +1,7 @@
 // Programs written from a seed, for `checks/graph/graph-oracle.test.mts` to hold the graph analyser to the kernel: each
 // is a state `g` whose `initial`, whose `GO` handler's move, or whose `GO` handler's `arm` or `call` takes a name
-// through a chain of constructs drawn from the grammar below. The same seed writes the same program.
+// through a chain of constructs drawn from the grammar below. What does that may be the definition's `entered` in place
+// of `GO`'s handler, and a move may come with an edit of a draft. The same seed writes the same program.
 //
 // The grammar is split by the analyser's contract: it is held to be complete where a program's values are what their
 // declared types say. The honest grammar (`generate(seed, true)`) is every construct that keeps them so; `LIES` are the
@@ -63,6 +64,8 @@ export interface Program {
   readonly calls?: Calls
   /** How the handler is put in place; for `initial`, whether it is a function of the data (`fn`) or a name (`name`). */
   readonly install: string
+  /** For a `move` program, whether the move comes with a change that is an edit of a draft. */
+  readonly draft?: boolean
   readonly body: readonly Node[]
   /** The data `g` starts with. */
   readonly data: { readonly k: 'x' | 'y'; readonly f: boolean }
@@ -166,6 +169,8 @@ export const INSTALLS: Readonly<Record<string, { readonly handlers: number; read
   spreadDefinition: { handlers: 1, weight: 1 },
   replaced: { handlers: 2, weight: 1 },
   tableOn: { handlers: 2, weight: 0.4 },
+  // Not `GO`'s handler but the definition's `entered`, which runs once `g` is started.
+  entered: { handlers: 1, weight: 1 },
 }
 
 /** The constructs, by variant, that make a value other than its declared type says: outside what the analyser is held to. */
@@ -259,7 +264,8 @@ export const generate = (seed: number, honest = false): Program => {
     sink === 'call' ? { kind: pick(CALL_KINDS), ask: next() < 0.5, handed: next() < 0.3 } : undefined
   const install = weighted(Object.entries(INSTALLS))
   const body = Array.from({ length: INSTALLS[install]!.handlers }, () => grow(sink === 'move' ? 'R' : 'S', 1, 0))
-  return { sink, ...(calls ? { calls } : {}), install, body, data }
+  const draft = sink === 'move' && next() < 0.3
+  return { sink, ...(calls ? { calls } : {}), install, ...(draft ? { draft } : {}), body, data }
 }
 
 /** A type as written: the names it may be, or `any`. */
@@ -789,22 +795,34 @@ const statement = (line: string): string => (/^[([`]/.test(line) ? `;${line}` : 
 /** A program as TypeScript source, importing the kernel from `index`. */
 export const write = (program: Program, index: string): string => {
   const w = new Writer()
-  const { sink, install, body, data, calls } = program
+  const { sink, install, body, data, calls, draft } = program
   const fields = [`data: { k: '${data.k}', f: ${data.f} }`]
   let a = '{}'
   let first = ''
-  /** A handler for `GO`: typed where it is written apart from the definition, read in context where it is in it. */
+  // A move that comes with an edit of a draft: the result as it is, with the edit beside it.
+  const edit = '(draft: { f: boolean }) => void (draft.f = !draft.f)'
+  const moveType = (to: string): string =>
+    draft ? `{ at: ${to}; data: (draft: { f: boolean }) => undefined }` : `{ at: ${to} }`
+  /**
+   * A handler for `GO`, or the definition's `entered`, which is handed its scope alone: typed where it is written apart
+   * from the definition, read in context where it is in it.
+   */
   const handler = (n: Node, apart: boolean): Written => {
     const { stmts, value } = w.within(() => (sink === 'move' ? resultOf(w, n, 1) : nameOf(w, n, 1)))
     const verb = sink === 'call' ? 'call, cancel' : 'arm'
-    const params = apart ? `(_e: E, { data, ${verb} }: Scope)` : `(_e, { data, ${verb} })`
-    const returns = !apart ? '' : sink === 'move' ? `: { at: ${typed(value.type)} }` : ': void'
+    const params =
+      install === 'entered'
+        ? `({ data, ${verb} })`
+        : apart
+          ? `(_e: E, { data, ${verb} }: Scope)`
+          : `(_e, { data, ${verb} })`
+    const returns = !apart ? '' : sink === 'move' ? `: ${moveType(typed(value.type))}` : ': void'
     // A name typed `any` may be the name of a timer set for each key, which the door types as taking a key after it.
     // A call for each key is called with its key, and a name typed `any` as an `arm` is. Taking back `n` first takes
     // back nothing, and reaches it all the same. A `call` handed on is called by the function it is handed to.
     const end =
       sink === 'move'
-        ? [`return ${value.expr}`]
+        ? [draft ? `return { ...(${value.expr}), data: ${edit} }` : `return ${value.expr}`]
         : sink === 'call'
           ? [
               `cancel('n')`,
@@ -822,10 +840,10 @@ export const write = (program: Program, index: string): string => {
     } else fields.push(`initial: ${nameOf(w, body[0]!, 0).expr}`)
   } else {
     fields.push(`initial: 'a'`)
-    const apart = install !== 'root' && install !== 'state'
+    const apart = install !== 'root' && install !== 'state' && install !== 'entered'
     const h = body.map((n) => handler(n, apart))
     const go = h[0]!.expr
-    const returns = sink === 'move' ? `{ at: ${typed(union(...h.map((one) => one.type)))} }` : 'void'
+    const returns = sink === 'move' ? moveType(typed(union(...h.map((one) => one.type)))) : 'void'
     switch (install) {
       case 'root':
         fields.push(`on: { GO: ${go} }`)
@@ -864,6 +882,9 @@ export const write = (program: Program, index: string): string => {
         a = `{ ...${name} }`
         break
       }
+      case 'entered':
+        fields.push(`entered: ${go}`)
+        break
       case 'tableOn': {
         const name = w.fresh('handlers')
         w.top.push(`const ${name} = { x: ${go}, y: ${h[1]!.expr} }`)
@@ -924,6 +945,10 @@ export const shrinkSteps = (program: Program): Program[] => {
     if (program.body.length === 1) out.push({ ...program, install: 'named' })
   }
   if (program.sink === 'initial' && program.install === 'fn') out.push({ ...program, install: 'name' })
+  if (program.draft) {
+    const { draft: _draft, ...plain } = program
+    out.push(plain)
+  }
   const names = namesOf(program.sink)
   for (const { node, sort, put } of places(program)) {
     for (const kid of node.kids) {
@@ -947,9 +972,9 @@ export const sizeOf = (program: Program): number => places(program).length
 
 /**
  * A program as a line: `<sink> <install> <data> <node> ; <node>`, each node `kind.variant@{is>says}(kids)`, where `@`
- * says it is declared in the function body, and the sink of a `call` program is `call-<kind>`, with `-ask` after it for the
- * ask form and `-handed` where `GO` hands its `call` on. `decode` reads it back, so a program found failing can be
- * written down.
+ * says it is declared in the function body. The sink of a `call` program is `call-<kind>`, with `-ask` after it for the
+ * ask form and `-handed` where `GO` hands its `call` on, and of a `move` program whose move comes with an edit of a
+ * draft `move-draft`. `decode` reads it back, so a program found failing can be written down.
  */
 export const encode = (program: Program): string => {
   const node = (n: Node): string => {
@@ -960,13 +985,16 @@ export const encode = (program: Program): string => {
   const { calls } = program
   const sink = calls
     ? [program.sink, calls.kind, ...(calls.ask ? ['ask'] : []), ...(calls.handed ? ['handed'] : [])].join('-')
-    : program.sink
+    : program.draft
+      ? `${program.sink}-draft`
+      : program.sink
   return `${sink} ${program.install} ${program.data.k}${program.data.f ? 1 : 0} ${program.body.map(node).join(' ; ')}`
 }
 /** The program a line written by `encode` is. */
 export const decode = (line: string): Program => {
   const [written, install, data, ...rest] = line.split(' ')
-  const [sink, kind, ...flags] = written!.split('-')
+  const [sink, ...flags] = written!.split('-')
+  const kind = sink === 'call' ? flags[0] : undefined
   const text = rest.join(' ')
   let at = 0
   const node = (): Node => {
@@ -999,6 +1027,7 @@ export const decode = (line: string): Program => {
       ? { calls: { kind: kind as Calls['kind'], ask: flags.includes('ask'), handed: flags.includes('handed') } }
       : {}),
     install: install!,
+    ...(flags.includes('draft') ? { draft: true } : {}),
     body,
     data: { k: data![0] as 'x' | 'y', f: data![1] === '1' },
   }
@@ -1015,6 +1044,7 @@ const weightOf = (program: Program): readonly number[] => {
   return [
     sizeOf(program),
     program.install === 'root' || program.install === 'name' ? 0 : 1,
+    program.draft ? 1 : 0,
     all.filter((n) => GRAMMAR[n.k]!.sort === 'R' && n.k !== 'at').length,
     all.filter((n) => n.v !== 0).length,
     all.filter((n) => n.p !== 0).length,
@@ -1097,19 +1127,21 @@ const readEach = (files: readonly string[], analyse: Analyser): Map<string, read
 }
 
 /** Runs `g` on the reference kernel, its clock never moving: started, sent `GO` unless what it reaches is where it starts, and read. */
-const runOn = async (file: string, sink: Sink): Promise<Ran> => {
+const runOn = async (file: string, { sink, install }: Program): Promise<Ran> => {
   // A program that does not load is a generator to fix, as one that does not compile is.
   const g = ((await import(pathToFileURL(file).href)) as { g: Def }).g
   const kernel = drive()
-  kernel.step({ kind: 'start', ref: 'g', state: g })
+  const start = kernel.step({ kind: 'start', ref: 'g', state: g })
   const started = kernel.logs.length
-  const launched =
-    sink === 'initial'
-      ? []
-      : kernel
-          .step({ kind: 'event', to: 'g', event: { type: 'GO' } })
-          .flatMap((output) => (output.kind === 'launch' ? [output.work] : []))
-  const moved = kernel.logs.slice(started).some((step) => step.changed['g']?.moved === true)
+  // An `entered` runs in the step that starts `g`, where nothing takes `GO`. That step enters `a` whatever it does, so
+  // only where it ends elsewhere does it say the `entered` moved.
+  const entered = install === 'entered'
+  const launched = (
+    sink === 'initial' ? [] : entered ? start : kernel.step({ kind: 'event', to: 'g', event: { type: 'GO' } })
+  ).flatMap((output) => (output.kind === 'launch' ? [output.work] : []))
+  const moved = entered
+    ? kernel.at('g') !== 'a'
+    : kernel.logs.slice(started).some((step) => step.changed['g']?.moved === true)
   const armed = kernel.armed()
   // Each work launched settles, and the `done` that runs says which call it was, and where it moved `g`.
   const called: string[] = []
@@ -1185,10 +1217,13 @@ export const unsoundness = (program: Program, graph: StateGraph, ran: Went): Uns
   if (program.sink === 'move') {
     if (!ran.moved) return undefined
     if (denied.states.has(ran.at))
-      return { said: `GO moves the kernel to ${ran.at}, which the graph says is never entered` }
-    const to = graph.moves.filter((m) => m.on === 'GO').flatMap((m) => m.to)
+      return {
+        said: `${program.install === 'entered' ? 'entered' : 'GO'} moves the kernel to ${ran.at}, which the graph says is never entered`,
+      }
+    const on = program.install === 'entered' ? 'entered' : 'GO'
+    const to = graph.moves.filter((m) => m.on === on).flatMap((m) => m.to)
     if (graph.complete && !to.includes(ran.at))
-      return { said: `complete, reads GO → ${JSON.stringify(to)}, the kernel moved to ${ran.at}` }
+      return { said: `complete, reads ${on} → ${JSON.stringify(to)}, the kernel moved to ${ran.at}` }
     return undefined
   }
   for (const name of ran.armed) {
@@ -1273,7 +1308,7 @@ export const examine = async (programs: readonly Program[], analyse: Analyser = 
         throw new Error(
           `the analyser read ${read.length} states in a program that declares one:\n${write(programs[i]!, INDEX)}`,
         )
-      const ran = await runOn(file, programs[i]!.sink)
+      const ran = await runOn(file, programs[i]!)
       if ('refused' in ran) seen.push({ kind: 'refused', why: ran.refused })
       else seen.push({ kind: 'read', graph: read[0]!, ran, unsound: unsoundness(programs[i]!, read[0]!, ran) })
     }

@@ -500,6 +500,38 @@ const isLibraryStateBuilder = (
   return false
 }
 
+/**
+ * The names the net of a definition `stateIn<N>()` makes says are peers: the keys of `N`'s `peers`, which the options
+ * `stateIn` is given list, each as `true`, as their type requires. A name a handler tells or asks by is a peer's where
+ * it is one of these, and a state of its own system's where it is not. None where the definition is made by `state`.
+ */
+export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<string> => {
+  const { ts, checker } = env
+  const seen = new Set<TS.Node>()
+  // The call that makes the builder is two calls in from the definition, `stateIn<N>(options)`, through the constants
+  // a builder may be held in on the way.
+  const made = (expr: TS.Node, depth: number): TS.CallExpression | undefined => {
+    let cur = expr
+    while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
+    if (seen.has(cur)) return undefined
+    seen.add(cur)
+    if (ts.isCallExpression(cur)) return depth === 1 ? cur : made(cur.expression, depth + 1)
+    if (!ts.isIdentifier(cur)) return undefined
+    const decl = resolveAlias(env, symbolOfExpr(env, cur))?.valueDeclaration
+    if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) return undefined
+    return made(decl.initializer, depth)
+  }
+  const [net] = made(node.expression, 0)?.typeArguments ?? []
+  const peers = net && checker.getTypeFromTypeNode(net).getProperty('peers')
+  return new Set(
+    peers
+      ? typeOf(env, peers)
+          .getProperties()
+          .map((each) => each.name)
+      : [],
+  )
+}
+
 /** Whether a call expression is the package's `state()(...)` or `stateIn()()(...)`, a definition it makes. */
 export const isStateDefinitionCall = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): boolean => {
   if (node.arguments.length !== 1) return false

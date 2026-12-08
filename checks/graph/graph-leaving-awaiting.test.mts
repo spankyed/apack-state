@@ -172,30 +172,31 @@ run([
 type Ask = { args: {}; answer: string }
 type Net = {
   here: { svc: { events: never; asks: { X: Ask } } }
-  peers: { far: { events: never; asks: { Y: Ask } } }
+  peers: { far: { events: never; asks: { Y: Ask; W: Ask } } }
   views: {}
 }
 const inNet = stateIn<Net>({ peers: { far: true } })
 const kid = inNet<{}, never, { Z: Ask }>()({ answers: { Z: () => 'kid' } })
-export const asked = inNet<{}, never, { X: Ask; Y: Ask; Z: Ask }>()({
+export const asked = inNet<{}, never, { X: Ask; Y: Ask; Z: Ask; W: Ask }>()({
   starts: (start) => ({ kid: start({ state: kid }) }),
   answers: {
     X: (_, { forward }) => forward('svc'),
     Y: (_, { forward }) => forward({ peer: 'far' }),
     Z: (_, { forward, child }) => forward(child('kid')),
+    W: (_, { forward }) => forward('far'),
   },
 })
 `)
       strictEqual(graph.complete, true, messages(graph).join('; '))
       deepStrictEqual(
         graph.reaches.filter((each) => each.startsWith('forward')),
-        ["forward 'svc'", "forward { peer: 'far' }", "forward its 'kid'"],
+        ["forward 'svc'", "forward { peer: 'far' }", "forward its 'kid'", "forward 'far'"],
       )
       deepStrictEqual(
         (graph.edges ?? [])
           .filter((edge) => edge.kind === 'ask')
           .map((edge) => `${edge.name} → ${edge.target} (${edge.targetKind})`),
-        ['X → svc (system)', 'Y → far (peer)'],
+        ['X → svc (system)', 'Y → far (peer)', 'W → far (peer)'],
       )
     },
   ],

@@ -154,17 +154,19 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
   ],
   // holds: graph.keys-said
   [
-    'every key of a definition the contract has is said as the contract types it: what it holds, where a step hands it its scope, and the group of each option of each entry',
+    'every key of a definition the contract has is said as the contract types it: what it holds, where a step hands it its scope, and the group of each option of each entry; and each key the door takes that the contract has not, as the door types it',
     () => {
-      // The contract, read by the compiler: `Def`, and what a step's scope and the state's data are.
+      // The contract, read by the compiler: `Def`, and what a step's scope and the state's data are; and the door's
+      // `Typed`, what a definition written on the door is.
       const contract = `${root}/contract/index.ts`
-      const program = ts.createProgram([contract], { ...readConfigOptions(ts, tsconfig, true), noEmit: true })
+      const forms = `${root}/door/index.ts`
+      const program = ts.createProgram([contract, forms], { ...readConfigOptions(ts, tsconfig, true), noEmit: true })
       const checker = program.getTypeChecker()
-      const declared = (name: string): TS.Type => {
+      const declared = (name: string, file = contract): TS.Type => {
         const symbol = checker
-          .getExportsOfModule(checker.getSymbolAtLocation(program.getSourceFile(contract)!)!)
+          .getExportsOfModule(checker.getSymbolAtLocation(program.getSourceFile(file)!)!)
           .find((each) => each.name === name)
-        ok(symbol, `the contract declares ${name}`)
+        ok(symbol, `${file} declares ${name}`)
         return checker.getDeclaredTypeOfSymbol(symbol)
       }
       const def = declared('Def')
@@ -227,9 +229,21 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
         }
         return { holds: 'entries', options: groupsOf(index) }
       }
-      const derived = Object.fromEntries(
-        def.getProperties().map((key) => [key.name, holdsOf(key.name, typeOf(key))] as const),
-      )
+      // A key the door takes and the contract has not is a function the door writes as keys the contract has. It runs
+      // in a step where what it is handed can tell, as every step's scope can, and outside any step where it cannot.
+      const doorOnly = (key: string, type: TS.Type): unknown => {
+        const handed = parameters(type)
+        const at = handed.findIndex((each) => each.getProperty('raise'))
+        if (at < 0) return fail(key, type)
+        return { holds: handed[at]!.getProperty('tell') ? 'step' : 'outside', scope: at }
+      }
+      const typed = declared('Typed', forms)
+      const fromDoor = typed.getProperties().filter((key) => !def.getProperty(key.name))
+      ok(fromDoor.length, 'the door takes keys the contract has not')
+      const derived = Object.fromEntries([
+        ...def.getProperties().map((key) => [key.name, holdsOf(key.name, typeOf(key))] as const),
+        ...fromDoor.map((key) => [key.name, doorOnly(key.name, typeOf(key))] as const),
+      ])
       ok(Object.keys(derived).length, 'Def has keys')
       // What `STATE_KEYS` says of each, but for which may be a builder, which the contract does not say.
       const said = Object.fromEntries(

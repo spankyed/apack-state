@@ -1,16 +1,19 @@
 // States that move for each reason a state can: an event, a timer, a view, what a read reports on the way and how it
 // ended, how its own work and its own write ended, what it holds being acquired or not, an event it raised, and an ask
 // it answered, at once, once its work ended and once what it awaited settled, with its value or its failure, and again
-// after it awaited more. Their builders are written in each way one can be read: an arrow that is its table or its
-// call, an arrow with a body, a method and a function, and one with a table for each way it returns.
+// after it awaited more; as it is entered, with a change that is an edit of a draft, on an event its effect raised, and
+// once what a read asks of another state is answered. Their builders are written in each way one can be read: an arrow
+// that is its table or its call, an arrow with a body, a method and a function, and one with a table for each way it
+// returns.
 import { answered, stateIn } from '../../../package/index.ts'
 
 type Asks = {
   SHIFT: { args: {}; answer: string }
   LATER: { args: {}; answer: string }
 }
+type Peeks = { PEEK: { args: {}; answer: number } }
 type Net = {
-  here: { shifting: { events: never; asks: Asks } }
+  here: { shifting: { events: never; asks: Asks }; answerer: { events: never; asks: Peeks } }
   peers: {}
   views: { docs: { count: { args: undefined; rows: number } } }
 }
@@ -200,4 +203,61 @@ export const awaiting = state<{ states: { idle: {}; got: {}; lost: {}; again: {}
       ),
   },
   states: { idle: {}, got: {}, lost: {}, again: {} },
+})
+
+/** Moves as it is entered, and again as the state it moved to is, the second time with an edit of a draft. */
+export const entering = state<{ data: { n: number }; states: { idle: {}; next: {}; last: {} } }>()({
+  data: { n: 0 },
+  initial: 'idle',
+  states: {
+    idle: { entered: () => ({ at: 'next' }) },
+    next: { entered: ({ data }) => (data.n === 0 ? { at: 'last', data: (draft) => void (draft.n += 1) } : undefined) },
+    last: {},
+  },
+})
+/** Moves when it is sent something, with an edit of a draft, and when an event its effect raises is handled. */
+export const drafting = state<
+  { data: { n: number }; states: { idle: {}; edited: {}; raised: {} } },
+  { type: 'EDIT' },
+  {},
+  { type: 'RAISED' }
+>()({
+  data: { n: 0 },
+  initial: 'idle',
+  internal: { RAISED: () => ({ at: 'raised' }) },
+  states: {
+    idle: {
+      on: {
+        EDIT: () => ({
+          at: 'edited',
+          data: (draft) => {
+            draft.n += 1
+          },
+        }),
+      },
+    },
+    edited: { effect: ({ raise }) => void raise({ type: 'RAISED' }) },
+    raised: {},
+  },
+})
+/** Answers what `asking` asks, and moves nowhere. */
+export const answerer = state<{}, never, Peeks>()({ answers: { PEEK: () => 1 } })
+/** Moves when what it asks of another state is answered: once, and for each key, a key at a time. */
+export const asking = state<{ data: { ids: readonly string[] }; states: { waiting: {}; one: {}; each: {} } }>()({
+  data: { ids: ['a'] },
+  initial: 'waiting',
+  loads: (load) => ({
+    once: load('answerer', 'PEEK', {
+      every: 1000,
+      args: () => ({}),
+      done: (ended) => (ended.ok ? { at: 'one' } : undefined),
+    }),
+    keyed: load('answerer', 'PEEK', {
+      each: 'ids',
+      concurrency: 1,
+      args: () => ({}),
+      done: (ended) => (ended.ok ? { at: 'each' } : undefined),
+    }),
+  }),
+  states: { waiting: {}, one: {}, each: {} },
 })
