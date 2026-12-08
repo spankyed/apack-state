@@ -1,21 +1,39 @@
-// What an ask or a view is given where its arguments are left out, the same for every form that asks: they may be
-// left out where `{}` is a value of them, as of an object whose every field may be left out, or where they are
-// `undefined` or `void` and nothing else, and are written everywhere else, a union with either included. `undefined`
-// is written only where the arguments take it. Each refusal is under the `@ts-expect-error` that fails the build if it
-// compiles. Nothing here runs.
-import { stateIn } from '../door/index.ts'
+// What an ask or a view is given where its arguments are left out, the same for every form that asks. One that takes
+// nothing declares no `args`, and is asked with them left out: its answer is handed `{}`, typed `{}`, so it reads no
+// field. They may be left out as well where `{}` is a value of them, as of an object whose every field may be left
+// out, and are written everywhere else, a union with `undefined` included. Arguments of `undefined` or `void` alone
+// are refused wherever they are declared, and the refusal names the fix. Each refusal is under the
+// `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
+import {
+  state,
+  stateIn,
+  type ArgsDeclared,
+  type ArgsOf,
+  type DeclaredArgs,
+  type Each,
+  type Net,
+  type NoArgs,
+  type Refused,
+  type Shape,
+  type Started,
+  type StartedText,
+  type State,
+} from '../door/index.ts'
+import type { Matches } from '../package/index.ts'
 import type { Handle, System } from '../runtime/index.ts'
 
+type Same<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false
+type Check<T extends true> = T
+
 type Svc = {
+  BARE: { answer: string }
   PING: { args: {}; answer: string }
   PAGE: { args: { page?: number }; answer: string }
   NONE: { args: Record<string, never>; answer: string }
-  VOID: { args: undefined; answer: string }
   BATCH: { args: { ids: string[] }; answer: number }
   FIND: { args: { id: string } | undefined; answer: number }
   NAME: { args: string | undefined; answer: number }
   NEVER: { args: never; answer: number }
-  UNSET: { args: void; answer: string }
   TEXT: { args: string | void; answer: number }
 }
 type Nothing = {
@@ -23,24 +41,26 @@ type Nothing = {
   peers: { remote: { events: never; asks: Svc } }
   views: {
     items: {
+      bare: { rows: number }
       all: { args: {}; rows: number }
       paged: { args: { page?: number }; rows: number }
-      count: { args: undefined; rows: number }
       list: { args: { ids: string[] }; rows: number }
       found: { args: { id: string } | undefined; rows: number }
-      unset: { args: void; rows: number }
+      marked: { args?: { id: string }; rows: number }
     }
   }
 }
 type Calls = {
   data: { ids: string[]; rev: number }
-  calls: { ping: 'single'; void: 'single'; unset: 'single'; find: 'single' }
+  calls: { bare: 'single'; ping: 'single'; find: 'single'; remote: 'single' }
 }
 const nothing = stateIn<Nothing>({ peers: { remote: true } })<{ data: { ids: string[]; rev: number } }>()
 const calling = stateIn<Nothing>({ peers: { remote: true } })<Calls>()
 const data = { ids: [], rev: 0 }
 declare const sys: System
 declare const svc: Handle<{}, never, Svc>
+declare const kid: Started<Shape, never, Svc>
+declare const kidText: StartedText<Shape, never, Svc>
 
 // holds: door.load-asks
 // holds: handler.net-checked
@@ -48,27 +68,29 @@ export const leftOut = [
   nothing({
     data,
     follows: (follow) => ({
+      bare: follow({ feature: 'items', view: 'bare', updated: () => {} }),
+      bareEach: follow({ feature: 'items', view: 'bare', each: 'ids', updated: () => {} }),
       all: follow({ feature: 'items', view: 'all', from: ['rev'], updated: () => {} }),
       allEach: follow({ feature: 'items', view: 'all', each: 'ids', updated: () => {} }),
       paged: follow({ feature: 'items', view: 'paged', updated: () => {} }),
-      count: follow({ feature: 'items', view: 'count', updated: () => {} }),
-      unset: follow({ feature: 'items', view: 'unset', updated: () => {} }),
     }),
     loads: (load) => ({
+      bare: load('svc', 'BARE', { from: ['rev'], done: () => {} }),
+      bareEach: load('svc', 'BARE', { each: 'ids', done: () => {} }),
+      barePeer: load({ peer: 'remote' }, 'BARE', { done: () => {} }),
       ping: load('svc', 'PING', { from: ['rev'], done: () => {} }),
       pingEach: load('svc', 'PING', { each: 'ids', done: () => {} }),
       page: load('svc', 'PAGE', { done: () => {} }),
       none: load('svc', 'NONE', { done: () => {} }),
-      void: load('svc', 'VOID', { done: () => {} }),
-      unset: load('svc', 'UNSET', { done: () => {} }),
       peer: load({ peer: 'remote' }, 'PING', { done: () => {} }),
       asked: load({
         work: async (_input, { ask }) => {
+          const bare = await ask('svc', 'BARE')
+          const barePeer = await ask({ peer: 'remote' }, 'BARE')
+          const bareKid = await ask(kid, 'BARE')
           const ping = await ask('svc', 'PING')
           const page = await ask({ peer: 'remote' }, 'PAGE')
-          const none = await ask('svc', 'VOID')
-          const unset = await ask({ peer: 'remote' }, 'UNSET')
-          return ping.ok && page.ok && none.ok && unset.ok
+          return bare.ok && barePeer.ok && bareKid.ok && ping.ok && page.ok
         },
         done: () => {},
       }),
@@ -77,16 +99,75 @@ export const leftOut = [
   calling({
     data,
     calls: ({ single }) => ({
+      bare: single('svc', 'BARE', { done: () => {} }),
       ping: single('svc', 'PING', { done: () => {} }),
-      void: single('svc', 'VOID', { done: () => {} }),
-      unset: single('svc', 'UNSET', { done: () => {} }),
       find: single('svc', 'FIND', { args: () => undefined, done: () => {} }),
+      remote: single({ peer: 'remote' }, 'BARE', { done: () => {} }),
     }),
   }),
+  // Outside a net, of a state another started
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    loads: (load) => ({
+      asked: load({
+        work: async (_input, { ask }) => {
+          const bare = await ask(kidText, 'BARE')
+          return bare.ok ? bare.value : ''
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  sys.ask(svc, 'BARE'),
   sys.ask(svc, 'PING'),
   sys.ask(svc, 'PAGE'),
-  sys.ask(svc, 'VOID'),
-  sys.ask(svc, 'UNSET'),
+]
+
+// An answer to an ask that declares no arguments is handed `{}`, typed `{}`, the value every asker hands it, so it
+// reads no field of it: as a step, and in each phase of one that awaits work
+type Bare = { BARE: { answer: string }; PAGE: { args: { page?: number }; answer: string } }
+// holds: handler.net-checked
+export const answering = [
+  state<{}, never, Bare>()({
+    answers: {
+      BARE: (args) => {
+        const exactly: Check<Same<typeof args, {}>> = true
+        // @ts-expect-error a field it does not have
+        void args.page
+        return String(exactly)
+      },
+      PAGE: (args) => `page ${args.page ?? 1}`,
+    },
+  }),
+  state<{}, never, Bare>()({
+    answers: (answer) => ({
+      BARE: answer('BARE', {
+        prepare: (args) => {
+          const exactly: Check<Same<typeof args, {}>> = true
+          // @ts-expect-error nor in a phase
+          void args.page
+          return exactly
+        },
+        work: (input) => String(input),
+        done: (outcome, { args }) => {
+          const exactly: Check<Same<typeof args, {}>> = true
+          return outcome.ok && exactly ? outcome.value : ''
+        },
+      }),
+    }),
+  }),
+  // and its work is handed it where no prepare says otherwise
+  state<{}, never, Bare>()({
+    answers: (answer) => ({
+      BARE: answer('BARE', {
+        work: (input) => {
+          const exactly: Check<Same<typeof input, {}>> = true
+          return String(exactly)
+        },
+        done: (outcome) => (outcome.ok ? outcome.value : ''),
+      }),
+    }),
+  }),
 ]
 
 // `undefined` is written where the arguments take it, a union with it included, and handed on as it was written
@@ -99,8 +180,8 @@ export const writtenUndefined = [
         work: async (_input, { ask }) => {
           const find = await ask('svc', 'FIND', undefined)
           const name = await ask({ peer: 'remote' }, 'NAME', undefined)
-          const none = await ask('svc', 'VOID', undefined)
-          return find.ok && name.ok && none.ok
+          const text = await ask('svc', 'TEXT', undefined)
+          return find.ok && name.ok && text.ok
         },
         done: () => {},
       }),
@@ -108,7 +189,7 @@ export const writtenUndefined = [
   }),
   sys.ask(svc, 'FIND', undefined),
   sys.ask(svc, 'NAME', undefined),
-  sys.ask(svc, 'VOID', undefined),
+  sys.ask(svc, 'TEXT', undefined),
 ]
 
 // holds: door.load-asks
@@ -126,6 +207,13 @@ export const written = [
     follows: (follow) => ({
       // @ts-expect-error nor one whose arguments may be `undefined` or something else
       found: follow({ feature: 'items', view: 'found', updated: () => {} }),
+    }),
+  }),
+  nothing({
+    data,
+    follows: (follow) => ({
+      // @ts-expect-error nor one that marks them with a `?`, which is no `undefined`
+      marked: follow({ feature: 'items', view: 'marked', updated: () => {} }),
     }),
   }),
   nothing({
@@ -160,6 +248,8 @@ export const written = [
           await ask('svc', 'PAGE', { page: 'one' })
           // @ts-expect-error `undefined` among it, where the arguments do not take it
           await ask('svc', 'PAGE', undefined)
+          // @ts-expect-error nor where the ask declares none, since it is handed `{}`
+          await ask('svc', 'BARE', undefined)
           return 1
         },
         done: () => {},
@@ -169,11 +259,12 @@ export const written = [
   calling({
     data,
     calls: ({ single }) => ({
+      bare: single('svc', 'BARE', { done: () => {} }),
       ping: single('svc', 'PING', { done: () => {} }),
-      void: single('svc', 'VOID', { done: () => {} }),
-      unset: single('svc', 'UNSET', { done: () => {} }),
       // @ts-expect-error a call that asks is held to the same: an object or `undefined` is written
       find: single('svc', 'FIND', { done: () => {} }),
+      // @ts-expect-error of a peer as well
+      remote: single({ peer: 'remote' }, 'FIND', { done: () => {} }),
     }),
   }),
   // @ts-expect-error so is a program's ask
@@ -184,6 +275,201 @@ export const written = [
   sys.ask(svc, 'TEXT'),
   // @ts-expect-error and `undefined` is not written where the arguments do not take it
   sys.ask(svc, 'PING', undefined),
+  // @ts-expect-error nor where the ask declares none
+  sys.ask(svc, 'BARE', undefined),
   // @ts-expect-error nor are arguments that can have no value left out
   sys.ask(svc, 'NEVER'),
+]
+
+// ---- Arguments of `undefined` or `void` alone are declared nowhere ----
+
+type Undef = { VOID: { args: undefined; answer: string } }
+type Unset = { UNSET: { args: void; answer: string } }
+type Either = { EITHER: { args: undefined | void; answer: string } }
+type Optional = { MAYBE: { args?: undefined; answer: string } }
+type Kid<A extends Record<string, { args?: unknown; answer: unknown }>> = State<{}, never, A>
+declare const undefKid: Kid<Undef>
+declare const unsetKid: Kid<Unset>
+declare const eitherKid: Kid<Either>
+type Netted<A> = { here: { svc: { events: never; asks: A } }; views: {} }
+type Peered<A> = { here: {}; peers: { remote: { events: never; asks: A } }; views: {} }
+type Viewed<V> = { here: {}; views: { items: { count: V } } }
+
+// holds: door.load-asks
+// holds: handler.net-checked
+export const refused = [
+  // The asks a state answers
+  // @ts-expect-error `undefined`
+  state<{}, never, Undef>()({ answers: { VOID: () => '' } }),
+  // @ts-expect-error `void`
+  state<{}, never, Unset>()({ answers: { UNSET: () => '' } }),
+  // @ts-expect-error either
+  state<{}, never, Either>()({ answers: { EITHER: () => '' } }),
+  // @ts-expect-error and `undefined` declared with a `?`
+  state<{}, never, Optional>()({ answers: { MAYBE: () => '' } }),
+  // @ts-expect-error in a net as well
+  stateIn<{ here: {}; views: {} }>()<{}, never, Unset>()({ answers: { UNSET: () => '' } }),
+  // The asks of a state its shape says it starts, one or one for each key, however deep in its shape
+  // @ts-expect-error
+  state<{ starts: { kid: typeof undefKid } }>()({ starts: (start) => ({ kid: start({ state: undefKid }) }) }),
+  // @ts-expect-error
+  state<{ data: { ids: string[] }; initial: 'a'; states: { a: { starts: { kid: typeof unsetKid } } } }>()({
+    data: { ids: [] },
+    initial: 'a',
+    states: { a: { starts: (start) => ({ kid: start({ state: unsetKid }) }) } },
+  }),
+  // @ts-expect-error
+  stateIn<{ here: {}; views: {} }>()<{ data: { ids: string[] }; starts: { kid: Each<typeof eitherKid> } }>()({
+    data: { ids: [] },
+    starts: (start) => ({ kid: start({ each: 'ids', state: eitherKid }) }),
+  }),
+  // The asks of a state of the net, of a peer of it, and its views
+  // @ts-expect-error
+  stateIn<Netted<Undef>>()<{}>()({}),
+  // @ts-expect-error
+  stateIn<Netted<Unset>>()<{}>()({}),
+  // @ts-expect-error
+  stateIn<Peered<Either>>({ peers: { remote: true } })<{}>()({}),
+  // @ts-expect-error
+  stateIn<Peered<Optional>>({ peers: { remote: true } })<{}>()({}),
+  // @ts-expect-error
+  stateIn<Viewed<{ args: undefined; rows: number }>>()<{}>()({}),
+  // @ts-expect-error
+  stateIn<Viewed<{ args: void; rows: number }>>()<{}>()({}),
+  // @ts-expect-error
+  stateIn<Viewed<{ args: undefined | void; rows: number }>>()<{}>()({}),
+  // A union with anything else, `never` and `any` are declared
+  state<{}, never, { A: { args: string | undefined; answer: 1 }; B: { args: never; answer: 1 } }>()({}),
+  state<
+    {},
+    never,
+    { C: { args: string | void; answer: 1 }; D: { args: any; answer: 1 }; E: { args: unknown; answer: 1 } }
+  >()({}),
+  stateIn<Viewed<{ args: { id: string } | undefined; rows: number }>>()<{}>()({}),
+]
+
+// Where the type of what is asked was declared outside a definition, it is refused where it is asked by name
+declare const undefHandle: Handle<{}, never, Undef & Unset & Either>
+declare const undefStarted: Started<Shape, never, Undef>
+declare const unsetText: StartedText<Shape, never, Unset>
+declare const undefText: StartedText<Shape, never, Undef>
+// holds: handler.net-checked
+export const refusedWhereAsked = [
+  // @ts-expect-error by a program
+  sys.ask(undefHandle, 'VOID'),
+  // @ts-expect-error written or not
+  sys.ask(undefHandle, 'UNSET', undefined),
+  // @ts-expect-error either
+  sys.ask(undefHandle, 'EITHER'),
+  stateIn<{ here: {}; views: {} }>()<{}>()({
+    loads: (load) => ({
+      asked: load({
+        work: async (_input, { ask }) => {
+          // @ts-expect-error by work, of a state another started
+          await ask(undefStarted, 'VOID')
+          // @ts-expect-error written or not
+          return ask(undefStarted, 'VOID', undefined)
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    loads: (load) => ({
+      asked: load({
+        work: async (_input, { ask }) => {
+          // @ts-expect-error outside a net as well
+          await ask(unsetText, 'UNSET')
+          return 1
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+
+// The name is all that is refused: asked by a name that passes, with the ask named outright, what is asked compiles
+// with its arguments left out, so the refusal is what the compiler says
+declare const voidName: 'VOID' & Refused<NoArgs>
+// holds: handler.net-checked
+export const onlyTheName = [
+  sys.ask<Undef, 'VOID'>(undefHandle, voidName),
+  stateIn<{ here: {}; views: {} }>()<{ data: { n: number } }>()({
+    data: { n: 0 },
+    loads: (load) => ({
+      x: load({ work: async (_i, { ask }) => (await ask<Undef, 'VOID'>(undefStarted, voidName)).ok, done: () => {} }),
+    }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    loads: (load) => ({
+      x: load({ work: async (_i, { ask }) => (await ask<Undef, 'VOID'>(undefText, voidName)).ok, done: () => {} }),
+    }),
+  }),
+]
+
+// What an ask declares with a `?` is read as `Required` reads it, as its progress is, so it adds no `undefined`; and
+// each member of an ask whose shape is a union is given what that member declares
+type Marked = { OPEN: { args?: { id: string }; answer: string } }
+type Either2 = { args: { id: string }; answer: 1 } | { answer: 2 }
+declare const marked: Handle<{}, never, Marked>
+// holds: handler.net-checked
+export const read = [
+  sys.ask(marked, 'OPEN', { id: 'a' }),
+  // @ts-expect-error what is marked with a `?` is still written
+  sys.ask(marked, 'OPEN'),
+  // @ts-expect-error and is no `undefined`
+  sys.ask(marked, 'OPEN', undefined),
+  (): Check<Same<ArgsOf<Either2>, { id: string } | {}>> => true,
+]
+
+// So an ask marked with a `?` is answered by forwarding to one that declares the same unmarked, and one that declares
+// none by forwarding to one that declares none
+type Forwarded = { here: { store: { events: never; asks: { OPEN: { args: { id: string }; answer: string } } & Bare } } }
+type Forwarding = Marked & { BARE: { answer: string } }
+// holds: answer.forward
+export const forwarded = stateIn<Forwarded & { views: {} }>()<{ data: { n: number } }, never, Forwarding>()({
+  data: { n: 0 },
+  answers: {
+    OPEN: (_args, { forward }) => forward('store'),
+    BARE: (_args, { forward }) => forward('store'),
+  },
+})
+
+// The refusal names the fix, and what it refuses: the field a definition is held to, and the type an ask's name is
+type Fix = keyof ArgsDeclared<{}, Undef & Unset>
+type Named<S, A, N extends Net = never> = ArgsDeclared<S, A, N>[Fix]
+type Why = DeclaredArgs<Unset['UNSET']> extends Refused<infer W> ? W : 'none'
+type Fixed = 'an ask or a view that takes nothing declares no `args`'
+// holds: handler.net-checked
+export const naming = [
+  (): Check<Same<Fix, Fixed>> => true,
+  (): Check<Same<Why, Fixed>> => true,
+  (): Check<Same<Named<{}, Undef & Unset & Either & Svc>, 'VOID' | 'UNSET' | 'EITHER'>> => true,
+  (): Check<
+    Same<Named<{ starts: { kid: typeof undefKid; kids: Each<typeof unsetKid> } }, {}>, 'kid.VOID' | 'kids.UNSET'>
+  > => true,
+  (): Check<Same<Named<{}, {}, Netted<Undef & Svc>>, 'svc.VOID'>> => true,
+  (): Check<Same<Named<{}, {}, Peered<Unset & Svc>>, 'remote.UNSET'>> => true,
+  (): Check<Same<Named<{}, {}, Viewed<{ args: void; rows: 1 }>>, 'items.count'>> => true,
+  // and it is nothing where there is nothing to refuse
+  (): Check<Same<ArgsDeclared<{ starts: { kid: State<{}, never, Svc> } }, Svc, Nothing>, unknown>> => true,
+]
+
+// A contract is held to the same, as is a state's type that was declared outside a definition, each said with the fix
+type Contracted = Matches<State<{}, never, Undef>, { asks: Undef }>
+type ContractOnly = Matches<
+  State<{}, never, { VOID: { answer: string } }>,
+  { asks: { VOID: { args: void; answer: string } } }
+>
+// holds: door.matches
+export const contracted = [
+  (): Check<Same<Contracted, `state ask "VOID": ${Fixed}` | `contract ask "VOID": ${Fixed}`>> => true,
+  (): Check<Same<ContractOnly, `contract ask "VOID": ${Fixed}` | 'state ask "VOID" args do not match the contract'>> =>
+    true,
+  (): Check<Matches<State<{}, never, { VOID: { answer: string } }>, { asks: { VOID: { answer: string } } }>> => true,
+  (): Check<
+    Matches<State<{}, never, { VOID: { answer: string } }>, { asks: { VOID: { args: {}; answer: string } } }>
+  > => true,
 ]

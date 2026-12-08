@@ -665,19 +665,29 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   rather than work that ended with an ask that ended. `progress` is handed what the answer reports, which the
   contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
   live. Every form that asks takes one rule for leaving its arguments out, a load that asks, work's `ask`, a call
-  that asks, a follow and a program's `sys.ask` alike: they may be left out where `{}` is a value of them, as of an
-  object whose every field may be left out, or where they are `undefined` or `void` and nothing else, and are
-  written everywhere else. Left out, the asker hands `{}`: the door where a load's or a call's `args` is no function
-  or its `ask` was given no argument, the kernel where a follow's `args` is none, and the package where `sys.ask` was
-  given none. A declaration's `args` written `undefined` is no function, as one left out is, and its ask is made with
-  `{}`, where `undefined` written as what work's `ask` or `sys.ask` asks with is a value, and is handed on as it was
-  written, on both kernels and across a net. Every form reads a declaration's `args` by its value, through one test
-  (`noArgs`, the contract's), so none can read the key where another reads the value. `undefined` is written only
-  where the arguments take it, and `void` among them is written as `undefined`. So what an answer is handed is a
-  value of its arguments, but for one: arguments that are `undefined` or `void` alone are handed `{}` where they were
-  left out, as `legacy` handed them, since nothing at run time knows the type an answer declared. A union of either
-  with anything else, an object or text, is written, since `{}` is a value of neither. A read's own work asks
+  that asks, a follow and a program's `sys.ask` alike: they may be left out where `{}` is a value of them, as of
+  none declared, of `{}` and of an object whose every field may be left out, and are written everywhere else. Left
+  out, the asker hands `{}`: the door where a load's or a call's `args` is no function or its `ask` was given no
+  argument, the kernel where a follow's `args` is none, and the package where `sys.ask` was given none. A
+  declaration's `args` written `undefined` is no function, as one left out is, and its ask is made with `{}`, where
+  `undefined` written as what work's `ask` or `sys.ask` asks with is a value, and is handed on as it was written, on
+  both kernels and across a net. Every form reads a declaration's `args` by its value, through one test (`noArgs`,
+  the contract's), so none can read the key where another reads the value. `undefined` is written only where the
+  arguments take it, and `void` among them is written as `undefined`, since a place that takes `void` may be left out
+  where it stands last (`Written`): a union of either with anything else, an object or text, is written, since `{}`
+  is a value of neither. So what an answer is handed is always a value of its arguments. A read's own work asks
   nothing, and is given nothing, as is the work of a call of the state's own called with nothing.
+- **An ask or a view that takes nothing declares no `args`**, and that is the one way to say it. What its answer is
+  handed is `{}`, typed `{}` (`ArgsOf`), the value every asker hands where `args` is left out, which a kernel hands
+  without knowing the type, and an answer to it reads no field of it, there being none. Arguments of `undefined` or
+  `void` alone, or of both, are refused wherever they are declared, with the fix as the refusal: a definition's own
+  asks, the asks of each state its shape says it starts, and the asks of each state and peer of its net and its views
+  are a field the definition is held to and has not, named for the fix and holding each ask or view that declares them
+  (`ArgsDeclared`); a contract's are a sentence of `Matches`; and where the type of what is asked was declared outside a
+  definition, a `Handle` or a `Started`, the ask's name is refused where it is asked (`DeclaredArgs`). `legacy` took
+  them, and handed `{}` where they were left out, which is no value of them: since nothing at run time knows the type an
+  answer declared, the only form under which no value disagrees with its type is the one that declares nothing. `never`
+  and `any` are not refused, and arguments of `never` are never left out.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each

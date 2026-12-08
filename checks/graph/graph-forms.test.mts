@@ -109,7 +109,7 @@ export const g = state<S>()({
       const [, g] = compiled(`
 type Net = {
   here: { files: { events: never; asks: { READ: { args: { path: string }; answer: string } } } }
-  peers: { shell: { events: never; asks: { PEEK: { args: undefined; answer: number } } } }
+  peers: { shell: { events: never; asks: { PEEK: { answer: number } } } }
   views: {}
 }
 export const files = stateIn<Net>({ peers: { shell: true } })<{}, never, Net['here']['files']['asks']>()({
@@ -163,7 +163,7 @@ export const g = stateIn<Net>({ peers: { shell: true } })<S>()({
       const graphs = compiled(`
 import type { Each } from '${door}'
 type Kid = { data: {}; given: { id: string } }
-type KidAsks = { HOW: { args: undefined; answer: number } }
+type KidAsks = { HOW: { answer: number } }
 export const kid = state<Kid, { type: 'INC' }, KidAsks>()({
   data: { id: given },
   on: { INC: () => {} },

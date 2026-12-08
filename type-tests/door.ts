@@ -21,7 +21,7 @@ const counting = state<S & { progress: number }, E, A>()
 // An ask whose work tells whoever asked how far it is
 type Reporting = A & { SAVE: { progress: { done: number } } }
 // Asks whose answers are declared as any value at all
-type Loose = { GET: { args: void; answer: unknown }; SAVE: { args: void; answer: any } }
+type Loose = { GET: { answer: unknown }; SAVE: { answer: any } }
 const loose = state<S, E, Loose>()
 const a = { data: { c: 0 } } as const
 const b = { data: { id: given }, initial: 'x', states: { x: { data: { tag: given } } } } as const

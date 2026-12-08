@@ -7,7 +7,7 @@ import { state, stateIn } from '../door/index.ts'
 type Items = {
   here: {}
   peers: {}
-  views: { items: { list: { args: { ids: readonly string[] }; rows: number }; all: { args: undefined; rows: number } } }
+  views: { items: { list: { args: { ids: readonly string[] }; rows: number }; all: { rows: number } } }
 }
 type S = { data: { ids: string[]; byId: Record<string, string>; rev: number; note: string } }
 const data: S['data'] = { ids: [], byId: {}, rev: 0, note: '' }

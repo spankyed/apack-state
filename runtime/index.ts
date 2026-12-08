@@ -5,10 +5,13 @@ import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit, Value } fr
 import {
   peersOf,
   type AllStarts,
+  type ArgsOf,
   type AskEnded,
   type Asks,
   type AskShape,
+  type DeclaredArgs,
   type Each,
+  type MayLeaveOut,
   type Net,
   type PeerAt,
   type PeersOf,
@@ -17,7 +20,6 @@ import {
   type Shown,
   type StartKey,
   type State,
-  type TakesNothing,
   type Written,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
@@ -205,11 +207,11 @@ export interface Options {
 
 /** What a program's `ask` is given after the name: what it asks with, left out where the ask takes nothing, and how. */
 type AskedBy<Q extends AskShape> = [
-  args: NoInfer<Read<Written<Q['args']>>>,
+  args: NoInfer<Read<Written<ArgsOf<Q>>>>,
   progress?: (updates: readonly Q['progress'][]) => void,
   how?: Delivering,
 ] extends infer Given extends unknown[]
-  ? TakesNothing<Q['args']> extends true
+  ? MayLeaveOut<Q> extends true
     ? [] | Given
     : Given
   : never
@@ -264,11 +266,12 @@ export interface System<N extends Net = never> {
   readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: NoInfer<Read<E>>) => Promise<void>
   /**
    * Asks a state. `how` says what it is delivered as, and the step of another system that caused it. Its arguments
-   * may be left out where the ask takes nothing, as in every form that asks, and are then `{}`.
+   * may be left out where the ask takes nothing, as in every form that asks, and are then `{}`. An ask whose
+   * arguments are declared `undefined` or `void` alone is refused by its name: one that takes nothing declares none.
    */
   readonly ask: <A extends Asks, Q extends keyof A & string>(
     of: Handle<Shape, never, A>,
-    name: Q,
+    name: Q & DeclaredArgs<A[Q]>,
     ...given: AskedBy<A[Q]>
   ) => Asking<A[Q]>
   /** What a reader sees: the state as of the last step that left, or nothing where none runs there. */

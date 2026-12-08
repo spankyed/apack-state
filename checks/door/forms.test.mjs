@@ -238,14 +238,15 @@ for (const [name, kernel] of kernels) {
   // ---- What an ask or a view is handed where its arguments are left out, and where `undefined` is written ----
 
   /**
-   * A state that answers PING and VOID, recording what each was handed; PAGE, whose arguments may all be left out;
-   * and FIND and NAME, whose arguments are a value or `undefined`, each answering a number.
+   * A state that answers PING, which declares no arguments, and MAYBE, whose arguments may be `undefined`, recording
+   * what each was handed; PAGE, whose arguments may all be left out; and FIND and NAME, whose arguments are a value or
+   * `undefined`, each answering a number.
    */
   const answering = (seen) =>
     state()({
       answers: {
         PING: (args) => (seen.push(args), 'pong'),
-        VOID: (args) => (seen.push(args), 'void'),
+        MAYBE: (args) => (seen.push(args), 'maybe'),
         PAGE: (args) => `page ${args.page ?? 1}`,
         FIND: (args) => (args === undefined ? 0 : args.id.length),
         NAME: (args) => (args === undefined ? 0 : args.length),
@@ -280,7 +281,7 @@ for (const [name, kernel] of kernels) {
       data: { ended: [] },
       loads: (load) => ({
         asked: load({
-          work: async (_input, { ask }) => [(await ask('svc', 'PING')).ok, (await ask('svc', 'VOID', undefined)).ok],
+          work: async (_input, { ask }) => [(await ask('svc', 'PING')).ok, (await ask('svc', 'MAYBE', undefined)).ok],
           done: ended('work'),
         }),
       }),
@@ -310,23 +311,63 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  test(`${name}: an answer to an ask that declares no arguments is handed {}, an empty table, by every form`, async (t) => {
+    const followed = []
+    const { sys, defects } = make(t, kernel, {
+      views: (feature, view, args, rows) => (followed.push(args), rows(1), () => {}),
+    })
+    const seen = []
+    const asker = state()({
+      data: { keys: ['x'], ended: [] },
+      on: { GO: (_event, { call }) => void call('ping') },
+      follows: (follow) => ({
+        count: follow({ feature: 'f', view: 'count', updated: () => {} }),
+        each: follow({ feature: 'f', view: 'count', each: 'keys', updated: () => {} }),
+      }),
+      loads: (load) => ({
+        plain: load('svc', 'PING', { done: ended('plain') }),
+        each: load('svc', 'PING', { each: 'keys', done: ended('each') }),
+        work: load({ work: async (_input, { ask }) => (await ask('svc', 'PING')).ok, done: ended('work') }),
+      }),
+      calls: ({ single }) => ({ ping: single('svc', 'PING', { done: ended('call') }) }),
+    })
+    const svc = sys.start('svc', answering(seen))
+    const a = sys.start('asker', asker)
+    await sys.settled()
+    sys.send(a, { type: 'GO' })
+    await sys.ask(svc, 'PING')
+    await sys.settled()
+    equal(sys.read(a).data.ended.length, 4, 'each ask was answered')
+    equal(seen.length, 5, 'each of the five forms asked once')
+    for (const args of [...seen, ...followed])
+      ok(
+        typeof args === 'object' && args !== null && Object.getPrototypeOf(args) === Object.prototype,
+        'each was handed a table',
+      )
+    equal(
+      [...seen, ...followed].map((args) => Reflect.ownKeys(args)),
+      [[], [], [], [], [], [], []],
+      'with no field',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
   test(`${name}: an ask a program makes with its args left out hands the answer {}, and undefined written as it is`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const seen = []
     const svc = sys.start('svc', answering(seen))
     const left = await sys.ask(svc, 'PING')
-    const written = await sys.ask(svc, 'VOID', undefined)
-    const none = await sys.ask(svc, 'VOID')
+    const written = await sys.ask(svc, 'MAYBE', undefined)
     equal(
-      [left, written, none].map((outcome) => outcome.ok),
-      [true, true, true],
+      [left, written].map((outcome) => outcome.ok),
+      [true, true],
       'each was answered',
     )
-    equal(seen, [{}, undefined, {}], 'what was left out with {}, what was written as it was written')
+    equal(seen, [{}, undefined], 'what was left out with {}, what was written as it was written')
     equal(defects, [], 'with no defect')
   })
 
-  test(`${name}: a view followed with its args left out is handed {}, as one whose args are undefined alone`, async (t) => {
+  test(`${name}: a view followed with its args left out is handed {}, as one that declares none`, async (t) => {
     const followed = []
     const { sys, defects } = make(t, kernel, {
       views: (feature, view, args, rows) => (followed.push([view, args]), rows(1), () => {}),
@@ -439,7 +480,7 @@ for (const [name, kernel] of kernels) {
       loads: (load) => ({
         asked: load({
           work: async (_input, { ask }) => [
-            (await ask({ peer: 'brain' }, 'VOID', undefined)).ok,
+            (await ask({ peer: 'brain' }, 'MAYBE', undefined)).ok,
             (await ask({ peer: 'brain' }, 'PING')).ok,
           ],
           done: ended('peer'),
