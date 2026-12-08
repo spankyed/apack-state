@@ -682,7 +682,7 @@ type Loading = {
   states: {
     child: { loads: { local: 'single' } }
     siblingA: { loads: { shared: 'single' } }
-    siblingB: { loads: { shared: 'single'; keyed: 'each' } }
+    siblingB: { loads: { shared: 'each'; keyed: 'each' } }
   }
 }
 type Union = { type: 'UNION'; singleName: 'status' | 'backup'; eachName: 'itemA' | 'itemB' }
@@ -739,9 +739,17 @@ export const reloadedByName = [
         loads: (load) => ({ shared: load({ work: () => 'ok', done: () => {} }) }),
       },
       siblingB: {
-        on: { GO: (_event, { reload }) => (reload('shared'), reload('keyed', 'k1'), reload('keyed')) },
+        // States beside each other may declare one name as a read that is one and as one for each key
+        on: {
+          GO: (_event, { reload }) => (
+            reload('shared'),
+            reload('shared', 'k1'),
+            reload('keyed', 'k1'),
+            reload('keyed')
+          ),
+        },
         loads: (load) => ({
-          shared: load({ work: () => 'ok', done: () => {} }),
+          shared: load({ each: 'ids', work: () => 'ok', done: () => {} }),
           keyed: load({ each: 'ids', work: () => 'ok', done: () => {} }),
         }),
       },
@@ -842,6 +850,10 @@ export const shownInFlight = (): unknown[] => [
   sharing.pending.save satisfies boolean,
   loading.pending.item satisfies Readonly<Record<string, true>>,
   loading.pending.shared satisfies boolean | Readonly<Record<string, true>>,
+  // @ts-expect-error a read states beside each other declare as one and for each key is shown as either, not one
+  loading.pending.shared satisfies boolean,
+  // @ts-expect-error nor the other
+  loading.pending.shared satisfies Readonly<Record<string, true>>,
   // @ts-expect-error a timer that is one is shown as whether it is set, not as keys
   timers.armed.pulse satisfies Readonly<Record<string, true>>,
   // @ts-expect-error and one for each key as the keys it is set for, not as whether

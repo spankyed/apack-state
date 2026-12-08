@@ -2672,9 +2672,13 @@ const shownOf = (r: Running, under: string, name: string, sort: Sort): Pending =
   if (sort === 'many') return slot === undefined ? 0 : (get(slot.keys, keyOf(undefined))?.size ?? 0)
   const keys: PMap<unknown> | undefined =
     level === undefined ? undefined : under === 'a' ? get(level.armed, name) : slot?.keys
-  if (sort === 'single') return keys !== undefined && keys.size > 0
+  if (keys === undefined || keys.size === 0) return sort === 'single' ? false : Object.freeze(Object.create(null))
+  // Loads beside each other that share a name may be one in one state and for each key in another, so what is in
+  // flight, which is the active state's, says which it is shown as: one is for no key. What is not is shown as the
+  // first state to declare it says
+  if (under === 'a' ? sort === 'single' : get(keys, keyOf(undefined)) !== undefined) return true
   const shown: Record<string, true> = Object.create(null)
-  if (keys !== undefined) each(keys, (_ids, at) => (shown[(at as string).slice(1)] = true))
+  each(keys, (_ids, at) => (shown[(at as string).slice(1)] = true))
   return Object.freeze(shown)
 }
 

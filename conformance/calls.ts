@@ -16,6 +16,10 @@ const aborted = (outputs: readonly Output[]): number[] => of(outputs, 'abort').m
 const works = (outputs: readonly Output[]): number[] => of(outputs, 'launch').map((launch) => launch.work)
 const pending = (b: Bench, name: string): unknown => b.read('s')?.pending[name]
 const armed = (b: Bench, name: string): unknown => b.read('s')?.armed[name]
+const must = <T>(value: T | undefined): T => {
+  if (value === undefined) throw new Error('expected a value')
+  return value
+}
 
 /** Whether a kernel refuses to start a definition, with a defect whose message holds `says`. */
 const refuses =
@@ -734,13 +738,6 @@ export const calls: readonly Case[] = [
           { initial: 'a', states: { a: { calls: { x: one } }, b: { calls: { x: { kind: 'many', work } } } } },
           '.b declares x as a many call, and r',
         ],
-        'states beside each other that load a name two ways': [
-          {
-            initial: 'a',
-            states: { a: { loads: { x: load } }, b: { loads: { x: { ...load, each: () => [] } } } },
-          },
-          '.b declares x as a load for each key, and r',
-        ],
         'states beside each other that call and load a name': [
           { initial: 'a', states: { a: { calls: { x: one } }, b: { loads: { x: load } } } },
           '.b declares x as a load, and r',
@@ -778,6 +775,58 @@ export const calls: readonly Case[] = [
       b.event('s', 'B')
       equal(pending(b, 'save'), false, 'the state left took its call back')
       equal(only(b.event('s', 'SAVE'), 'launch').fn, other, 'and the state now active calls its own')
+    },
+  },
+
+  // holds: data.names-shared-alike
+  {
+    name: 'states beside each other may load a name one in one and for each key in the other, shown as the active one has it',
+    run: (kernel) => {
+      const state = define({
+        data: { keys: ['k1', 'k2'] },
+        initial: 'a',
+        on: { A: () => ({ at: 'a' }), B: () => ({ at: 'b' }) },
+        states: {
+          a: { loads: { x: { work, done: () => {} } } },
+          b: {
+            loads: {
+              x: {
+                from: ['keys'],
+                each: (data) => data['keys'] as string[],
+                args: (_data, key) => key,
+                work: other,
+                done: () => {},
+              },
+            },
+          },
+        },
+      })
+      const b = bench(kernel)
+      const read = only(b.start('s', state), 'launch')
+      ok(b.read('s') !== undefined, 'a definition whose states beside each other load a name two ways is started')
+      equal(pending(b, 'x'), true, 'the one read for no key is shown as one')
+      b.settle(read.work, { ok: true, value: 1 })
+      equal(pending(b, 'x'), false, 'and as none once it has settled')
+      const each = of(b.event('s', 'B'), 'launch')
+      equal(
+        each.map((one) => [one.fn === other, one.input]),
+        [
+          [true, 'k1'],
+          [true, 'k2'],
+        ],
+        'the state beside it reads for each key',
+      )
+      equal(
+        Object.keys(pending(b, 'x') as object).sort(),
+        ['k1', 'k2'],
+        'and what it has in flight is shown by its keys',
+      )
+      b.settle(must(each[0]).work, { ok: true, value: 1 })
+      equal(Object.keys(pending(b, 'x') as object), ['k2'], 'one key settling takes that key out')
+      b.settle(must(each[1]).work, { ok: true, value: 1 })
+      equal(pending(b, 'x'), false, 'and with none in flight the name is shown as the first state to declare it does')
+      const again = only(b.event('s', 'A'), 'launch')
+      equal([again.fn === work, pending(b, 'x')], [true, true], 'going back reads for no key again')
     },
   },
 

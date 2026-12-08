@@ -128,7 +128,10 @@ const whole = (value: unknown): boolean => typeof value === 'number' && Number.i
 /** What a reader sees by its name alone: timers under `armed`, and calls and loads together under `pending`. */
 const NAMED = Object.freeze(['arms', 'calls', 'loads'] as const)
 
-/** How a reader sees what a state declares under a name, as the message that refuses two that differ says it. */
+/**
+ * How a reader sees what a state declares under a name, which every state that shares the name declares alike. A
+ * load is a load whether it is one or one for each key: states that share its name may differ in that.
+ */
 const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): string =>
   kind === 'arms'
     ? (declared as Arm).each
@@ -136,9 +139,7 @@ const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): str
       : 'a timer'
     : kind === 'calls'
       ? `a ${(declared as Call).kind} call`
-      : (declared as Loads).each === undefined
-        ? 'a load'
-        : 'a load for each key'
+      : 'a load'
 
 /** The names a definition reads by, as far as it has been read. */
 interface Names {
@@ -464,7 +465,8 @@ const build = (
 
 /** What a reader is shown of what a definition has in flight, read from its states. */
 const flightOf = (root: Node): Flight => {
-  // States that share a name declare it alike, so the first to declare it says how it is shown
+  // States that share a name declare it alike, so the first to declare it says how it is shown: a load, which states
+  // beside each other may declare one or for each key, is shown so where nothing of it is in flight
   const pending: Record<string, Sort> = Object.create(null)
   const armed: Record<string, Sort> = Object.create(null)
   const visit = (node: Node): void => {

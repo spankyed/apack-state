@@ -472,7 +472,10 @@ const uncallable = (def: Def, where: string): string | undefined => {
 /** What a reader sees by its name alone: timers under `armed`, and calls and loads together under `pending`. */
 const NAMED = ['arms', 'calls', 'loads'] as const
 
-/** How a reader sees what a state declares under a name, which every state that shares the name declares alike. */
+/**
+ * How a reader sees what a state declares under a name, which every state that shares the name declares alike. A
+ * load is a load whether it is one or one for each key: states that share its name may differ in that.
+ */
 const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): string =>
   kind === 'arms'
     ? (declared as Arm).each
@@ -480,9 +483,7 @@ const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): str
       : 'a timer'
     : kind === 'calls'
       ? `a ${(declared as Call).kind} call`
-      : (declared as Loads).each === undefined
-        ? 'a load'
-        : 'a load for each key'
+      : 'a load'
 
 /** Where a reader sees a name: timers apart from calls and loads. */
 const underOf = (kind: (typeof NAMED)[number]): string => (kind === 'arms' ? 'armed' : 'pending')
@@ -695,8 +696,12 @@ const valueOf = (cfg: Cfg, r: Running): Value => {
             : calls.length > 0
     }
     for (const [name, load] of Object.entries(decl(def, 'loads') ?? {})) {
+      // What is in flight is the active state's, and shown as it declares it: one is for no key. Where nothing is,
+      // the name is shown as the first state to declare it does, as states beside each other may differ in that
       const loads = held('load', name)
-      pending[name] = load.each === undefined ? loads.length > 0 : keysOf(loads.map((one) => one.key))
+      const first = loads[0]
+      if (first !== undefined) pending[name] = first.key === undefined ? true : keysOf(loads.map((one) => one.key))
+      else if (!(name in pending)) pending[name] = load.each === undefined ? false : keysOf([])
     }
   }
   return Object.freeze({

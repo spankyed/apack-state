@@ -340,8 +340,11 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **A name is declared alike wherever it is.** Calls and loads are read under one `pending`, and timers under
   `armed`. A state declares no call, load or timer whose name a state above or below it declares, and two states
   that share a name declare it as the same kind with the same cardinality; a call and a timer may share a name, as
-  they are read apart. A definition that does otherwise is not started. `pending` and `armed` name everything the
-  definition declares, and what a state that is not active declared has nothing in flight.
+  they are read apart. A definition that does otherwise is not started. The one exception is legacy's: loads beside
+  each other may share a name as one load and as a load for each key, since a load is never worse for it, and such a
+  name is shown as the state that has it in flight declares it, and with nothing in flight as the first state to
+  declare it does. `pending` and `armed` name everything the definition declares, and what a state that is not
+  active declared has nothing in flight.
 - **Past the limit on steps a failure nothing handles is still a defect.** No handler runs for it.
 - **A definition is checked whole before anything is started**: every table is a table, every function a
   function, a timer's `after` a time to wait. A start of one that is wrong is a step that says it was refused, and
@@ -577,12 +580,14 @@ What reading apack for them found:
 - **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
   ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
   an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. An ask relays no
-  progress, so a call written as one has no `progress`. A call has no `from` and no `each` field: it is asked by a
-  handler rather than by a field changing, and its key is what the handler names, so its `args` reads the data
-  whole, through `Read`, and what it was called with as read too. `pending` and `armed` are typed by the shape: a
-  reader of a state that declares none sees neither.
+  progress, so a call written as one has no `progress`. When work's `ask` relays the ask's progress (#216), a call
+  written as an ask gains a `progress` typed as the ask's: whichever of the two lands second adds it. A call has no
+  `from` and no `each` field: it is asked by a handler rather than by a field changing, and its key is what the
+  handler names, so its `args` reads the data whole, through `Read`, and what it was called with as read too.
+  `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
-  timer a state above it declares, or declares one name as two kinds, does not compile, and says which.
+  timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
+  each other that share a name as one and for each key compile, and `pending` types that name as either.
 
 ## The models
 

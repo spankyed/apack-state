@@ -234,13 +234,13 @@ export const CLAIMS = [
   },
   {
     id: 'data.names-shared-alike',
-    says: 'A state declares no call, read or timer whose name a state above it declares, and no call named as a read of its own: calls and reads are shown under one `pending`, and timers apart under `armed`, so a call and a timer may share a name. States that share a name declare it alike: a call of one kind, a read that is one or one for each key, a timer that is one or one for each key. A definition that does otherwise is not started, and a reader of a name sees the declaration of the state that is active.',
+    says: 'A state declares no call, read or timer whose name a state above it declares, and no call named as a read of its own: calls and reads are shown under one `pending`, and timers apart under `armed`, so a call and a timer may share a name. States that share a name declare it alike: a call of one kind, a timer that is one or one for each key, and a read, which may be one in one state and one for each key in a state beside it. A definition that does otherwise is not started, and a reader of a name sees the declaration of the state that is active. A read of such a name is shown as the state that has it in flight declares it, and with nothing in flight as the first state to declare it does.',
     from: 'review of the calls parity design',
     needs: BEHAVIOUR,
   },
   {
     id: 'data.names-checked-by-door',
-    says: 'The door refuses at the declaration what the kernel would not start: a call, read or timer whose name a state above declares, and a name states declare in more than one way, each refused on the state that declares it.',
+    says: 'The door refuses at the declaration what the kernel would not start: a call, read or timer whose name a state above declares, and a name states declare in more than one way, each refused on the state that declares it. A read that is one in one state and one for each key in a state beside it is not refused.',
     from: 'legacy type-tests, calls.ts, arms.ts and loads.ts',
     needs: TYPES,
   },
@@ -356,7 +356,7 @@ export const CLAIMS = [
   },
   {
     id: 'publish.in-flight-typed',
-    says: 'What a reader is shown in flight is typed by the shape: `boolean` for a single call, a read that is one and a timer that is one, the keys for one for each key, and a number for a `many` call, read-only. A shape that names no call or read has no `pending`, and one that names no timer no `armed`. An invariant reads them typed the same way.',
+    says: 'What a reader is shown in flight is typed by the shape: `boolean` for a single call, a read that is one and a timer that is one, the keys for one for each key, and a number for a `many` call, read-only. A read states beside each other declare as one and for each key is typed as either. A shape that names no call or read has no `pending`, and one that names no timer no `armed`. An invariant reads them typed the same way.',
     from: 'legacy type-tests, calls.ts and arms.ts',
     needs: TYPES,
   },

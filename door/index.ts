@@ -430,10 +430,22 @@ interface ByName<R, H extends string> {
 /** What one call or read has in flight, by how many may be: whether it has, the keys that have, or how many. */
 type PendingOf<Kind> = Kind extends 'each' ? Readonly<Record<string, true>> : Kind extends 'many' ? number : boolean
 
-/** One state's calls and reads, as a reader sees what they have in flight. */
+/** One state's calls, as a reader sees what they have in flight. */
 type PendingTable<S> = {
   readonly [K in keyof Declares<S, 'calls'>]: PendingOf<CallKind<Declares<S, 'calls'>[K]>>
-} & { readonly [K in keyof Declares<S, 'loads'>]: PendingOf<Declares<S, 'loads'>[K]> }
+}
+
+/** Every read declared under `S` with how many it is, in any of its states. */
+type LoadSorts<S> =
+  | { [K in keyof Declares<S, 'loads'> & string]: readonly [K, Declares<S, 'loads'>[K]] }[keyof Declares<S, 'loads'> &
+      string]
+  | (S extends { readonly states: infer T } ? { [K in keyof T]: LoadSorts<T[K]> }[keyof T] : never)
+
+/**
+ * The reads, as a reader sees what they have in flight. States beside each other may declare a read under one name
+ * as one and as one for each key, so such a name is shown as either.
+ */
+type LoadsPending<S> = { readonly [L in LoadSorts<S> as L[0]]: PendingOf<L[1]> }
 type ArmedTable<S> = {
   readonly [K in keyof Declares<S, 'arms'>]: Declares<S, 'arms'>[K] extends EachArm
     ? Readonly<Record<string, true>>
@@ -443,7 +455,7 @@ type ArmedTable<S> = {
 /** `T` with its fields read one by one, as an editor shows them. */
 type Flat<T> = { readonly [K in keyof T]: T[K] }
 
-/** Every state's, `S`'s and those under it. */
+/** Every state's calls, `S`'s and those under it. */
 type AllPending<S> =
   | PendingTable<S>
   | (S extends { readonly states: infer T } ? { [K in keyof T]: AllPending<T[K]> }[keyof T] : never)
@@ -455,9 +467,9 @@ type AllArmed<S> =
  * What a reader is shown of what a state of the shape `S` has in flight: under `pending` every call and read its
  * shape names, in any of its states, and under `armed` every timer. A shape that names none has neither.
  */
-export type InFlight<S> = (keyof Meet<AllPending<S>> extends never
+export type InFlight<S> = (keyof (Meet<AllPending<S>> & LoadsPending<S>) extends never
   ? None
-  : { readonly pending: Flat<Meet<AllPending<S>>> }) &
+  : { readonly pending: Flat<Meet<AllPending<S>> & LoadsPending<S>> }) &
   (keyof Meet<AllArmed<S>> extends never ? None : { readonly armed: Flat<Meet<AllArmed<S>>> })
 
 // ---- What a handler is given ----
@@ -1003,7 +1015,8 @@ type Sorts<S, T extends 'pending' | 'armed', Skip extends string> = T extends 'p
         [K in Exclude<keyof Declares<S, 'calls'> & string, Skip>]: [K, `call ${CallKind<Declares<S, 'calls'>[K]>}`]
       }[Exclude<keyof Declares<S, 'calls'> & string, Skip>]
     | {
-        [K in Exclude<keyof Declares<S, 'loads'> & string, Skip>]: [K, `load ${Declares<S, 'loads'>[K] & string}`]
+        // A read is a read, one or for each key: states beside each other may differ in that
+        [K in Exclude<keyof Declares<S, 'loads'> & string, Skip>]: [K, 'load']
       }[Exclude<keyof Declares<S, 'loads'> & string, Skip>]
   : {
       [K in Exclude<keyof Declares<S, 'arms'> & string, Skip>]: [
