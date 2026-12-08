@@ -882,7 +882,14 @@ What it reads:
   function the analyser does not follow) is not read, and is said as uncertain. A `forward(to)` moves nowhere.
 - **`setup` and `exit`, and what a handler gives `onExit`**: none moves, and each reaches whom it tells. An `arm`
   in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
-  armed nowhere else is said never to be armed.
+  armed nowhere else is said never to be armed. A `call` there of what the state left, or a state inside it,
+  declares calls nothing either, since its step leaves that state; a call around it is called. What could not be read
+  of a call there may be any around it, as in a handler.
+- **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer a handler arms, or a call it calls,
+  that a state the handler's step then leaves declares, by a move out of it or into it again, is never set or
+  launched, so where every run of the handler leaves that state it neither arms nor calls it, and what its `expired`
+  or `done` does is not done from there. Where a run may leave and another may stay, which of them arms or calls is
+  not read: it is read as armed or called, and said as uncertain.
 - **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is a handler of the
   state's own, run once the state is entered, which moves, arms and calls as one does, under the label `entered`, the
   name the log's event for it is read as. An `effect` runs outside any step: it moves nothing, and what it raises is

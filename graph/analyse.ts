@@ -60,10 +60,30 @@ const ON_EXIT = new Set(['onExit'])
 /** What an answer's scope answers with another's answer by: an ask of the same name, which its work makes. */
 const FORWARD = new Set(['forward'])
 /**
- * Where what runs as a state is left is written: the state's own site, but for the timers it arms, since setting a
- * timer there is refused and arms nothing.
+ * Where what runs as a state is left is written: the state's own site, and what it does there is the site's, but for
+ * what leaving the state takes back. Setting a timer there is refused and arms nothing, and a call that the state, or
+ * one inside it, declares is never launched (`step.withdraws-what-it-ends`), so neither is made, read or not; a call
+ * that could not be read may still be one a state around declares, and that is said of the site itself.
  */
-const leaving = (at: Site): Site => ({ ...at, arms: new Set(), armsAround: false, armsWithin: false })
+const leaving = (at: Site): Site =>
+  Object.create(at, {
+    leaves: { value: at.state },
+    anywhere: {
+      get: () => at.anywhere,
+      set: (value: boolean) => {
+        at.anywhere = value
+      },
+    },
+    callsAround: {
+      get: () => at.callsAround,
+      set: (value: boolean) => {
+        at.callsAround = value
+      },
+    },
+    armsAround: { get: () => false, set: () => {} },
+    armsWithin: { get: () => false, set: () => {} },
+    callsWithin: { get: () => false, set: () => {} },
+  }) as Site
 /** How many states deep a definition is read: one whose type never comes to an end is read this far. */
 const DEEPEST = 64
 /** A handler written so that where it goes is not read. */
@@ -110,6 +130,8 @@ interface Site {
   readonly call?: string
   /** The timers one of whose `expired` it is, where which is not known: it runs once any of them is armed. */
   readonly anyOf?: readonly string[]
+  /** Where it runs as a state is left, that state (`leaving`). */
+  readonly leaves?: string
   readonly moves: Set<string>
   readonly arms: Set<string>
   readonly calls: Set<string>
@@ -123,6 +145,8 @@ interface Site {
 }
 
 const timerKey = (within: string, name: string): string => `${within}\n${name}`
+/** The state a timer's or a call's key says declares it. */
+const withinOf = (key: string): string => key.slice(0, key.indexOf('\n'))
 /** Whether `outer` is `inner` or a state around it. The state everything is in is around every state. */
 const around = (outer: string, inner: string): boolean => !outer || inner === outer || inner.startsWith(`${outer}.`)
 const stateId = (path: string): string => `state\n${path}`
@@ -671,9 +695,76 @@ const analyseState = (
     readonly of: 'timers' | 'calls' | 'both'
   }> = []
   const noteUnreadArms = (at: Site, label: string, node: TS.Node, of: 'timers' | 'calls' | 'both' = 'both'): void => {
-    if (of !== 'calls') at.armsAround = true
-    if (of !== 'timers') at.callsAround = true
-    unreadUses.push({ at, label, node, of })
+    // What runs as a state is left sets no timer, so what could not be read there is only which calls it calls.
+    const unread = at.leaves === undefined ? of : of === 'timers' ? undefined : 'calls'
+    if (unread === undefined) return
+    if (unread !== 'calls') at.armsAround = true
+    if (unread !== 'timers') at.callsAround = true
+    unreadUses.push({ at, label, node, of: unread })
+  }
+  /** The handler whose body is being scanned, where one is: what it arms and calls waits on where it goes. */
+  let scanning: TS.Node | undefined
+  /**
+   * What a handler arms and calls, until where it goes is read: a step that leaves the state that declares a timer or
+   * a call takes back what it set or launched there, and neither is begun (`step.withdraws-what-it-ends`).
+   */
+  const begun: Array<{
+    readonly at: Site
+    readonly verb: 'arm' | 'call'
+    readonly key: string
+    readonly by: TS.Node | undefined
+    readonly node: TS.Node
+  }> = []
+  /** Where each handler written is read to go, and whether a run of it may stay, where that is read. */
+  const goesBy = new Map<
+    TS.Node,
+    { readonly path: string; readonly on: string; readonly table: string; stays?: boolean }
+  >()
+  const begin = (at: Site, verb: 'arm' | 'call', key: string, node: TS.Node): void => {
+    if (at.leaves !== undefined) {
+      if (verb === 'call' && !around(at.leaves, withinOf(key))) at.calls.add(key)
+      return
+    }
+    begun.push({ at, verb, key, by: scanning, node })
+  }
+  /** What a run of a handler that returns `value` may do: change nothing of where it is, or only its data. */
+  const mayStay = (value: TS.Expression): boolean => {
+    const staying = env.flags.empty | ts.TypeFlags.Any | ts.TypeFlags.Unknown
+    return members(checker.getTypeAtLocation(value)).some((each) => {
+      if (each.flags & staying) return !(each.flags & ts.TypeFlags.Never)
+      const at = each.getProperty('at')
+      if (!at || at.flags & ts.SymbolFlags.Optional) return true
+      return members(checker.getTypeOfSymbolAtLocation(at, value)).some((one) => !!(one.flags & staying))
+    })
+  }
+  /**
+   * Makes what each handler arms and calls, by where it goes: a timer or a call its declaring state declares is
+   * begun where no run leaves that state, and not where every run does. Where some runs may and others may not, which
+   * one arms or calls it is not read, so it is held begun and said uncertain.
+   */
+  const settleBegun = (): void => {
+    for (const { at, verb, key, by, node } of begun) {
+      const made = verb === 'arm' ? at.arms : at.calls
+      const goes = by && goesBy.get(by)
+      const within = withinOf(key)
+      if (!goes || !within) {
+        made.add(key)
+        continue
+      }
+      const { to, unknown } = handlerAt(goes.path, goes.on, goes.table)
+      const outside = [...to].filter((target) => !target.startsWith(`${within}.`))
+      if (unknown || !outside.length) {
+        made.add(key)
+        continue
+      }
+      if (outside.length === to.size && goes.stays === false) continue
+      made.add(key)
+      const name = key.slice(key.indexOf('\n') + 1)
+      noteUncertain(
+        `could not statically read whether ${where(goes.path, goes.on)} leaves ${within} where it ${verb === 'arm' ? 'arms' : 'calls'} ${name}, which ${within} declares: leaving it takes ${name} back`,
+        node,
+      )
+    }
   }
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
   const initialOf = new Map<string, readonly string[] | 'any'>()
@@ -1117,7 +1208,7 @@ const analyseState = (
             what: verb,
             addInitial: (name) => {
               const targetKey = resolveIn(verb === 'arm' ? byTimerKey : byCallKey, at.state, name)
-              if (targetKey) (verb === 'arm' ? at.arms : at.calls).add(targetKey)
+              if (targetKey) begin(at, verb, targetKey, inner)
             },
             markAny: (reason, node) => {
               if (verb === 'arm') at.armsAround = true
@@ -1165,6 +1256,15 @@ const analyseState = (
 
   /** Scans a handler node, recognizing its positional scope parameter even when contextual `EventScope` typing is absent. */
   const scanHandler = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
+    const outer = scanning
+    scanning = written
+    try {
+      scanHandlerOf(written, at, scopeIndex, fromAsk)
+    } finally {
+      scanning = outer
+    }
+  }
+  const scanHandlerOf = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
     const fn = inlineHandlerFn(written)
     if (!fn) {
       scan(written, at, undefined, fromAsk)
@@ -1439,6 +1539,13 @@ const analyseState = (
    */
   const handler = (written: TS.Node, at: Site, path: string, on: string, table = ''): void => {
     const fn = unreadBy(written, at, true, where(path, on))
+    const ends = fn && fn !== UNREAD && table !== 'answers' ? endsOf(env, fn) : undefined
+    goesBy.set(written, {
+      path,
+      on,
+      table,
+      ...(ends ? { stays: ends.bare || ends.falls || ends.values.some(mayStay) } : {}),
+    })
     const key = `${path}\0${table}\0${on}`
     if (fn === UNREAD) {
       readWhole.set(key, false)
@@ -2198,9 +2305,10 @@ const analyseState = (
       if (name === 'setup' || name === 'exit') {
         // A `setup` and an `exit` return nothing the kernel reads: each moves nowhere, and what it does is told,
         // raised, armed or started.
-        const stepFn = unreadBy(property, here, false, where(path, name))
+        const at = name === 'exit' ? leaving(here) : here
+        const stepFn = unreadBy(property, at, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
-        scanHandler(property, name === 'exit' ? leaving(here) : here, 0)
+        scanHandler(property, at, 0)
         continue
       }
       if (name === 'entered') {
@@ -2370,6 +2478,7 @@ const analyseState = (
       if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, 'arms').unknown = true
   }
 
+  settleBegun()
   const { liveStates, liveTimers, liveCalls } = computeReachability(
     declared,
     declaredTimers,

@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { test } from 'node:test'
-import { ambiguousBins, scriptsProblems } from './scripts-check.mjs'
+import { ambiguousBins, ambiguousCalls, scriptsProblems } from './scripts-check.mjs'
 import { ROOT } from './tree.mjs'
 
 const MANIFEST = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
@@ -30,7 +30,7 @@ test('this repository installs more than one package declaring tsc, and its scri
   deepStrictEqual(scriptsProblems(ROOT).problems, [])
 })
 
-test('a script that runs tsc through node_modules/.bin, however it is written, wrapped, quoted, escaped or defaulted, is refused once with the fix', () => {
+test('a script that runs tsc through node_modules/.bin, however it is written, wrapped, quoted, escaped, defaulted or cased, is refused once with the fix', () => {
   for (const script of [
     'tsc -b',
     'npx tsc -b',
@@ -88,6 +88,13 @@ test('a script that runs tsc through node_modules/.bin, however it is written, w
     'node node_modules/@scope/../bin/tsc -b',
     'node node_modules/typescript/bin/node_modules/.bin/tsc -b',
     'tsc -b && tsc -p other',
+    'TSC -b',
+    'Tsc -b',
+    'node_modules/.bin/TSC.CMD',
+    '${xy-tsc} -b',
+    '${x_1:-tsc}',
+    'node node_modules\\typescript\\bin\\..\\..\\.bin\\tsc -b',
+    'node node_modules\\..\\bin\\tsc -b',
   ]) {
     const problems = found(script)
     deepStrictEqual(problems.length, 1, `${script}: ${problems.join('; ')}`)
@@ -96,7 +103,7 @@ test('a script that runs tsc through node_modules/.bin, however it is written, w
   }
 })
 
-test('a script that calls each command by its package, or names one only within a longer word, is not', () => {
+test('a script that calls each command by its package, with either separator, or names one only within a longer word, is not', () => {
   for (const script of [
     'node node_modules/typescript/bin/tsc -b',
     'node node_modules/typescript-6/bin/tsc -b',
@@ -109,8 +116,14 @@ test('a script that calls each command by its package, or names one only within 
     'node tools/tsc.mjs',
     '"node_modules/typescript/bin/tsc" -b',
     'node x.js --mode=tsc-like',
+    'node node_modules\\typescript\\bin\\tsc -b',
+    '.\\node_modules\\typescript\\bin\\tsc',
   ])
     deepStrictEqual(found(script), [], script)
+})
+
+test('a command is found whatever case its package declares it in', () => {
+  deepStrictEqual(ambiguousCalls('tsc -b', new Map([['TSC', ['a', 'b']]])), ['TSC'])
 })
 
 test('only packages at the top of node_modules, which npm links into its .bin, make a command ambiguous', () => {

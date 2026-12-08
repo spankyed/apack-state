@@ -10,7 +10,7 @@ import { formatGraphs, type StateGraph } from '../../graph/index.ts'
 import { graphText } from '../../graph/text.ts'
 import { analyseGraphs, readWithoutEnd } from './analyser.mts'
 import { run } from './cases.mts'
-import { dead, door, findingsIn, graphsIn, messages, root, runCli, tsconfig } from './graph-helpers.mts'
+import { dead, door, findingsIn, graphsIn, messages, root, runCli, strictGraphsIn, tsconfig } from './graph-helpers.mts'
 
 await run([
   // holds: graph.found-by-type
@@ -1173,6 +1173,244 @@ export const cycles = state<Cycles, { type: 'GO' }>()({
         'nothing calls c1 except the result of c2, so nothing calls c2',
         'nothing calls armsT',
       ])
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
+    'what a step takes back by leaving the state that declares it is never begun: a call an exit, or what is given `onExit`, makes of its own state, and a call or a timer of a handler every run of which leaves; one made where a run stays is begun, and one where a run may do either is begun and said',
+    () => {
+      const leaving = (events: string, handlers: string): string => `
+type Leaves = {
+  data: { k: boolean }
+  states: { idle: {}; s: { calls: { x: 'single' }; arms: { t: 'single' }; states: { in: {} } }; got: {}; late: {} }
+}
+export const g = state<Leaves, { type: 'GO' } | ${events}>()({
+  data: { k: false },
+  initial: 'idle',
+  on: { GO: () => ({ at: 's' }) },
+  states: {
+    idle: {},
+    s: {
+      initial: 'in',
+      calls: ({ single }) => ({ x: single({ work: async () => 1, done: () => ({ at: 'got' }) }) }),
+      arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'late' }) }) }),
+      on: { ${handlers} },
+      states: { in: {} },
+    },
+    got: {},
+    late: {},
+  },
+})`
+      const [exits] = graphsIn(`
+type Exits = {
+  calls: { r: 'single' }
+  states: { idle: {}; s: { calls: { x: 'single' } }; s2: { calls: { y: 'single' } }; got: {}; gotR: {}; got2: {} }
+}
+export const exits = state<Exits, { type: 'GO' } | { type: 'TWO' } | { type: 'BACK' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({ r: single({ work: async () => 1, done: () => ({ at: 'gotR' }) }) }),
+  on: { GO: () => ({ at: 's' }), TWO: () => ({ at: 's2' }), BACK: () => ({ at: 'idle' }) },
+  states: {
+    idle: {},
+    s: {
+      calls: ({ single }) => ({ x: single({ work: async () => 1, done: () => ({ at: 'got' }) }) }),
+      exit: ({ call }) => { call('x'); call('r') },
+    },
+    s2: {
+      calls: ({ single }) => ({ y: single({ work: async () => 1, done: () => ({ at: 'got2' }) }) }),
+      setup: ({ onExit }) => { onExit(({ call }) => { call('y') }) },
+    },
+    got: {},
+    gotR: {},
+    got2: {},
+  },
+})`)
+      // What the root declares is launched from an exit; what the state left declares is not.
+      deepStrictEqual(exits!.calls, ['r: work, single'])
+      deepStrictEqual(messages(exits!), [
+        'nothing calls x in s, so nothing enters got',
+        'nothing calls y in s2, so nothing enters got2',
+      ])
+      strictEqual(exits!.complete, true)
+      // Every run leaves `s`, or enters it again, which leaves it too.
+      const [leaves] = graphsIn(
+        leaving(
+          "{ type: 'LEAVE' } | { type: 'AGAIN' }",
+          `LEAVE: (_, { call, arm }) => { call('x'); arm('t'); return { at: 'idle' } },
+        AGAIN: (_, { arm }) => { arm('t'); return { at: 's' } },`,
+        ),
+      )
+      deepStrictEqual(leaves!.calls, [])
+      deepStrictEqual(leaves!.arms, [])
+      deepStrictEqual(messages(leaves!), [
+        'nothing arms t in s, so nothing enters late',
+        'nothing calls x in s, so nothing enters got',
+      ])
+      strictEqual(leaves!.complete, true)
+      // The same call made where every run stays, and a timer armed by a move inside `s`, are begun.
+      const [stays] = graphsIn(
+        leaving(
+          "{ type: 'LEAVE' } | { type: 'STAY' } | { type: 'INSIDE' }",
+          `LEAVE: (_, { call }) => { call('x'); return { at: 'idle' } },
+        STAY: (_, { call }) => { call('x') },
+        INSIDE: (_, { arm }) => { arm('t'); return { at: 's.in' } },`,
+        ),
+      )
+      deepStrictEqual(stays!.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        stays!.arms.map((timer) => `${timer.name} in ${timer.in}`),
+        ['t in s'],
+      )
+      deepStrictEqual(messages(stays!), [])
+      strictEqual(stays!.complete, true)
+      // Where a run may leave and another may stay, which of them calls is not read.
+      const [either] = graphsIn(
+        leaving(
+          "{ type: 'MAYBE' } | { type: 'FALLS' }",
+          `MAYBE: (_, { call, data }) => { call('x'); return data.k ? { at: 'idle' } : undefined },
+        FALLS: (_, { arm, data }) => { arm('t'); if (data.k) return { at: 'idle' } },`,
+        ),
+      )
+      deepStrictEqual(either!.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        either!.arms.map((timer) => `${timer.name} in ${timer.in}`),
+        ['t in s'],
+      )
+      deepStrictEqual(messages(either!), [
+        'could not statically read whether MAYBE in s leaves s where it calls x, which s declares: leaving it takes x back',
+        'could not statically read whether FALLS in s leaves s where it arms t, which s declares: leaving it takes t back',
+      ])
+      strictEqual(either!.complete, false)
+      // A change of the data only stays, as does a move whose `at` may be `undefined`.
+      const [partly] = graphsIn(
+        leaving(
+          "{ type: 'DATA' } | { type: 'OPT' }",
+          `DATA: (_, { call, data }) => { call('x'); if (data.k) return { at: 'idle' }; return { data: { k: true } } },
+        OPT: (_, { arm, data }) => { arm('t'); return { at: data.k ? ('idle' as const) : undefined, data: { k: true } } },`,
+        ),
+      )
+      deepStrictEqual(partly!.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        partly!.arms.map((timer) => `${timer.name} in ${timer.in}`),
+        ['t in s'],
+      )
+      deepStrictEqual(messages(partly!), [
+        'could not statically read whether DATA in s leaves s where it calls x, which s declares: leaving it takes x back',
+        'could not statically read whether OPT in s leaves s where it arms t, which s declares: leaving it takes t back',
+      ])
+      // Where a run goes somewhere not read, what it calls is called.
+      const [unread] = strictGraphsIn(
+        `declare const away: 'idle'\n${leaving(
+          "{ type: 'ANY' }",
+          `ANY: (_, { call, data }) => { call('x'); return data.k ? { at: 'idle' } : { at: away } },`,
+        )}`,
+      )
+      deepStrictEqual(unread!.calls, ['x in s: work, single'])
+      strictEqual(unread!.complete, false)
+    },
+  ],
+  // holds: graph.unread-is-said
+  [
+    'a call an exit, or what is given `onExit`, makes by a name that could not be read, or by a scope handed on, may be any around it, and an exit not read arms nothing',
+    () => {
+      const two = (name: string, place: string): string => `
+export const ${name} = state<Two, { type: 'GO' } | { type: 'BACK' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1, done: () => ({ at: 'gotA' }) }),
+    b: single({ work: async () => 1, done: () => ({ at: 'gotB' }) }),
+  }),
+  on: { GO: () => ({ at: 's' }), BACK: () => ({ at: 'idle' }) },
+  states: { idle: {}, s: { ${place} }, gotA: {}, gotB: {} },
+})`
+      const graphs = graphsIn(`
+declare const anyName: any
+declare const callFor: (scope: { call: (...args: never[]) => void }) => void
+type Two = { calls: { a: 'single'; b: 'single' }; states: { idle: {}; s: {}; gotA: {}; gotB: {} } }
+${two('named', 'exit: ({ call }) => { call(anyName, undefined as never) }')}
+${two('handed', 'exit: ({ call }) => { callFor({ call }) }')}
+${two('onExitNamed', 'setup: ({ onExit }) => { onExit(({ call }) => { call(anyName, undefined as never) }) }')}
+${two('onExitHanded', 'setup: ({ onExit }) => { onExit(({ call }) => { callFor({ call }) }) }')}
+`)
+      // An exit not read calls what a call by a name not read may, and arms nothing.
+      const [notRead] = graphsIn(`
+declare const makeExit: () => (scope: any) => undefined
+type E = { arms: { t: 'single' }; calls: { a: 'single' }; states: { idle: {}; s: {}; late: {}; gotA: {} } }
+export const e = state<E, { type: 'GO' } | { type: 'BACK' }>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'late' }) }) }),
+  calls: ({ single }) => ({ a: single({ work: async () => 1, done: () => ({ at: 'gotA' }) }) }),
+  on: { GO: () => ({ at: 's' }), BACK: () => ({ at: 'idle' }) },
+  states: { idle: {}, s: { exit: makeExit() }, late: {}, gotA: {} },
+})`)
+      deepStrictEqual(notRead!.calls, ['a: work, single'])
+      deepStrictEqual(messages(notRead!), [
+        'nothing arms t, so nothing enters late',
+        'could not statically read which calls exit in s calls',
+      ])
+      const named = 'could not statically read call in s: anyName is any; give it a type that names the call names'
+      const handed = 'could not statically read which calls s calls'
+      deepStrictEqual(
+        graphs.map((graph) => [graph.calls, messages(graph), graph.complete]),
+        [named, handed, named, handed].map((said) => [['a: work, single', 'b: work, single'], [said], false]),
+      )
+    },
+  ],
+  // holds: graph.unread-is-said
+  [
+    'what could not be read of a handler is what it may do and no more: one not read may call any call around it, a call handed on hides no timer, and a timer handed on hides no call',
+    () => {
+      const [notRead, callHanded, armHanded] = graphsIn(`
+declare const makeHandler: () => (event: { type: 'GO' }, scope: any) => undefined
+declare const callFor: (scope: { call: (...args: never[]) => void }) => void
+declare const armFor: (scope: { arm: (...args: never[]) => void }) => void
+type NotRead = { states: { s: { calls: { a: 'single' } } } }
+export const notRead = state<NotRead, { type: 'GO' }>()({
+  initial: 's',
+  states: { s: { calls: ({ single }) => ({ a: single({ work: async () => 1 }) }), on: { GO: makeHandler() } } },
+})
+type CallHanded = { arms: { t: 'single' }; calls: { a: 'single' }; states: { idle: {}; late: {} } }
+export const callHanded = state<CallHanded, { type: 'GO' }>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'late' }) }) }),
+  calls: ({ single }) => ({ a: single({ work: async () => 1 }) }),
+  on: { GO: (_, { call }) => { callFor({ call }) } },
+  states: { idle: {}, late: {} },
+})
+type ArmHanded = { arms: { t: 'single' }; calls: { a: 'single' }; states: { idle: {} } }
+export const armHanded = state<ArmHanded, { type: 'GO' }>()({
+  initial: 'idle',
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => undefined }) }),
+  calls: ({ single }) => ({ a: single({ work: async () => 1 }) }),
+  on: { GO: (_, { arm, call }) => { armFor({ arm }); call('a') } },
+  states: { idle: {} },
+})`)
+      deepStrictEqual(notRead!.calls, ['a in s: work, single'])
+      deepStrictEqual(messages(notRead!), ['could not statically read GO in s'])
+      deepStrictEqual(messages(callHanded!), [
+        'nothing arms t, so nothing enters late',
+        'could not statically read which calls this state calls',
+      ])
+      deepStrictEqual(messages(armHanded!), ['could not statically read which timers this state arms'])
+    },
+  ],
+  // holds: graph.builders-read
+  [
+    'a call a `calls` builder returns in two ways is listed for each',
+    () => {
+      const [twoWays] = graphsIn(`
+declare const pick: () => boolean
+type Net = { here: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; peers: {}; views: {} }
+type TwoWays = { calls: { a: 'single' } }
+export const twoWays = stateIn<Net>()<TwoWays, { type: 'GO' }>()({
+  calls: ({ single }) => {
+    if (pick()) return { a: single({ work: async () => 1 }) }
+    return { a: single('svc', 'PING', { done: () => undefined }) }
+  },
+  on: { GO: (_, { call }) => { call('a') } },
+})`)
+      deepStrictEqual(twoWays!.calls, ['a: work, single', 'a: svc PING, single'])
+      deepStrictEqual(messages(twoWays!), [])
     },
   ],
   // holds: graph.dead-is-said
@@ -2740,7 +2978,7 @@ type S = {
   }
 }
 declare const dynKey: string
-export const s = state<S, { type: 'GO' }>()({
+export const s = state<S, { type: 'GO' } | { type: 'ON' }>()({
   initial: 'a',
   states: {
     b: {
@@ -2752,7 +2990,7 @@ export const s = state<S, { type: 'GO' }>()({
         t: single({ after: 100, expired: () => {} }),
         [dynKey]: single({ after: 50, expired: () => {} }),
       }),
-      on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
+      on: { GO: (_, { arm }) => { arm('t') }, ON: () => ({ at: 'b' as const }) },
     },
   },
 })`)
