@@ -1853,6 +1853,27 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
         strictEqual(graph.complete, false)
         deepStrictEqual(runs, { reference: ran, core: ran }, source)
       }
+      // An exit that raises what leaves, run by a move that stays in `s`: the move runs the exit whole, and a budget of
+      // one halts the step before what the exit raised is taken.
+      const exiting = program("{ type: 'NEXT' } | { type: 'AWAY' }", "on: { AWAY: () => ({ at: 'got' }) },").replace(
+        'states: { a: {}, b: {} },',
+        "states: { a: { exit: ({ call, raise }) => { call('x'); raise({ type: 'AWAY' }) }, on: { NEXT: () => ({ at: 's.b' }) } }, b: {} },",
+      )
+      const { graph, runs } = await onBothKernels(exiting, ['GO', 'NEXT'], { limits: { budget: 1 } })
+      deepStrictEqual(graph.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        messages(graph).filter((each) => each.includes(' x ')),
+        [
+          'could not statically read whether the step in which exit in s.a calls x is halted by its budget before it leaves s, which declares it: leaving it takes x back',
+        ],
+      )
+      strictEqual(graph.complete, false)
+      // The exit counts against the budget, so the step is halted having run two.
+      const ranExit = [
+        'launch',
+        'defect the step ran 2 handlers, and its budget is 1, so it was halted with more to handle',
+      ]
+      deepStrictEqual(runs, { reference: ranExit, core: ranExit })
     },
   ],
   // holds: graph.complete-names-every-move
