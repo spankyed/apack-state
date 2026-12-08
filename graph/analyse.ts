@@ -63,7 +63,8 @@ const FORWARD = new Set(['forward'])
  * Where what runs as a state is left is written: the state's own site, and what it does there is the site's, but for
  * what leaving the state takes back. Setting a timer there is refused and arms nothing, and a call that the state, or
  * one inside it, declares is never launched (`step.withdraws-what-it-ends`), so neither is made, read or not; a call
- * that could not be read may still be one a state around declares, and that is said of the site itself.
+ * a state around it declares is made by where the moves out of the state go (`settleBegun`), and a call that could not
+ * be read may still be one a state around declares, and that is said of the site itself.
  */
 const leaving = (at: Site): Site =>
   Object.create(at, {
@@ -145,6 +146,8 @@ interface Site {
 }
 
 const timerKey = (within: string, name: string): string => `${within}\n${name}`
+/** The event an `entered` is the handler of, which the state at `path` raises once its `setup` has run (`door/forms.ts`). */
+const enteredEvent = (path: string): string => `@apackdev/state/entered ${path}`
 /** The state a timer's or a call's key says declares it. */
 const withinOf = (key: string): string => key.slice(0, key.indexOf('\n'))
 /** Whether `outer` is `inner` or a state around it. The state everything is in is around every state. */
@@ -715,16 +718,75 @@ const analyseState = (
     readonly by: TS.Node | undefined
     readonly node: TS.Node
   }> = []
-  /** Where each handler written is read to go, and whether a run of it may stay, where that is read. */
+  /**
+   * Where each handler written is read to go, whether a run of it may stay, where that is read, and the function it
+   * is, where that is known.
+   */
   const goesBy = new Map<
     TS.Node,
-    { readonly path: string; readonly on: string; readonly table: string; stays?: boolean }
-  >()
-  const begin = (at: Site, verb: 'arm' | 'call', key: string, node: TS.Node): void => {
-    if (at.leaves !== undefined) {
-      if (verb === 'call' && !around(at.leaves, withinOf(key))) at.calls.add(key)
-      return
+    {
+      readonly path: string
+      readonly on: string
+      readonly table: string
+      readonly fn?: TS.FunctionLikeDeclaration
+      stays?: boolean
     }
+  >()
+  /** Each `setup` written, by the state it is of. */
+  const setupOf = new Map<TS.Node, string>()
+  /** Each `exit` written. */
+  const exitOf = new Set<TS.Node>()
+  /** What each handler, `setup` and `exit` written raises, and whether every run of it that does not throw does. */
+  const raisedBy = new Map<TS.Node, Array<{ readonly type: string; readonly always: boolean }>>()
+  /** What is raised as each state is entered or left: by its `setup`, its `exit` and what is given its `onExit`. */
+  const raisedInMoves = new Map<string, Set<string>>()
+  const raisesInMoves = (path: string): Set<string> => {
+    let found = raisedInMoves.get(path)
+    if (!found) raisedInMoves.set(path, (found = new Set()))
+    return found
+  }
+  /** The handlers, `setup`s and `exit`s that tell or ask a state machine they started, which may answer in the step. */
+  const tellsOwn = new Set<TS.Node>()
+  /** The states an `on` or `internal` table of which may take events it does not name. */
+  const openTables = new Set<string>()
+  /** What each state postpones, by its type: the names, or `'any'` where they are not names. */
+  const postponedAt = new Map<string, ReadonlySet<string> | 'any'>()
+  /** Whether what is written holds a `return` of its own, outside the functions written in it. */
+  const mayReturn = (node: TS.Node): boolean =>
+    ts.isReturnStatement(node) ||
+    (!ts.isFunctionLike(node) && Boolean(ts.forEachChild(node, (c) => mayReturn(c) || undefined)))
+  /** Whether a run may throw: a `throw`, or a call of what returns `never`, outside the functions written in it. */
+  const mayThrow = (node: TS.Node): boolean =>
+    ts.isThrowStatement(node) ||
+    (ts.isCallExpression(node) && Boolean(checker.getTypeAtLocation(node).flags & ts.TypeFlags.Never)) ||
+    (!ts.isFunctionLike(node) && Boolean(ts.forEachChild(node, (c) => mayThrow(c) || undefined)))
+  /**
+   * Whether every run of the handler `by` that does not throw makes `call`: it is its body, or a statement of its body
+   * that nothing before it may return ahead of.
+   */
+  const onEveryRun = (call: TS.Node, by: TS.Node): boolean => {
+    const fn = inlineHandlerFn(by)
+    if (!fn?.body) return false
+    let made: TS.Node = call
+    while (ts.isParenthesizedExpression(made.parent) || ts.isVoidExpression(made.parent)) made = made.parent
+    if (!ts.isBlock(fn.body)) return made === fn.body
+    const statement = made.parent
+    if (!ts.isExpressionStatement(statement) || statement.parent !== fn.body) return false
+    return !fn.body.statements.slice(0, fn.body.statements.indexOf(statement)).some(mayReturn)
+  }
+  /** A `raise` of `type` written at `at`, in the handler, `setup` or `exit` being scanned. */
+  const noteRaise = (at: Site, type: string, call: TS.Node): void => {
+    if (at.leaves !== undefined) raisesInMoves(at.leaves).add(type)
+    if (!scanning) return
+    const setup = setupOf.get(scanning)
+    if (setup !== undefined) raisesInMoves(setup).add(type)
+    const raised = raisedBy.get(scanning) ?? []
+    raised.push({ type, always: onEveryRun(call, scanning) })
+    raisedBy.set(scanning, raised)
+  }
+  const begin = (at: Site, verb: 'arm' | 'call', key: string, node: TS.Node): void => {
+    // What runs as a state is left sets no timer, and launches nothing that state or one inside it declares.
+    if (at.leaves !== undefined && (verb === 'arm' || around(at.leaves, withinOf(key)))) return
     begun.push({ at, verb, key, by: scanning, node })
   }
   /** What a run of a handler that returns `value` may do: change nothing of where it is, or only its data. */
@@ -738,32 +800,209 @@ const analyseState = (
     })
   }
   /**
-   * Makes what each handler arms and calls, by where it goes: a timer or a call its declaring state declares is
-   * begun where no run leaves that state, and not where every run does. Where some runs may and others may not, which
-   * one arms or calls it is not read, so it is held begun and said uncertain.
+   * Makes what each handler, `setup`, `exit` and what is given `onExit` arms and calls, by whether the step it runs in
+   * leaves the state that declares the timer or the call. A step takes back what it began in a state it leaves, by any
+   * route (`step.withdraws-what-it-ends`): the handler's own move; the moves out of the state an `exit` runs as it is
+   * left; what is raised, by it or by a handler of what it raised, and taken in the same step; and a state's `entered`,
+   * raised once its `setup` has run. What every run takes back is not begun. What some run may take back, by any of
+   * those, by what a state entered or left in the step raises, by what was raised or postponed before it, or by what a
+   * state machine it started sends back, is begun and said uncertain; what no run takes back is begun.
    */
   const settleBegun = (): void => {
+    const keyOf = (path: string, table: string, on: string): string => `${path}\0${table}\0${on}`
+    const handledAt = new Map(handled.map((each) => [keyOf(each.path, each.table, each.on), each]))
+    const writtenAt = new Map<string, TS.Node[]>()
+    for (const [node, goes] of goesBy) {
+      const key = keyOf(goes.path, goes.table, goes.on)
+      writtenAt.set(key, [...(writtenAt.get(key) ?? []), node])
+    }
+    const withEntered = new Set(handled.filter((each) => each.table === 'entered').map((each) => each.path))
+    // What takes each event raised in each state: its `internal` handler before its `on` one, and its `entered`.
+    const takers = new Map<string, Map<string, string>>()
+    const takes = (path: string, type: string, key: string): void => {
+      const at = takers.get(path) ?? new Map<string, string>()
+      takers.set(path, at)
+      if (!at.has(type)) at.set(type, key)
+    }
+    for (const table of ['internal', 'on'])
+      for (const each of handled) if (each.table === table) takes(each.path, each.on, keyOf(each.path, table, each.on))
+    for (const path of withEntered) takes(path, enteredEvent(path), keyOf(path, 'entered', 'entered'))
+    const raisable = new Set([...selfEventsSet, ...[...withEntered].map(enteredEvent)])
+    const parentOf = (path: string): string | undefined =>
+      path ? path.slice(0, Math.max(0, path.lastIndexOf('.'))) : undefined
+    const inside = (target: string, within: string): boolean => target.startsWith(`${within}.`)
+    const within = (path: string): string[] => [path, ...declared.filter((each) => inside(each, path))]
+    const unclear = (path: string): boolean => openTables.has(path) || [...hiddenPaths].some((h) => around(h, path))
+    const nodesOf = (key: string): readonly TS.Node[] => writtenAt.get(key) ?? []
+    /** What a handler raises: anything, where it is not written out or tells what it started. */
+    const raisesOf = (key: string): string[] => {
+      const nodes = nodesOf(key)
+      if (!nodes.length || nodes.some((node) => !inlineHandlerFn(node) || tellsOwn.has(node))) return ['*']
+      return nodes.flatMap((node) => (raisedBy.get(node) ?? []).map((each) => each.type))
+    }
+    const alwaysRaised = (node: TS.Node): string[] =>
+      (raisedBy.get(node) ?? []).flatMap((each) => (each.always && each.type !== '*' ? [each.type] : []))
+    /**
+     * The handler that takes `type` raised where `leaf` is the case: the innermost one, unless a state as far in
+     * postpones it. None where it is postponed, where none takes it, and where a state it may be taken in is not read.
+     */
+    const takerOf = (type: string, leaf: string): string | undefined => {
+      for (let at: string | undefined = leaf; at !== undefined; at = parentOf(at)) {
+        const kept = postponedAt.get(at)
+        if (unclear(at) || kept === 'any' || kept?.has(type)) return undefined
+        const key = takers.get(at)?.get(type)
+        if (key !== undefined) return key
+      }
+      return undefined
+    }
+    /**
+     * Whether every run of a handler leaves `left`, or raises what is surely taken by one that does: it moves out of
+     * `left` and never stays, and it never throws, which keeps nothing a run did.
+     */
+    const surelyLeaves = (key: string, left: string, seen: ReadonlySet<string>): boolean => {
+      const read = handledAt.get(key)
+      const [node, ...more] = nodesOf(key)
+      const goes = node && goesBy.get(node)
+      if (!node || seen.has(key) || !read || read.unknown || !goes?.fn?.body || more.length || mayThrow(goes.fn.body))
+        return false
+      if (read.to.size && [...read.to].every((target) => !inside(target, left)) && goes.stays === false) return true
+      return surelyTaken(alwaysRaised(node), left, new Set([...seen, key]))
+    }
+    /** Whether one of `types`, raised while `left` is the case, is taken by a handler that surely leaves it, whichever state in it is. */
+    const surelyTaken = (types: readonly string[], left: string, seen: ReadonlySet<string> = new Set()): boolean =>
+      types.some((type) =>
+        within(left).every((leaf) => {
+          const key = takerOf(type, leaf)
+          return key !== undefined && surelyLeaves(key, left, seen)
+        }),
+      )
+    /**
+     * Whether a step may go on to leave `left`, once `start` is raised, and with everything raisable where what began
+     * it may have been raised among others (`raisedBefore`). A handler that moves enters and leaves states inside
+     * `left`, and what those raise, what they postpone and what a state machine started there sends back may be
+     * taken too. A handler that may take any of that may leave, or raise and move on.
+     */
+    const mayGoOnToLeave = (start: Iterable<string>, left: string, moves: boolean, raisedBefore: boolean): boolean => {
+      const later = new Set([...start, ...(raisedBefore ? raisable : [])])
+      const kept = [...within(left), ...[...declared, ''].filter((path) => around(path, left))].map((path) =>
+        postponedAt.get(path),
+      )
+      const keptRaisable = kept.includes('any')
+        ? [...raisable]
+        : [...raisable].filter((type) => kept.some((names) => names !== 'any' && names?.has(type)))
+      const seen = new Set<string>()
+      let moved = false
+      for (let grew = true; grew;) {
+        grew = false
+        if (moves && !moved) {
+          moved = true
+          for (const path of within(left)) {
+            for (const type of raisedInMoves.get(path) ?? []) later.add(type)
+            if (withEntered.has(path)) later.add(enteredEvent(path))
+            if (startsDeclared.some((one) => one.within === path)) later.add('*')
+          }
+          for (const type of keptRaisable) later.add(type)
+        }
+        if (!later.size) return false
+        for (const path of [
+          ...within(left),
+          ...[...declared, ''].filter((each) => around(each, left) && each !== left),
+        ]) {
+          if (unclear(path)) return true
+          for (const [type, key] of takers.get(path) ?? []) {
+            if (seen.has(key) || !(later.has('*') || later.has(type))) continue
+            seen.add(key)
+            grew = true
+            const read = handledAt.get(key)
+            if (!read || read.unknown || [...read.to].some((target) => !inside(target, left))) return true
+            for (const raised of raisesOf(key)) later.add(raised)
+            if (read.to.size) moves = true
+          }
+        }
+      }
+      return false
+    }
+    /** The moves a handler makes out of `left` while it is the case, and whether one may go where it is not read. */
+    const movesOutOf = (left: string): { readonly to: readonly string[]; readonly unknown: boolean } => {
+      const near = (path: string): boolean => around(path, left) || around(left, path)
+      const unknown =
+        handled.some((each) => near(each.path) && each.unknown) ||
+        [...sites.values()].some((site) => near(site.state) && site.anywhere)
+      const to = handled.flatMap((each) =>
+        near(each.path) ? [...each.to].filter((target) => !inside(target, left)) : [],
+      )
+      return { to, unknown }
+    }
     for (const { at, verb, key, by, node } of begun) {
       const made = verb === 'arm' ? at.arms : at.calls
+      const declaring = withinOf(key)
+      if (!declaring) {
+        made.add(key)
+        continue
+      }
+      const name = key.slice(key.indexOf('\n') + 1)
+      const does = `${verb === 'arm' ? 'arms' : 'calls'} ${name}`
+      const takenBack = `leaving it takes ${name} back`
+      const begin = (label: string, start: Iterable<string>, moves: boolean, raisedBefore: boolean): void => {
+        made.add(key)
+        if (mayGoOnToLeave(start, declaring, moves, raisedBefore))
+          noteUncertain(
+            `could not statically read whether the step in which ${label} ${does} goes on to leave ${declaring}, which declares it: ${takenBack}`,
+            node,
+          )
+      }
+      const raised = (from: TS.Node | undefined): string[] =>
+        !from || tellsOwn.has(from) ? ['*'] : (raisedBy.get(from) ?? []).map((each) => each.type)
+      if (at.leaves !== undefined) {
+        // An exit, and what is given `onExit`, runs in each step that leaves its state, and in no other.
+        const exit = by !== undefined && exitOf.has(by) ? by : undefined
+        const label = where(at.leaves, exit ? 'exit' : 'onExit')
+        if (exit && surelyTaken(alwaysRaised(exit), declaring)) continue
+        const { to, unknown } = movesOutOf(at.leaves)
+        const stay = to.filter((target) => inside(target, declaring)).length
+        if (!unknown && !stay) continue
+        if (unknown || stay < to.length) {
+          made.add(key)
+          noteUncertain(
+            `could not statically read whether leaving ${at.leaves} leaves ${declaring} where ${label} ${does}, which ${declaring} declares: ${takenBack}`,
+            node,
+          )
+          continue
+        }
+        begin(label, [], true, true)
+        continue
+      }
+      const setup = by && setupOf.get(by)
+      if (by && setup !== undefined) {
+        // A `setup` runs as its state is entered, and its `entered` is raised once it has run.
+        const entered = withEntered.has(setup) ? [enteredEvent(setup)] : []
+        if (surelyTaken([...alwaysRaised(by), ...entered], declaring)) continue
+        begin(where(setup, 'setup'), [...raised(by), ...entered], true, true)
+        continue
+      }
       const goes = by && goesBy.get(by)
-      const within = withinOf(key)
-      if (!goes || !within) {
+      if (!by || !goes) {
         made.add(key)
         continue
       }
       const { to, unknown } = handlerAt(goes.path, goes.on, goes.table)
-      const outside = [...to].filter((target) => !target.startsWith(`${within}.`))
-      if (unknown || !outside.length) {
+      const outside = [...to].filter((target) => !inside(target, declaring))
+      if (!unknown && outside.length && outside.length === to.size && goes.stays === false) continue
+      if (surelyTaken(alwaysRaised(by), declaring)) continue
+      if (unknown) {
         made.add(key)
         continue
       }
-      if (outside.length === to.size && goes.stays === false) continue
-      made.add(key)
-      const name = key.slice(key.indexOf('\n') + 1)
-      noteUncertain(
-        `could not statically read whether ${where(goes.path, goes.on)} leaves ${within} where it ${verb === 'arm' ? 'arms' : 'calls'} ${name}, which ${within} declares: leaving it takes ${name} back`,
-        node,
-      )
+      if (outside.length) {
+        made.add(key)
+        noteUncertain(
+          `could not statically read whether ${where(goes.path, goes.on)} leaves ${declaring} where it ${does}, which ${declaring} declares: ${takenBack}`,
+          node,
+        )
+        continue
+      }
+      // What an `internal` handler or an `entered` takes was raised in a step begun by something else.
+      begin(where(goes.path, goes.on), raised(by), to.size > 0, goes.table === 'internal' || goes.table === 'entered')
     }
   }
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
@@ -1183,6 +1422,7 @@ const analyseState = (
         const resolvedTarget = unwrapConst(env, target)
         const childCall = isScopeChildCall(resolvedTarget, scopeCtx)
         reachesSet.add(`${verb} ${childCall ? `its ${resolvedTarget.arguments[0]!.getText()}` : target.getText()}`)
+        if (childCall && scanning && (verb === 'tell' || verb === 'ask')) tellsOwn.add(scanning)
         if (!childCall && (verb === 'tell' || verb === 'ask')) {
           const resolved = staticTargetOf(target)
           const edgeName = verb === 'ask' ? staticString(inner.arguments[1]) : staticEventType(inner.arguments[1])
@@ -1223,8 +1463,10 @@ const analyseState = (
         const extraVerb = verbOf(callee, scopeCtx, EXTRA_EDGE_VERBS)
         if (extraVerb === 'raise' || extraVerb === 'report') {
           const evType = staticEventType(inner.arguments[0]) ?? '*'
-          if (extraVerb === 'raise') selfEventsSet.add(evType)
-          else reportedEventsSet.add(evType)
+          if (extraVerb === 'raise') {
+            selfEventsSet.add(evType)
+            noteRaise(at, evType, inner)
+          } else reportedEventsSet.add(evType)
         } else if (holdReport(callee)) {
           // What a state holds reports to that state, as a handler of it raises.
           selfEventsSet.add(staticEventType(inner.arguments[0]) ?? '*')
@@ -1424,6 +1666,19 @@ const analyseState = (
     if (nexts.length) read(nexts, path, label, here, table, node)
   }
 
+  /** What a `postpones` of these types names: each name it may hold, or `'any'` where one may be no name read. */
+  const postponedNames = (kinds: readonly TS.Type[]): ReadonlySet<string> | 'any' => {
+    const names = new Set<string>()
+    for (const kind of kinds) {
+      const element = checker.getIndexTypeOfType(kind, ts.IndexKind.Number)
+      if (!element) return 'any'
+      for (const each of members(element)) {
+        if (!each.isStringLiteral()) return 'any'
+        names.add(each.value)
+      }
+    }
+    return names
+  }
   const walk = (level: TS.Type, path: string, depth = 1): void => {
     const here = handlersIn(path)
     for (const property of level.getProperties()) {
@@ -1476,6 +1731,8 @@ const analyseState = (
               : undefined,
           node: property.valueDeclaration,
         })
+      } else if (property.name === 'postpones') {
+        postponedAt.set(path, postponedNames(kinds))
       } else if (property.name === 'states') {
         for (const inner of type.getProperties()) {
           const innerType = real(env, typeOf(env, inner))[0]
@@ -1544,6 +1801,7 @@ const analyseState = (
       path,
       on,
       table,
+      ...(fn && fn !== UNREAD ? { fn } : {}),
       ...(ends ? { stays: ends.bare || ends.falls || ends.values.some(mayStay) } : {}),
     })
     const key = `${path}\0${table}\0${on}`
@@ -1597,9 +1855,10 @@ const analyseState = (
         ? `__proto__ in ${container} could not be statically read: write what it inherits on the object itself`
         : `computed property ${shown(prop.name!)} in ${container} could not be statically read: name it with a literal, or a const given one`
 
-  const markUnreadTable = (name: string): void => {
+  const markUnreadTable = (name: string, path: string): void => {
     if (name === 'on') unreadEvents = true
     else if (name === 'answers') unreadAsks = true
+    if (name === 'on' || name === 'internal') openTables.add(path)
   }
 
   const markUnreadAnswers = (path: string, known?: ReadonlySet<string>): void => {
@@ -1666,7 +1925,7 @@ const analyseState = (
     if (unread !== undefined || tables.includes(undefined)) {
       noteUncertain(`could not statically read ${where(path, name)}`, unread ?? made ?? property)
       unreadHandler(here, where(path, name))
-      markUnreadTable(name)
+      markUnreadTable(name, path)
       for (const entry of handled) if (entry.path === path && entry.table === name) entry.unknown = true
       if (name === 'answers') markUnreadAnswers(path)
       if (property) scan(property, here)
@@ -1680,7 +1939,7 @@ const analyseState = (
         scan(item.node, here)
         hasUnread = true
         known.clear()
-        markUnreadTable(name)
+        markUnreadTable(name, path)
         noteUncertain(unreadPropNote(item.node, where(path, name)), item.node)
         unreadBy(item.node, here, false)
         markAnywhere(here, where(path, name))
@@ -2306,6 +2565,10 @@ const analyseState = (
         // A `setup` and an `exit` return nothing the kernel reads: each moves nowhere, and what it does is told,
         // raised, armed or started.
         const at = name === 'exit' ? leaving(here) : here
+        if (name === 'exit') exitOf.add(property)
+        else setupOf.set(property, path)
+        // One not written out here may raise anything as the state is entered or left.
+        if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         const stepFn = unreadBy(property, at, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
         scanHandler(property, at, 0)

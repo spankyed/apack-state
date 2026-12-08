@@ -883,13 +883,20 @@ What it reads:
 - **`setup` and `exit`, and what a handler gives `onExit`**: none moves, and each reaches whom it tells. An `arm`
   in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
   armed nowhere else is said never to be armed. A `call` there of what the state left, or a state inside it,
-  declares calls nothing either, since its step leaves that state; a call around it is called. What could not be read
-  of a call there may be any around it, as in a handler.
-- **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer a handler arms, or a call it calls,
-  that a state the handler's step then leaves declares, by a move out of it or into it again, is never set or
-  launched, so where every run of the handler leaves that state it neither arms nor calls it, and what its `expired`
-  or `done` does is not done from there. Where a run may leave and another may stay, which of them arms or calls is
-  not read: it is read as armed or called, and said as uncertain.
+  declares calls nothing either, since its step leaves that state. A call there of what a state around it declares is
+  called where some move out of the state left stays in the one that declares it, and not where every move out of it
+  leaves that one too; where some may and some may not, it is called and said as uncertain. What could not be read of
+  a call there may be any around it, as in a handler.
+- **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer or a call that a handler, a
+  `setup`, an `exit` or what is given `onExit` arms or calls, and that a state the same step then leaves declares, by
+  a move out of it or into it again, is never set or launched, and what its `expired` or `done` does is not done from
+  there. A step leaves by the handler's own move; by the moves out of the state an `exit` runs as it is left; by what
+  the handler, `setup` or `exit` raises, taken in the same step by a handler that leaves, or that raises what one that
+  leaves takes; and by a state's `entered`, which its `setup` raises once it has run. Where every run leaves by one of
+  these, whichever state inside the declaring one is the case when what was raised is taken, and no handler on the
+  way throws, it neither arms nor calls. Where some run may leave, by those or by what the states the step enters and
+  leaves raise, what was raised or postponed before it, or what a state machine it started sends back, which of them
+  arms or calls is not read: it is read as armed or called, and said as uncertain.
 - **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is a handler of the
   state's own, run once the state is entered, which moves, arms and calls as one does, under the label `entered`, the
   name the log's event for it is read as. An `effect` runs outside any step: it moves nothing, and what it raises is

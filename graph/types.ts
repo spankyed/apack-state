@@ -501,9 +501,10 @@ const isLibraryStateBuilder = (
 }
 
 /**
- * The names the net of a definition `stateIn<N>()` makes says are peers: the keys of `N`'s `peers`, which the options
- * `stateIn` is given list, each as `true`, as their type requires. A name a handler tells or asks by is a peer's where
- * it is one of these, and a state of its own system's where it is not. None where the definition is made by `state`.
+ * The names the net of a definition `stateIn<N>()` makes says are peers: the keys of `N`'s `peers`, whether or not it
+ * is optional, which the options `stateIn` is given list, each as `true`, as their type requires. A name a handler
+ * tells or asks by is a peer's where it is one of these, and a state of its own system's where it is not. None where
+ * the definition is made by `state`.
  */
 export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<string> => {
   const { ts, checker } = env
@@ -525,7 +526,8 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<str
   const peers = net && checker.getTypeFromTypeNode(net).getProperty('peers')
   return new Set(
     peers
-      ? typeOf(env, peers)
+      ? checker
+          .getNonNullableType(typeOf(env, peers))
           .getProperties()
           .map((each) => each.name)
       : [],

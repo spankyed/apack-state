@@ -5,12 +5,50 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { formatGraphs, type StateGraph } from '../../graph/index.ts'
 import { graphText } from '../../graph/text.ts'
 import { analyseGraphs, readWithoutEnd } from './analyser.mts'
 import { run } from './cases.mts'
-import { dead, door, findingsIn, graphsIn, messages, root, runCli, strictGraphsIn, tsconfig } from './graph-helpers.mts'
+import {
+  dead,
+  door,
+  findingsIn,
+  graphsIn,
+  messages,
+  root,
+  runCli,
+  strictGraphsIn,
+  tsconfig,
+  written,
+} from './graph-helpers.mts'
+
+/**
+ * A state `s` declaring a call `x` and a timer `t`, entered from `idle` by `GO`, with `events` beside `GO`, what `s`
+ * holds written into it, the states `inner` inside it, the `internal` events of the definition and the handlers `on`
+ * the root holds.
+ */
+const inS = (events: string, s: string, inner = '{ a: {}, b: {} }', internal = 'never', on = ''): string => `
+type T = {
+  data: { k: boolean }
+  states: { idle: {}; s: { calls: { x: 'single' }; arms: { t: 'single' }; states: { a: {}; b: {} } }; got: {}; late: {} }
+}
+export const g = state<T, { type: 'GO' } | ${events}, {}, ${internal}>()({
+  data: { k: false },
+  initial: 'idle',${on ? `\n  on: { ${on} },` : ''}
+  states: {
+    idle: { on: { GO: () => ({ at: 's' }) } },
+    s: {
+      initial: 'a',
+      calls: ({ single }) => ({ x: single({ work: async () => 1, done: () => ({ at: 'got' }) }) }),
+      arms: ({ single }) => ({ t: single({ after: 5, expired: () => ({ at: 'late' }) }) }),
+      ${s}
+      states: ${inner},
+    },
+    got: {},
+    late: {},
+  },
+})`
 
 await run([
   // holds: graph.found-by-type
@@ -1307,6 +1345,605 @@ export const exits = state<Exits, { type: 'GO' } | { type: 'TWO' } | { type: 'BA
       )
       deepStrictEqual(unread!.calls, ['x in s: work, single'])
       strictEqual(unread!.complete, false)
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
+    'an exit, or what is given `onExit`, of a state inside the one that declares a call calls it where some move out of the state stays in the declaring one; where every move out leaves that one too, or what the exit raises is taken by a handler that leaves it, it is never launched, and where some may it is called and said',
+    () => {
+      const exitIn = (place: string, on: string, idle: string, events: string, done = 'got'): string => `
+type T = { states: { idle: {}; p: { calls: { x: 'single' }; states: { s: {}; t: {} } }; got: {} } }
+export const g = state<T, { type: 'GO' } | ${events}>()({
+  initial: 'idle',
+  on: { ${on} },
+  states: {
+    idle: ${idle},
+    p: {
+      initial: 's',
+      calls: ({ single }) => ({ x: single({ work: async () => 1, done: () => ({ at: '${done}' }) }) }),
+      ${place}
+    },
+    got: {},
+  },
+})`
+      const read = (source: string): [readonly string[], string[], boolean] => {
+        const [g] = graphsIn(source)
+        return [g!.calls, messages(g!).filter((said) => said.includes(' x')), g!.complete]
+      }
+      const dead: [readonly string[], string[], boolean] = [[], ['nothing calls x in p, so nothing enters got'], true]
+      // Every move out of `p.s` leaves `p`, which declares `x`, by moving to `idle` or entering `p` again.
+      const leaves = "GO: () => ({ at: 'p' }), BACK: () => ({ at: 'idle' })"
+      deepStrictEqual(
+        read(exitIn("states: { s: { exit: ({ call }) => { call('x') } }, t: {} },", leaves, '{}', "{ type: 'BACK' }")),
+        dead,
+      )
+      deepStrictEqual(
+        read(
+          exitIn(
+            "states: { s: { setup: ({ onExit }) => { onExit(({ call }) => { call('x') }) } }, t: {} },",
+            leaves,
+            '{}',
+            "{ type: 'BACK' }",
+          ),
+        ),
+        dead,
+      )
+      // A move to `p.t` stays in `p`, and a move to `idle` does not.
+      const next = "states: { s: { exit: ({ call }) => { call('x') }, on: { NEXT: () => ({ at: 'p.t' }) } }, t: {} },"
+      const enters = "{ on: { GO: () => ({ at: 'p' }) } }"
+      deepStrictEqual(
+        read(exitIn(next, "BACK: () => ({ at: 'idle' })", enters, "{ type: 'BACK' } | { type: 'NEXT' }")),
+        [
+          ['x in p: work, single'],
+          [
+            'could not statically read whether leaving p.s leaves p where exit in p.s calls x, which p declares: leaving it takes x back',
+          ],
+          false,
+        ],
+      )
+      // Where every move out of `p.s` stays in `p`, the exit calls `x`.
+      deepStrictEqual(read(exitIn(next, '', enters, "{ type: 'NEXT' }", 'p.t')), [['x in p: work, single'], [], true])
+      // A move out of `p.s` that is not read may stay in `p`; a move to `p.t` from inside `p.s` stays in it.
+      deepStrictEqual(
+        read(
+          `declare const anyNext: () => any\n${exitIn(next, 'ANY: () => anyNext()', enters, "{ type: 'NEXT' } | { type: 'ANY' }", 'p.t')}`,
+        ).slice(0, 2),
+        [
+          ['x in p: work, single'],
+          [
+            'could not statically read whether leaving p.s leaves p where exit in p.s calls x, which p declares: leaving it takes x back',
+          ],
+        ],
+      )
+      deepStrictEqual(
+        read(
+          exitIn(
+            "states: { s: { initial: 'in', exit: ({ call }) => { call('x') }, states: { in: { on: { NEXT: () => ({ at: 'p.t' }) } } } }, t: {} },",
+            "BACK: () => ({ at: 'idle' })",
+            enters,
+            "{ type: 'BACK' } | { type: 'NEXT' }",
+          ).replace('states: { s: {}; t: {} }', 'states: { s: { states: { in: {} } }; t: {} }'),
+        ),
+        [
+          ['x in p: work, single'],
+          [
+            'could not statically read whether leaving p.s leaves p where exit in p.s calls x, which p declares: leaving it takes x back',
+          ],
+          false,
+        ],
+      )
+      // Where every other move out of `p.s` leaves `p`, one that is not read, or a part of `p.s` that is not, may stay.
+      for (const source of [
+        `declare const anyNext: () => any\n${exitIn("states: { s: { exit: ({ call }) => { call('x') } }, t: {} },", `${leaves}, ANY: () => anyNext()`, '{}', "{ type: 'BACK' } | { type: 'ANY' }")}`,
+        `declare const more: {}\n${exitIn("states: { s: { exit: ({ call }) => { call('x') }, ...more }, t: {} },", leaves, '{}', "{ type: 'BACK' }")}`,
+      ])
+        deepStrictEqual(
+          read(source),
+          [
+            ['x in p: work, single'],
+            [
+              'could not statically read whether leaving p.s leaves p where exit in p.s calls x, which p declares: leaving it takes x back',
+            ],
+            false,
+          ],
+          source,
+        )
+      // Where every move out of `p.s` stays in `p`, what the step that leaves it raises may still leave `p`, from `p.t`.
+      deepStrictEqual(
+        read(
+          exitIn(
+            "states: { s: { exit: ({ call }) => { call('x') }, on: { NEXT: (_, { raise }) => { raise({ type: 'AWAY' }); return { at: 'p.t' } } } }, t: { on: { AWAY: () => ({ at: 'idle' }) } } },",
+            '',
+            enters,
+            "{ type: 'NEXT' } | { type: 'AWAY' }",
+            'p.t',
+          ),
+        ),
+        [
+          ['x in p: work, single'],
+          [
+            'could not statically read whether the step in which exit in p.s calls x goes on to leave p, which declares it: leaving it takes x back',
+          ],
+          false,
+        ],
+      )
+      // The same exit, raising what `p` leaves by, takes it back whichever state in `p` takes what it raised.
+      deepStrictEqual(
+        read(
+          exitIn(
+            "on: { AWAY: () => ({ at: 'idle' }) },\n      states: { s: { exit: ({ call, raise }) => { call('x'); raise({ type: 'AWAY' }) }, on: { NEXT: () => ({ at: 'p.t' }) } }, t: {} },",
+            '',
+            enters,
+            "{ type: 'NEXT' } | { type: 'AWAY' }",
+          ),
+        ),
+        dead,
+      )
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
+    'a timer or a call a step arms or calls is never begun where the step raises what is taken, whichever state inside the one that declares it is the case, by a handler that leaves that one, or that raises what one that leaves takes; where the handler that takes it stays, it is begun',
+    () => {
+      const raising = (handlers: string): string =>
+        inS("{ type: 'LEAVE' } | { type: 'AWAY' } | { type: 'TWO' }", `on: { ${handlers} },`)
+      const raised = (source: string): [readonly string[], readonly string[], string[], boolean] => {
+        const [g] = graphsIn(source)
+        return [
+          g!.calls,
+          g!.arms.map((timer) => timer.name),
+          messages(g!).filter((said) => / (x|t) /.test(said)),
+          g!.complete,
+        ]
+      }
+      const deadXT: [readonly string[], readonly string[], string[], boolean] = [
+        [],
+        [],
+        ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'],
+        true,
+      ]
+      deepStrictEqual(
+        raised(
+          raising(
+            "LEAVE: (_, { call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) }, AWAY: () => ({ at: 'idle' })",
+          ),
+        ),
+        deadXT,
+      )
+      // Raised before the call, and taken after the handler's own move inside `s`.
+      deepStrictEqual(
+        raised(
+          raising(
+            "LEAVE: (_, { call, arm, raise }) => { raise({ type: 'AWAY' }); call('x'); arm('t'); return { at: 's.b' } }, AWAY: () => ({ at: 'idle' })",
+          ),
+        ),
+        deadXT,
+      )
+      // Taken by a handler that raises what a handler that leaves takes.
+      deepStrictEqual(
+        raised(
+          raising(
+            "LEAVE: (_, { call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) }, AWAY: (_, { raise }) => { raise({ type: 'TWO' }) }, TWO: () => ({ at: 'idle' })",
+          ),
+        ),
+        deadXT,
+      )
+      // However each is written: after a function that returns, as `void`, by an arrow, and entering `s` again, which
+      // leaves it, past a function that throws.
+      deepStrictEqual(
+        raised(
+          raising(
+            "LEAVE: (_, { call, arm, raise }) => { const kept = [1].map((n) => { return n }); call('x'); arm('t'); void raise({ type: 'AWAY' }) }, AWAY: (_, { raise }) => void raise({ type: 'TWO' }), TWO: () => { const later = () => { throw new Error('later') }; void later; return { at: 's' as const } }",
+          ),
+        ),
+        deadXT,
+      )
+      // In a state with no state inside it.
+      const [alone] = graphsIn(`
+type Alone = { states: { idle: {}; s: { calls: { x: 'single' } }; got: {} } }
+export const g = state<Alone, { type: 'GO' } | { type: 'LEAVE' } | { type: 'AWAY' }>()({
+  initial: 'idle',
+  on: { GO: () => ({ at: 's' }) },
+  states: {
+    idle: {},
+    s: {
+      calls: ({ single }) => ({ x: single({ work: async () => 1, done: () => ({ at: 'got' }) }) }),
+      on: { LEAVE: (_, { call, raise }) => { call('x'); raise({ type: 'AWAY' }) }, AWAY: () => ({ at: 'idle' }) },
+    },
+    got: {},
+  },
+})`)
+      deepStrictEqual(alone!.calls, [])
+      deepStrictEqual(dead(messages(alone!)), ['nothing calls x in s, so nothing enters got'])
+      // Where the handler that takes it stays in `s`, the call is launched, and an `internal` one takes what is raised
+      // before an `on` one of the same state.
+      const stays: [readonly string[], readonly string[], string[], boolean] = [
+        ['x in s: work, single'],
+        [],
+        ['nothing arms t in s, so nothing enters late'],
+        true,
+      ]
+      deepStrictEqual(
+        raised(
+          raising("LEAVE: (_, { call, raise }) => { call('x'); raise({ type: 'AWAY' }) }, AWAY: () => ({ at: 's.b' })"),
+        ),
+        stays,
+      )
+      deepStrictEqual(
+        raised(
+          inS(
+            "{ type: 'LEAVE' } | { type: 'AWAY' }",
+            "on: { LEAVE: (_, { call, raise }) => { call('x'); raise({ type: 'AWAY' }) }, AWAY: () => ({ at: 'idle' }) },\n      internal: { AWAY: () => ({ at: 's.b' }) },",
+            undefined,
+            "{ type: 'AWAY' }",
+          ),
+        ),
+        stays,
+      )
+      // Where what is raised is taken by handlers that only raise each other, nothing leaves.
+      deepStrictEqual(
+        raised(
+          raising(
+            "LEAVE: (_, { call, raise }) => { call('x'); raise({ type: 'AWAY' }) }, AWAY: (_, { raise }) => { raise({ type: 'TWO' }) }, TWO: (_, { raise }) => { raise({ type: 'AWAY' }) }",
+          ),
+        ),
+        stays,
+      )
+    },
+  ],
+  // holds: graph.complete-names-every-move
+  [
+    'where what a step raises may be taken on some runs and not on others by a handler that leaves the state that declares what it armed or called, that is begun and said',
+    () => {
+      const said = (source: string): [readonly string[], string[], boolean] => {
+        const [g] = graphsIn(source)
+        return [g!.calls, messages(g!).filter((each) => each.includes(' x ')), g!.complete]
+      }
+      const maybe: [readonly string[], string[], boolean] = [
+        ['x in s: work, single'],
+        [
+          'could not statically read whether the step in which LEAVE in s calls x goes on to leave s, which declares it: leaving it takes x back',
+        ],
+        false,
+      ]
+      const away = "AWAY: () => ({ at: 'idle' })"
+      const raises = "LEAVE: (_, { call, raise }) => { call('x'); raise({ type: 'AWAY' }) }"
+      const leaving = "{ type: 'LEAVE' } | { type: 'AWAY' } | { type: 'TWO' }"
+      const declared = `declare const later: ('LEAVE' | 'AWAY' | 'TWO')[]
+declare const more: {}
+declare const fail: () => never
+declare const anyNext: () => any
+function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void }): void {
+  raise({ type: 'TWO' })
+}`
+      for (const [handlers, inner] of [
+        // The handler that takes it leaves on some runs, or throws on some, which keeps nothing it did.
+        [`${raises}, AWAY: (_, { data }) => (data.k ? { at: 'idle' as const } : undefined)`, undefined],
+        [
+          `${raises}, AWAY: (_, { data }) => { if (!data.k) throw new Error('kept'); return { at: 'idle' as const } }`,
+          undefined,
+        ],
+        // It is raised on some runs.
+        [`LEAVE: (_, { call, raise, data }) => { call('x'); if (data.k) raise({ type: 'AWAY' }) }, ${away}`, undefined],
+        [
+          `LEAVE: (_, { call, raise, data }) => { call('x'); if (!data.k) return; raise({ type: 'AWAY' }) }, ${away}`,
+          undefined,
+        ],
+        // A state inside `s` takes it, and stays, or postpones it.
+        [`${raises}, ${away}`, '{ a: { on: { AWAY: () => {} } }, b: {} }'],
+        [`${raises}, ${away}`, "{ a: { postpones: ['AWAY'] }, b: {} }"],
+        [`${raises}, ${away}`, '{ a: { postpones: later }, b: {} }'],
+        // A state inside `s` whose handlers, or part of it, are not read may take it, and leave or stay.
+        [`${raises}, ${away}`, '{ a: { on: { ...more } }, b: {} }'],
+        [`${raises}, AWAY: () => ({ at: 's.b' })`, '{ a: { on: { ...more } }, b: {} }'],
+        [`${raises}, ${away}`, '{ a: { ...more }, b: {} }'],
+        // What takes it calls what never returns on some runs, or goes where it is not read.
+        [`${raises}, AWAY: (_, { data }) => { if (!data.k) fail(); return { at: 'idle' as const } }`, undefined],
+        [`${raises}, AWAY: () => anyNext()`, undefined],
+        // What takes it raises what leaves on some runs, raises what is not read, or moves into a state whose `entered`
+        // leaves.
+        [
+          `${raises}, AWAY: (_, { raise, data }) => { if (data.k) raise({ type: 'TWO' }) }, TWO: () => ({ at: 'idle' })`,
+          undefined,
+        ],
+        [`${raises}, AWAY: onAway, TWO: () => ({ at: 'idle' })`, undefined],
+        [`${raises}, AWAY: () => ({ at: 's.b' })`, "{ a: {}, b: { entered: () => ({ at: 'idle' }) } }"],
+      ] as const)
+        deepStrictEqual(said(`${declared}\n${inS(leaving, `on: { ${handlers} },`, inner)}`), maybe, handlers)
+      // An event raised by a type that is not one name may be one a handler that leaves takes, or not.
+      deepStrictEqual(
+        said(
+          `declare const pick: () => '*' | 'TWO'\n${inS("{ type: 'LEAVE' } | { type: '*' } | { type: 'TWO' }", "on: { LEAVE: (_, { call, raise }) => { call('x'); raise({ type: pick() }) }, '*': () => ({ at: 'idle' }) },")}`,
+        ),
+        maybe,
+      )
+      // A `postpones` whose names are not read may postpone it, as may one whose type is no list.
+      deepStrictEqual(
+        said(
+          `declare const later: string[]\n${inS("{ type: 'LEAVE' } | { type: 'AWAY' } | { type: string }", `on: { ${raises}, ${away} },`, '{ a: { postpones: later }, b: {} }')}`,
+        ),
+        maybe,
+      )
+      deepStrictEqual(
+        said(
+          `declare const later: any\n${inS("{ type: 'LEAVE' } | { type: 'AWAY' }", `on: { ${raises}, ${away} },`, '{ a: { postpones: later }, b: {} }')}`,
+        ),
+        maybe,
+      )
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
+    "a `setup` takes back what it arms or calls where its state's `entered` leaves the state that declares it on every run, and an `entered` where what it raises is taken by a handler that does; where the `entered` stays, it is begun, and where it may do either, begun and said",
+    () => {
+      const entered = (s: string): [readonly string[], readonly string[], string[], boolean] => {
+        const [g] = graphsIn(inS("{ type: 'AWAY' }", s))
+        return [
+          g!.calls,
+          g!.arms.map((timer) => timer.name),
+          messages(g!).filter((said) => / (x|t) /.test(said)),
+          g!.complete,
+        ]
+      }
+      deepStrictEqual(
+        entered("setup: ({ call, arm }) => { call('x'); arm('t') },\n      entered: () => ({ at: 'idle' }),"),
+        [[], [], ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'], true],
+      )
+      deepStrictEqual(
+        entered(
+          "entered: ({ call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) },\n      on: { AWAY: () => ({ at: 'idle' }) },",
+        ),
+        [[], [], ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'], true],
+      )
+      deepStrictEqual(entered("setup: ({ call }) => { call('x') },\n      entered: () => ({ at: 's.b' }),"), [
+        ['x in s: work, single'],
+        [],
+        ['nothing arms t in s, so nothing enters late'],
+        true,
+      ])
+      deepStrictEqual(
+        entered(
+          "setup: ({ call }) => { call('x') },\n      entered: ({ data }) => (data.k ? { at: 'idle' as const } : undefined),",
+        ),
+        [
+          ['x in s: work, single'],
+          [],
+          [
+            'nothing arms t in s, so nothing enters late',
+            'could not statically read whether the step in which setup in s calls x goes on to leave s, which declares it: leaving it takes x back',
+          ],
+          false,
+        ],
+      )
+    },
+  ],
+  // holds: graph.complete-names-every-move
+  [
+    'what may leave the state that declares a call later in the step that calls it is said: what was raised before it, what the states its move enters and leaves raise, what they postponed, and what a state machine it tells or starts sends back',
+    () => {
+      const kid = `
+const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: {} } }, { type: 'PING' }>()({
+  initial: 'k',
+  setup: ({ report }) => { report({ type: 'HELLO' }) },
+  on: { PING: (_, { report }) => { report({ type: 'AWAY' }) } },
+  states: { k: {} },
+})`
+      const reported = "{ type: 'HELLO' } | { type: 'AWAY' }"
+      const into = "IN: (_, { call }) => { call('x'); return { at: 's.b' } }"
+      const away = "AWAY: () => ({ at: 'idle' })"
+      for (const [by, source] of [
+        // `MAKE` is raised beside `AWAY`, which leaves.
+        [
+          'MAKE',
+          inS(
+            "{ type: 'BOTH' } | { type: 'AWAY' }",
+            `on: { BOTH: (_, { raise }) => { raise({ type: 'MAKE' }); raise({ type: 'AWAY' }) }, ${away} },\n      internal: { MAKE: (_, { call }) => { call('x') } },`,
+            undefined,
+            "{ type: 'MAKE' }",
+          ),
+        ],
+        // What leaves is taken by the root.
+        [
+          'MAKE',
+          inS(
+            "{ type: 'BOTH' } | { type: 'AWAY' }",
+            "on: { BOTH: (_, { raise }) => { raise({ type: 'MAKE' }); raise({ type: 'AWAY' }) } },\n      internal: { MAKE: (_, { call }) => { call('x') } },",
+            undefined,
+            "{ type: 'MAKE' }",
+            away,
+          ),
+        ],
+        // `s.a` is entered once the `entered` of `s` is raised, and its `entered` leaves.
+        [
+          'entered',
+          inS(
+            "{ type: 'NONE' }",
+            "entered: ({ call }) => { call('x') },",
+            "{ a: { entered: () => ({ at: 'idle' }) }, b: {} }",
+          ),
+        ],
+        // `s.b` is entered, and its `entered` leaves, its `setup` raises what leaves, or its `setup` is not written
+        // out; `s.a` is left, and its exit raises what leaves.
+        ['IN', inS("{ type: 'IN' }", `on: { ${into} },`, "{ a: {}, b: { entered: () => ({ at: 'idle' }) } }")],
+        [
+          'IN',
+          inS(
+            "{ type: 'IN' } | { type: 'AWAY' }",
+            `on: { ${into}, ${away} },`,
+            "{ a: {}, b: { setup: ({ raise }) => { raise({ type: 'AWAY' }) } } }",
+          ),
+        ],
+        [
+          'IN',
+          `const setupB = (scope: { raise: (event: { type: 'AWAY' }) => void }): void => { scope.raise({ type: 'AWAY' }) }\n${inS(
+            "{ type: 'IN' } | { type: 'AWAY' }",
+            `on: { ${into}, ${away} },`,
+            '{ a: {}, b: { setup: setupB } }',
+          )}`,
+        ],
+        [
+          'IN',
+          inS(
+            "{ type: 'IN' } | { type: 'AWAY' }",
+            `on: { ${into}, ${away} },`,
+            "{ a: { exit: ({ raise }) => { raise({ type: 'AWAY' }) } }, b: {} }",
+          ),
+        ],
+        // What `s.a` postponed is taken once the move leaves it.
+        [
+          'IN',
+          inS(
+            "{ type: 'HOLD' } | { type: 'IN' } | { type: 'AWAY' }",
+            `on: { HOLD: (_, { raise }) => { raise({ type: 'AWAY' }) }, ${into}, ${away} },`,
+            "{ a: { postpones: ['AWAY'] }, b: {} }",
+          ),
+        ],
+        // A state machine `s` started reports what leaves, told to or once started by the move.
+        [
+          'POKE',
+          `${kid}\n${inS(
+            "{ type: 'POKE' } | { type: 'AWAY' } | { type: 'HELLO' }",
+            `starts: (start) => ({ kid: start({ state: kid }) }),\n      on: { POKE: (_, { call, tell, child }) => { call('x'); tell(child('kid'), { type: 'PING' }) }, ${away} },`,
+            undefined,
+            reported,
+          )}`,
+        ],
+        [
+          'IN',
+          `${kid}\n${inS(
+            "{ type: 'IN' } | { type: 'AWAY' } | { type: 'HELLO' }",
+            `on: { ${into}, HELLO: () => ({ at: 'idle' }) },`,
+            '{ a: {}, b: { starts: (start) => ({ kid: start({ state: kid }) }) } }',
+            reported,
+          )}`,
+        ],
+        [
+          'setup',
+          `${kid}\n${inS(
+            "{ type: 'AWAY' } | { type: 'HELLO' }",
+            "setup: ({ call }) => { call('x') },\n      on: { HELLO: () => ({ at: 'idle' }) },",
+            '{ a: { starts: (start) => ({ kid: start({ state: kid }) }) }, b: {} }',
+            reported,
+          )}`,
+        ],
+        // What takes what it raises tells a state machine it started, which reports what leaves.
+        [
+          'POKE',
+          `${kid}\n${inS(
+            "{ type: 'POKE' } | { type: 'PASS' } | { type: 'AWAY' } | { type: 'HELLO' }",
+            `starts: (start) => ({ kid: start({ state: kid }) }),\n      on: { POKE: (_, { call, raise }) => { call('x'); raise({ type: 'PASS' }) }, PASS: (_, { tell, child }) => { tell(child('kid'), { type: 'PING' }) }, ${away} },`,
+            undefined,
+            reported,
+          )}`,
+        ],
+        // A `setup` tells a state machine started outside `s`, which reports what leaves.
+        [
+          'setup',
+          `${kid}\n${inS(
+            "{ type: 'AWAY' } | { type: 'HELLO' }",
+            "setup: ({ call, tell, child }) => { call('x'); tell(child('kid'), { type: 'PING' }) },",
+            undefined,
+            reported,
+            away,
+          ).replace("initial: 'idle',", "initial: 'idle',\n  starts: (start) => ({ kid: start({ state: kid }) }),")}`,
+        ],
+        // What leaves was raised before `s` was entered, by the move into it.
+        [
+          'setup',
+          inS(
+            "{ type: 'JUMP' } | { type: 'AWAY' }",
+            `setup: ({ call }) => { call('x') },\n      on: { ${away} },`,
+            undefined,
+            'never',
+            "JUMP: (_, { raise }) => { raise({ type: 'AWAY' }); return { at: 's' } }",
+          ),
+        ],
+        // What `s.a` postponed, by names that are not read, may be taken once the move leaves it.
+        [
+          'IN',
+          `declare const later: any\n${inS(
+            "{ type: 'HOLD' } | { type: 'IN' } | { type: 'AWAY' }",
+            `on: { HOLD: (_, { raise }) => { raise({ type: 'AWAY' }) }, ${into}, ${away} },`,
+            '{ a: { postpones: later }, b: {} }',
+          )}`,
+        ],
+      ] as const) {
+        const g = graphsIn(source).at(-1)!
+        deepStrictEqual(g.calls, ['x in s: work, single'], source)
+        deepStrictEqual(
+          messages(g).filter((said) => said.includes(' x ')),
+          [
+            `could not statically read whether the step in which ${by} in s calls x goes on to leave s, which declares it: leaving it takes x back`,
+          ],
+          source,
+        )
+        strictEqual(g.complete, false)
+      }
+      // Where nothing is raised, a part of a state inside `s` that is not read takes nothing in the step.
+      const [quiet] = graphsIn(
+        `declare const more: {}\n${inS("{ type: 'IN' }", "on: { IN: (_, { call }) => { call('x') } },", '{ a: { ...more }, b: {} }')}`,
+      )
+      deepStrictEqual(quiet!.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        messages(quiet!).filter((said) => said.includes(' x ')),
+        [],
+      )
+      // A handler whose moves are not all read is said for its moves, and not again for what it calls.
+      const [unreadMoves] = strictGraphsIn(
+        `declare const toB: { at: 's.b' }\n${inS("{ type: 'LEAVE' }", "on: { LEAVE: (_, { call, data }) => { call('x'); return data.k ? { at: 'idle' as const } : toB } },")}`,
+      )
+      deepStrictEqual(unreadMoves!.calls, ['x in s: work, single'])
+      deepStrictEqual(
+        messages(unreadMoves!).filter((said) => said.includes(' x ')),
+        [],
+      )
+      strictEqual(unreadMoves!.complete, false)
+    },
+  ],
+  // holds: graph.complete-names-every-move
+  [
+    'a handler that calls what its state declares and leaves it on some runs is said: one that may move inside it, an answer that may answer with no move, one that may return nothing, and one whose `at` may be left out, read under `exactOptionalPropertyTypes`',
+    () => {
+      const maybe = (by: string): string[] => [
+        `could not statically read whether ${by} in s leaves s where it calls x, which s declares: leaving it takes x back`,
+      ]
+      const said = (g: StateGraph): [readonly string[], string[], boolean] => [
+        g.calls,
+        messages(g).filter((each) => each.includes(' x ')),
+        g.complete,
+      ]
+      const on = (handler: string): string => inS("{ type: 'MAYBE' }", `on: { MAYBE: ${handler} },`)
+      deepStrictEqual(
+        said(
+          graphsIn(
+            on(
+              "(_, { call, data }) => { call('x'); return data.k ? { at: 'idle' as const } : { at: 's.b' as const } }",
+            ),
+          )[0]!,
+        ),
+        [['x in s: work, single'], maybe('MAYBE'), false],
+      )
+      deepStrictEqual(
+        said(
+          graphsIn(on("(_, { call, data }) => { call('x'); if (data.k) return; return { at: 'idle' as const } }"))[0]!,
+        ),
+        [['x in s: work, single'], maybe('MAYBE'), false],
+      )
+      const answers = inS(
+        "{ type: 'NONE' }",
+        "answers: { Q: (_args, { call, data }) => { call('x'); return data.k ? answered(1, { at: 'idle' as const }) : 1 } },",
+      ).replace("{ type: 'NONE' }, {}, never>", "{ type: 'NONE' }, { Q: { args: {}; answer: number } }, never>")
+      deepStrictEqual(said(graphsIn(answers)[0]!), [['x in s: work, single'], maybe('Q (answering)'), false])
+      // Under `exactOptionalPropertyTypes`, `at?: 'idle'` is `'idle'`, and the property may still be left out.
+      const exact = JSON.stringify({ extends: tsconfig, compilerOptions: { exactOptionalPropertyTypes: true } })
+      const [optional] = written(
+        on(
+          "(_, { call, data }) => { call('x'); const next: { at?: 'idle' } = data.k ? { at: 'idle' } : {}; return next }",
+        ),
+        { 'tsconfig.json': exact },
+        (file) => analyseGraphs([file], { tsconfig: join(dirname(file), 'tsconfig.json') }).get(file) ?? [],
+      )
+      deepStrictEqual(said(optional!), [['x in s: work, single'], maybe('MAYBE'), false])
     },
   ],
   // holds: graph.unread-is-said
