@@ -1,11 +1,24 @@
 // The runtime: a system, which is the host on the store, the clock and the transport it is given, with the states
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
-import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
-import type { AskEnded, Asks, AskShape, DataAt, InFlight, Net, Paths, Read, Shape, State } from '../door/index.ts'
+import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit, Value } from '../contract/index.ts'
+import {
+  peersOf,
+  type AllStarts,
+  type AskEnded,
+  type Asks,
+  type AskShape,
+  type Each,
+  type Net,
+  type Read,
+  type Shape,
+  type Shown,
+  type StartKey,
+  type State,
+} from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
-export type { Clock, Store, Tie }
+export type { Clock, Shown, Store, Tie }
 
 // ---- A handle ----
 
@@ -30,14 +43,45 @@ export type Owned<S extends Shape = Shape, E extends AnyEvent = never, A extends
   readonly [OWNED]: true
 }
 
+/** The handle of a state a shape says is started: one of many, or the one, by what runs there. */
+export type HandleOf<T> =
+  T extends Each<infer X> ? HandleOf<X> : T extends State<infer S, infer E, infer A> ? Handle<S, E, A> : never
+/** As `HandleOf`, for the state another started: its starter's to stop. */
+type OwnedOf<T> =
+  T extends Each<infer X> ? OwnedOf<X> : T extends State<infer S, infer E, infer A> ? Owned<S, E, A> : never
+
 /**
- * What a reader is shown of a state: where it is, the fields of the states on the way there, frozen through, so
- * nothing of them is written at any depth, and what the calls, reads and timers its shape names have in flight.
+ * Reaches a state another started, by the name it is declared under and the key where it is one of many. Where the
+ * shape of the state that started it says what it starts, it is one of those, and the handle is that state's; where
+ * it says nothing, it is any name, and the handle is the one the definition named with it says, or any state's.
  */
-export type Shown<S> = ([Paths<S>] extends [never]
-  ? { readonly at: ''; readonly data: Read<DataAt<S, ''>> }
-  : { [P in Paths<S>]: { readonly at: P; readonly data: Read<DataAt<S, P>> } }[Paths<S>]) &
-  InFlight<S>
+export type ChildOf<S> = [keyof AllStarts<S>] extends [never]
+  ? <T extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks>(
+      name: string,
+      key?: string,
+      of?: State<T, E, A>,
+    ) => Owned<T, E, A>
+  : <K extends StartedName<S>>(name: K, ...key: ChildKey<S, K>) => ChildHandle<S, K>
+
+/** A name `S` says it starts a state under, or any name where it says nothing of what it starts. */
+export type StartedName<S> = [keyof AllStarts<S>] extends [never] ? string : keyof AllStarts<S> & string
+/**
+ * The key of the state started under `K`: one for each of many, none for the one, and either where nothing says or
+ * the name is typed `any`, which may be either. That `any`'s is none, beside the one for each of many the rest gives
+ * it. Where the shape names its own, `K` is `string` only where it is `any`; where it names them by an index
+ * signature, any text is one of them, of the kind that signature declares, and takes that kind's key alone.
+ */
+export type ChildKey<S, K extends string> =
+  | (string extends K ? (string extends keyof AllStarts<S> ? never : []) : never)
+  | ([keyof AllStarts<S>] extends [never] ? [key?: string] : StartKey<AllStarts<S>[K & keyof AllStarts<S>]>)
+
+/**
+ * The handle of the state started under `K`: what the shape says runs there, or any state where it says nothing. It
+ * is its starter's to stop.
+ */
+export type ChildHandle<S, K extends string> = [keyof AllStarts<S>] extends [never]
+  ? Owned<Shape, AnyEvent, Asks>
+  : OwnedOf<AllStarts<S>[K & keyof AllStarts<S>]>
 
 /**
  * What a state must be given to be started: nothing, where its shape marks no field as given, and otherwise every
@@ -176,6 +220,15 @@ export interface System<N extends Net = never> {
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /**
+   * The handle of a state another started, by the state that started it, the name it is declared under and its key
+   * where it is one of many. It is typed by what the starter's shape says it starts.
+   */
+  readonly child: <S extends Shape, E extends AnyEvent, A extends Asks, K extends StartedName<S>>(
+    of: Handle<S, E, A>,
+    name: K,
+    ...key: ChildKey<S, K>
+  ) => ChildHandle<S, K>
+  /**
    * The handle of the state at an address, typed by the definition named with it. At an address `address` made, it
    * is a state another started, and the handle is that starter's.
    */
@@ -243,6 +296,44 @@ export const address = (ref: string, name: string, key?: string): ChildAddress =
     ? `${ref}/${name}`
     : `${ref}/${name}/${key.replaceAll('%', '%25').replaceAll('/', '%2F')}`) as ChildAddress
 
+/** What a definition starts on the path `at` its state is on: the root's and each active state's, by name. */
+const startsOn = (def: unknown, at: string): readonly (readonly [string, Table])[] => {
+  const tables: unknown[] = []
+  let state: unknown = def
+  for (const name of ['', ...(at === '' ? [] : at.split('.'))]) {
+    if (name !== '') state = ((state as { readonly states?: Table } | undefined)?.states ?? {})[name]
+    if (typeof state !== 'object' || state === null) break
+    tables.push((state as { readonly starts?: unknown }).starts)
+  }
+  return tables.flatMap((starts) =>
+    typeof starts === 'object' && starts !== null
+      ? Object.entries(starts).flatMap(([name, entry]) =>
+          typeof entry === 'object' && entry !== null ? [[name, entry as Table] as const] : [],
+        )
+      : [],
+  )
+}
+
+/**
+ * The definition a state another started runs, found by its address from the definition of the state `base` it is
+ * under: a name holds no `/`, so the rest of its address is a name that state starts on the path it is on, a key
+ * after it where it starts one for each, and so on down.
+ */
+const startedAt = (def: unknown, base: string, rest: string, read: (ref: string) => Value | undefined): unknown => {
+  const cut = rest.indexOf('/')
+  const name = cut < 0 ? rest : rest.slice(0, cut)
+  const entry = startsOn(def, read(base)?.at ?? '').find(([one]) => one === name)?.[1]
+  if (entry === undefined) return undefined
+  const here = `${base}/${name}`
+  if (entry.each === undefined) return cut < 0 ? entry.state : startedAt(entry.state, here, rest.slice(cut + 1), read)
+  if (cut < 0) return undefined
+  const after = rest.slice(cut + 1)
+  const next = after.indexOf('/')
+  return next < 0 ? entry.state : startedAt(entry.state, `${here}/${after.slice(0, next)}`, after.slice(next + 1), read)
+}
+
+type Table = Readonly<Record<string, unknown>>
+
 /** A store for a system given none: each handler that ran is a commit, and is durable as it returns. */
 const kept = (unit: Unit): Store => {
   let commit = 0
@@ -284,6 +375,11 @@ export const runtime =
       ...(options.limits === undefined ? {} : { limits: options.limits }),
       outside: {
         peer: (name, event, tie) => {
+          // What a state tells as a peer under the name of a state of this system is told to neither
+          if (running(name))
+            return defect({
+              message: `${name} was told ${event.type} as a peer, and ${name} is a state of this system`,
+            })
           const peer = peers.get(name)
           if (typeof peer === 'function') return peer(event, tie)
           if (peer !== undefined) return peer.tell(name, event, { origin: tie })
@@ -294,6 +390,13 @@ export const runtime =
         ask: (name, ask, args, done, tie, progress) => {
           // A peer that is told never answers, and what answers is a system this one is joined to: the first
           const [port] = attached.keys()
+          if (running(name)) {
+            done({
+              ok: false,
+              failure: { kind: 'unavailable', message: `${name} is a state of this system, and no peer` },
+            })
+            return () => {}
+          }
           if (peers.has(name) || port === undefined) {
             done({ ok: false, failure: { kind: 'unavailable', message: `${name} is a peer nothing asks` } })
             return () => {}
@@ -307,6 +410,7 @@ export const runtime =
           defect({ message: `${feature} ${view} is followed, and nothing serves a view` })
           return () => {}
         },
+        runs: (refs) => refs.flatMap(admit),
         defect,
         ...(options.trace === undefined ? {} : { trace: options.trace }),
         ...(options.log === undefined ? {} : { log: options.log }),
@@ -334,8 +438,59 @@ export const runtime =
       )
     }
 
-    const begin = (ref: string, state: State<Shape, AnyEvent, Asks>, given: readonly unknown[], owner?: string): void =>
+    /** The names each state running here says are peers, by its address. */
+    const listing = new Map<string, readonly string[]>()
+    /** The definition each state a caller started runs, by its address. */
+    const begun = new Map<string, object>()
+    const running = (ref: string): boolean => h.ahead(ref) !== undefined
+    /**
+     * A name is a state of this system or a peer of it, never both: a state does not run under a name a peer has,
+     * or one a running state's definition says is a peer, and its definition names no running state as a peer.
+     * What says why it may not run, or nothing where it may.
+     */
+    const both = (ref: string, state: unknown): string | undefined => {
+      if (peers.has(ref)) return `${ref} is a peer of this system, and a name is a state of it or a peer, not both`
+      for (const [other, listed] of listing) {
+        if (other !== ref && running(other) && listed.includes(ref)) {
+          return `${other} says ${ref} is a peer, and a name is a state of this system or a peer, not both`
+        }
+      }
+      for (const name of typeof state === 'object' && state !== null ? peersOf(state) : []) {
+        if (name === ref || running(name)) return `${ref} says ${name} is a peer, and ${name} is a state of this system`
+      }
+      return undefined
+    }
+    const begin = (
+      ref: string,
+      state: State<Shape, AnyEvent, Asks>,
+      given: readonly unknown[],
+      owner?: string,
+    ): void => {
+      const refused = both(ref, state)
+      if (refused !== undefined) throw new Error(refused)
+      begun.set(ref, state)
+      listing.set(ref, peersOf(state))
       h.start(ref, state, given[0] as Data | undefined, owner)
+    }
+    /**
+     * A state another started is held to the same in each step that changed it, the one that started it first among
+     * them, since a state may be started again at the address another ran at. Its start was that step's, so it
+     * cannot be refused: it is a defect, and the state a caller started that it is under is stopped, before anything
+     * else is taken. What it gives is that state, or nothing where it may run.
+     */
+    const admit = (ref: string): readonly string[] => {
+      // A state a caller started is under none that runs: it was held to this as it was started
+      const top = [...begun.keys()].find((one) => ref.startsWith(`${one}/`) && running(one))
+      if (top === undefined) return []
+      const state = startedAt(begun.get(top), top, ref.slice(top.length + 1), h.ahead)
+      const refused = both(ref, state)
+      if (refused === undefined) {
+        listing.set(ref, typeof state === 'object' && state !== null ? peersOf(state) : [])
+        return []
+      }
+      defect({ message: `${refused}, so ${top}, which it runs under, is stopped`, ref })
+      return [top]
+    }
 
     const port: Port = {
       tell: (to, event, how) => h.send(to, event, how?.origin),
@@ -362,6 +517,7 @@ export const runtime =
         return { ref }
       },
       at: (ref: string) => ({ ref }) as never,
+      child: ((of: Handle<Shape, never>, name: string, key?: string) => ({ ref: address(of.ref, name, key) })) as never,
       stop: (of) => h.stop(of?.ref),
       drain: h.drain,
       send: (to, event) => h.send(to.ref, event),
@@ -384,6 +540,8 @@ export const runtime =
       },
       peer: (name: string, peer: Peer) => {
         if (peers.has(name)) throw new Error(`${name} is a peer already, and a name is one peer's`)
+        if (running(name))
+          throw new Error(`${name} is a state of this system, and a name is a state of it or a peer, not both`)
         peers.set(name, peer)
         return () => {
           if (peers.get(name) === peer) peers.delete(name)

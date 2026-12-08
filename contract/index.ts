@@ -251,6 +251,12 @@ export interface WorkScope extends Signalled {
     args: unknown,
     progress?: (updates: readonly unknown[]) => void,
   ) => PromiseLike<Outcome>
+  /**
+   * Reports what went wrong that no outcome of the work can carry, as a cleanup that failed as the work was dropped,
+   * when nothing hears how dropped work ends. The host reports it as a defect of the state the work is of, whether or
+   * not the work is still live.
+   */
+  readonly defect: (error: unknown) => void
 }
 
 /** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */

@@ -267,6 +267,61 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  // holds: step.withdraws-what-it-ends
+  // holds: door.effect-held
+  test(`${name}: a state entered and left in one step runs none of the forms it is written with`, async (t) => {
+    const timers = []
+    const seen = {
+      now: clock.now,
+      after: (ms, run) => {
+        timers.push(ms)
+        const set = setTimeout(run, ms).unref()
+        return () => clearTimeout(set)
+      },
+    }
+    const { sys, defects } = on(t, kernel, { clock: seen })
+    const ran = []
+    const did = (what) => () => void ran.push(what)
+    const slow = state()({ answers: (answer) => ({ WAIT: answer('WAIT', { work: did('asked'), done: () => 1 }) }) })
+    /** A state with an effect, a load that asks, and a call and a timer for its `entered` to begin. */
+    const passing = {
+      calls: ({ single }) => ({ w: single({ work: did('work') }) }),
+      arms: ({ single }) => ({ t: single({ after: 1, expired: did('expired') }) }),
+      effect: () => (ran.push('effect'), did('cleanup')),
+      loads: (load) => ({ asking: load('slow', 'WAIT', { done: did('load done') }) }),
+    }
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'a',
+        on: {
+          // One is raised away from before its turn, and the other moves away in its own `entered`
+          AWAY: (_event, { raise }) => (raise({ type: 'ON' }), { at: 'raised' }),
+          VIA: () => ({ at: 'moving' }),
+          ON: () => ({ at: 'c' }),
+        },
+        states: {
+          a: {},
+          raised: passing,
+          moving: { ...passing, entered: ({ call, arm }) => (call('w'), arm('t'), { at: 'c' }) },
+          c: {},
+        },
+      }),
+    )
+    sys.start('slow', slow)
+    await sys.send(s, { type: 'AWAY' })
+    await sys.send(s, { type: 'VIA' })
+    await sys.settled()
+    await sleep(20)
+    equal(sys.read(s)?.at, 'c', 'each was left in the step that entered it')
+    equal(
+      [ran, timers],
+      [[], []],
+      'and no effect ran or was undone, no work ran, nothing was asked and no timer was set',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
   // holds: work.signal-aborts-on-close
   test(`${name}: the signal of every kind of work is aborted when its system closes`, async (t) => {
     const { sys, defects } = on(t, kernel)
@@ -327,14 +382,15 @@ for (const [name, kernel] of kernels) {
       answers: (answer) => ({ HERE: slow(answer, 'HERE'), THERE: slow(answer, 'THERE') }),
     })
     here.sys.start('far', far)
-    there.sys.start('far', far)
+    // A name runs here or is a peer, never both
+    there.sys.start('remote', far)
     const near = here.sys.start(
       'near',
       state()({
         data: {},
         answers: {
           HERE: (_args, { forward }) => forward('far'),
-          THERE: (_args, { forward }) => forward({ peer: 'far' }),
+          THERE: (_args, { forward }) => forward({ peer: 'remote' }),
         },
       }),
     )
@@ -519,6 +575,38 @@ for (const [name, kernel] of kernels) {
     equal(ended.failure?.kind, 'abandoned', 'work that is dropped has its ask end as abandoned')
     equal(told, 'the backend’s work was told to stop', 'and the system it asked aborts what was answering it')
     equal(defects, [], 'with no defect')
+  })
+
+  // holds: work.reports-a-defect
+  test(`${name}: work a state leaves reports what it could not undo, and the runtime hears it as a defect`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    const s = sys.start(
+      'lock',
+      state()({
+        data: {},
+        initial: 'held',
+        states: {
+          held: {
+            run: (run) =>
+              run({
+                work: async (_input, { signal, defect }) => {
+                  while (!signal.aborted) await sleep(2)
+                  defect(new Error('could not unlock'))
+                },
+                done: () => {},
+              }),
+            on: { LET_GO: () => ({ at: 'free' }) },
+          },
+          free: {},
+        },
+      }),
+    )
+    await sleep(10)
+    equal(defects, [], 'nothing is reported while the work runs')
+    sys.send(s, { type: 'LET_GO' })
+    await sys.settled()
+    equal(defects.length, 1, defects.join('; '))
+    ok(/the work of lock failed outside its outcome: could not unlock/.test(String(defects[0])), String(defects[0]))
   })
 
   // holds: package.called-unbound

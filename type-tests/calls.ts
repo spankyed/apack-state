@@ -22,7 +22,7 @@ type Asks = {
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 const inNet = stateIn<Net>()
 type PeerNet = { here: {}; peers: { remote: { events: never; asks: Asks } }; views: {} }
-const withPeer = stateIn<PeerNet>()
+const withPeer = stateIn<PeerNet>({ peers: { remote: true } })
 declare const flag: boolean
 /** Whether a type is `any`, which takes every value and is taken where any is. */
 type IsAny<T> = 0 extends 1 & T ? true : false
@@ -949,6 +949,129 @@ export const namedByAny = state<AnyNamed, { type: 'GO' }>()({
     },
   },
 })
+
+// ---- Names a shape gives by an index signature ----
+
+/** Any text, which a shape that names its calls and timers by an index signature takes as one of them. */
+declare const str: string
+type Open = {
+  data: { ids: string[] }
+  arms: Record<string, 'single'>
+  calls: Record<string, 'single'>
+}
+/** One whose calls alone are named by an index signature, and whose timers are named one by one. */
+type OpenCalls = { arms: { soon: 'each' }; calls: Record<string, 'single'> }
+/** One whose timers alone are, and whose calls are named one by one. */
+type OpenArms = { arms: Record<string, 'single'>; calls: { one: 'each' } }
+type OpenReads = { data: { ids: string[] }; loads: Record<string, 'single'> }
+type OpenEach = {
+  data: { ids: string[] }
+  arms: Record<string, 'each'>
+  calls: Record<string, 'each'>
+}
+type OpenEachReads = { data: { ids: string[] }; loads: Record<string, 'each'> }
+// Any text is a name of such a shape, and of the kind its signature declares, so it takes that kind's form alone,
+// whether it is typed as text or as any
+// holds: timer.named-by-shape
+// holds: call.named-by-shape
+// holds: reconcile.reload-named-by-shape
+export const namedByIndex = [
+  state<Open, { type: 'GO' }>()({
+    data: { ids: [] },
+    arms: ({ single }) => ({ t: single({ after: 1, expired: () => {} }) }),
+    calls: ({ single }) => ({ x: single({ work: () => {} }) }),
+    on: {
+      GO: (_event, { arm, disarm, call, cancel }) => {
+        arm(str)
+        arm(str, 5)
+        arm(anyName, 5)
+        disarm(str)
+        call(str)
+        cancel(str)
+        // @ts-expect-error a call that is one takes no key, nor an input its shape does not name
+        call(str, 'k', 1)
+        // @ts-expect-error nor where the name is typed any
+        call(anyName, 'k', 1)
+        // @ts-expect-error a timer that is one takes no key
+        arm(str, 'k')
+        // @ts-expect-error nor with how long
+        arm(str, 'k', 5)
+        // @ts-expect-error nor where the name is typed any
+        arm(anyName, 'k', 5)
+        // @ts-expect-error and is taken back with none
+        disarm(str, 'k')
+        // @ts-expect-error as a call is
+        cancel(str, 'k')
+      },
+    },
+  }),
+  state<OpenEach, { type: 'GO' }>()({
+    data: { ids: [] },
+    arms: ({ each }) => ({ t: each({ after: 1, expired: () => {} }) }),
+    calls: ({ each }) => ({ x: each({ work: () => {} }) }),
+    on: {
+      GO: (_event, { arm, disarm, call, cancel }) => {
+        arm(str, 'k')
+        arm(str, 'k', 5)
+        disarm(str)
+        disarm(str, 'k')
+        call(str, 'k')
+        cancel(str, 'k')
+        // @ts-expect-error a timer for each key needs its key
+        arm(str)
+        // @ts-expect-error and how long is no key
+        arm(str, 5)
+        // @ts-expect-error nor where the name is typed any
+        arm(anyName)
+        // @ts-expect-error a call for each key needs its key
+        call(str)
+        // @ts-expect-error nor where the name is typed any
+        call(anyName)
+        // @ts-expect-error and its shape names no input
+        call(str, 'k', 1)
+      },
+    },
+  }),
+  // Each table is read for its own names: what names the timers says nothing of what names the calls
+  state<OpenCalls, { type: 'GO' }>()({
+    arms: ({ each }) => ({ soon: each({ after: 1, expired: () => {} }) }),
+    calls: ({ single }) => ({ x: single({ work: () => {} }) }),
+    on: {
+      GO: (_event, { arm, call }) => {
+        arm(anyName)
+        // @ts-expect-error a call that is one takes no key, nor an input its shape does not name
+        call(str, 'k', 1)
+      },
+    },
+  }),
+  state<OpenArms, { type: 'GO' }>()({
+    arms: ({ single }) => ({ t: single({ after: 1, expired: () => {} }) }),
+    calls: ({ each }) => ({ one: each({ work: () => {} }) }),
+    on: {
+      GO: (_event, { arm, call }) => {
+        call(anyName, 'k', 1)
+        // @ts-expect-error a timer that is one takes no key
+        arm(str, 'k', 5)
+      },
+    },
+  }),
+  state<OpenReads, { type: 'GO' }>()({
+    data: { ids: [] },
+    loads: (load) => ({ r: load({ work: () => 1, done: () => {} }) }),
+    on: {
+      GO: (_event, { reload }) => {
+        reload(str)
+        // @ts-expect-error a read that is one is launched again with no key
+        reload(str, 'k')
+      },
+    },
+  }),
+  state<OpenEachReads, { type: 'GO' }>()({
+    data: { ids: [] },
+    loads: (load) => ({ r: load({ each: 'ids', work: () => 1, done: () => {} }) }),
+    on: { GO: (_event, { reload }) => (reload(str), reload(str, 'k')) },
+  }),
+]
 
 // ---- Reads launched again ----
 

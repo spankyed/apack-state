@@ -27,6 +27,7 @@ const call = (
     signal: { aborted: false },
     progress: progress ?? (() => {}),
     ask: ask ?? (() => unanswered),
+    defect: () => {},
   })
 
 export const awaiting: readonly Case[] = [
