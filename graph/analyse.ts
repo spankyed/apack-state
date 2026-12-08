@@ -10,6 +10,7 @@ import {
   flattenObjectLiteral,
   literalOf,
   madeByHelper,
+  type TableFn,
   resolveStaticFrom,
   typesAsHeld,
   unwrapTransparentOrFreeze,
@@ -1362,6 +1363,52 @@ const analyseState = (
     }
   }
 
+  /**
+   * The builder a table's key is given, where it is written out there, and what it returns: an arrow's expression, or
+   * what each `return` of a body gives, not counting those of a function inside it. A method is one, and so is a
+   * function. Undefined where the key is given no function written out, where it is async or a generator, which
+   * return no table, where its body returns nothing or a `return` gives nothing, and where it is no arrow and names
+   * its own `this` or `super`: it is called on the definition before that is frozen, and may write any table of it.
+   */
+  const builderOf = (
+    property: TS.Node,
+    made: TS.Node | undefined,
+  ): { readonly fn: TableFn; readonly returned: readonly (TS.Node | undefined)[] } | undefined => {
+    const fn =
+      ts.isMethodDeclaration(property) && property.body
+        ? property
+        : made && (ts.isArrowFunction(made) || ts.isFunctionExpression(made))
+          ? made
+          : undefined
+    if (!fn?.body || fn.asteriskToken || ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async) return undefined
+    if (!ts.isArrowFunction(fn)) {
+      let ownThis = false
+      const visit = (node: TS.Node): void => {
+        if (ownThis) return
+        // A function of its own has a `this` of its own, and a name worked out for it is outside it.
+        if (ts.isFunctionLike(node) && !ts.isArrowFunction(node)) {
+          if (node.name && ts.isComputedPropertyName(node.name)) visit(node.name)
+          return
+        }
+        if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword) ownThis = true
+        else ts.forEachChild(node, visit)
+      }
+      for (const param of fn.parameters) visit(param)
+      visit(fn.body)
+      if (ownThis) return undefined
+    }
+    if (!ts.isBlock(fn.body)) return { fn, returned: [unwrapTransparentOrFreeze(env, fn.body)] }
+    const returns: TS.ReturnStatement[] = []
+    const visit = (node: TS.Node): void => {
+      if (ts.isFunctionLike(node)) return
+      if (ts.isReturnStatement(node)) returns.push(node)
+      ts.forEachChild(node, visit)
+    }
+    ts.forEachChild(fn.body, visit)
+    if (!returns.length || returns.some((each) => !each.expression)) return undefined
+    return { fn, returned: returns.map((each) => unwrapTransparentOrFreeze(env, each.expression)) }
+  }
+
   const readHandlerTable = (
     made: TS.Node | undefined,
     here: Site,
@@ -1369,15 +1416,14 @@ const analyseState = (
     name: string,
     property?: TS.Node,
   ): void => {
-    let tableObj = made
-    let builderFn: TS.ArrowFunction | undefined
-    if (name === 'answers' && made && ts.isArrowFunction(made)) {
-      builderFn = made
-      tableObj = unwrapTransparentOrFreeze(env, made.body)
-    }
+    // `answers` may be written out, or made by a builder from what it is handed: each table that builder may return.
+    const built = name === 'answers' && property ? builderOf(property, made) : undefined
+    const builderFn = built?.fn
+    const tables = built ? built.returned : [made]
     // Handlers that are not each written out under a name of their own are not all read.
-    if (!tableObj || !ts.isObjectLiteralExpression(tableObj)) {
-      noteUncertain(`could not statically read ${where(path, name)}`, tableObj ?? property)
+    const unread = tables.find((table) => !table || !ts.isObjectLiteralExpression(table))
+    if (unread !== undefined || tables.includes(undefined)) {
+      noteUncertain(`could not statically read ${where(path, name)}`, unread ?? made ?? property)
       unreadHandler(here, where(path, name))
       markUnreadTable(name)
       for (const entry of handled) if (entry.path === path && entry.table === name) entry.unknown = true
@@ -1387,7 +1433,8 @@ const analyseState = (
     }
     const known = new Set<string>()
     let hasUnread = false
-    for (const item of flattenObjectLiteral(env, tableObj, spreadCache)) {
+    const items = tables.flatMap((table) => flattenObjectLiteral(env, table as TS.ObjectLiteralExpression, spreadCache))
+    for (const item of items) {
       if (item.kind === 'unread') {
         scan(item.node, here)
         hasUnread = true
@@ -1819,9 +1866,14 @@ const analyseState = (
         ...atNode(call),
       })
     }
+    // An entry a builder returns in more than one place is listed once for each way it is written.
     const listed = name === 'follows' ? follows : name === 'loads' ? loads : name === 'calls' ? calls : undefined
-    listed?.push(`${entryName}${path ? ` in ${path}` : ''}: ${detail}`)
-    if (name !== 'starts') placed.push({ path, kind: name, name: entryName, detail })
+    const line = `${entryName}${path ? ` in ${path}` : ''}: ${detail}`
+    if (listed && !listed.includes(line)) listed.push(line)
+    const alreadyPlaced = placed.some(
+      (each) => each.path === path && each.kind === name && each.name === entryName && each.detail === detail,
+    )
+    if (name !== 'starts' && !alreadyPlaced) placed.push({ path, kind: name, name: entryName, detail })
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
@@ -1847,7 +1899,7 @@ const analyseState = (
   const readTableEntry = (
     entry: TS.ObjectLiteralElementLike,
     name: BuiltKind,
-    made: TS.ArrowFunction,
+    made: TableFn,
     path: string,
     here: Site,
     unreadEntries: () => void,
@@ -1932,21 +1984,18 @@ const analyseState = (
 
   /** A state's own `write` or `run`: what its key is handed makes it, from one object written out. */
   const readOwnWork = (made: TS.Node | undefined, property: TS.Node, name: OwnKind, path: string, here: Site): void => {
-    const body = made && ts.isArrowFunction(made) ? unwrapParens(ts, made.body) : undefined
-    if (
-      !made ||
-      !ts.isArrowFunction(made) ||
-      !body ||
-      !ts.isCallExpression(body) ||
-      !madeByHelper(env, body.expression, made, name, spreadCache)
-    ) {
+    const built = builderOf(property, made)
+    const calls = built?.returned.filter((body): body is TS.CallExpression =>
+      Boolean(body && ts.isCallExpression(body) && madeByHelper(env, body.expression, built.fn, name, spreadCache)),
+    )
+    if (!built || !calls || calls.length !== built.returned.length) {
       noteUncertain(`could not statically read ${where(path, name)}`, made ?? property)
       unreadHandler(here, where(path, name))
       for (const heard of Object.keys(HEARS[name])) handlerAt(path, `${name} (${heard})`, name).unknown = true
       scan(property, here)
       return
     }
-    readDeclaration(body, name, name, path, here, property)
+    for (const call of calls) readDeclaration(call, name, name, path, here, property)
   }
 
   const declarations = (object: TS.ObjectLiteralExpression, path: string): void => {
@@ -2082,20 +2131,17 @@ const analyseState = (
         for (const entry of heardByType)
           if (entry.path === path && entry.table === name) handlerAt(entry.path, entry.on, entry.table).unknown = true
       }
-      if (!made || !ts.isArrowFunction(made)) {
-        noteUncertain(`could not statically read ${where(path, name)}`, property)
+      // Each table the builder may return is read entry by entry, as it is written.
+      const built = builderOf(property, made)
+      const unread = built?.returned.find((table) => !table || !ts.isObjectLiteralExpression(table))
+      if (!built || unread !== undefined || built.returned.includes(undefined)) {
+        noteUncertain(`could not statically read ${where(path, name)}`, unread ?? made ?? property)
         unreadEntries()
         scan(property, here)
         continue
       }
-      const body = unwrapParens(ts, made.body)
-      if (!body || !ts.isObjectLiteralExpression(body)) {
-        noteUncertain(`could not statically read ${where(path, name)}`, body ?? made.body)
-        unreadEntries()
-        scan(property, here)
-        continue
-      }
-      for (const entry of body.properties) readTableEntry(entry, name, made, path, here, unreadEntries)
+      for (const table of built.returned as TS.ObjectLiteralExpression[])
+        for (const entry of table.properties) readTableEntry(entry, name, built.fn, path, here, unreadEntries)
     }
   }
 

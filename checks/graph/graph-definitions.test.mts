@@ -4,6 +4,7 @@
 //   node --test checks/graph/graph-definitions.test.mts
 import './typescript.mjs'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { join, resolve } from 'node:path'
 import type * as TS from 'typescript'
 // Direct import: a `ts.Program` and the nodes of one cannot be cloned to the thread `./analyser.mts` reads on.
 import {
@@ -120,6 +121,35 @@ run([
         const source = program.getSourceFile(file)
         for (const each of found) strictEqual((each.call as TS.CallExpression).getSourceFile(), source)
       })
+    },
+  ],
+  // holds: graph.definitions-found
+  [
+    'the definitions of a program it is handed are what that program holds, even where nothing on disk does',
+    () => {
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
+      // A file only the program holds: one read from anywhere else is not there.
+      const file = join(root, '__virtual__', 'definitions.ts')
+      const text = `import { state } from '../package/index.ts'
+export const first = state<{ data: { n: number } }>()({ data: { n: 1 } })
+export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
+`
+      const base = ts.createCompilerHost(configOptions, true)
+      const held = (name: string): boolean => resolve(name) === file
+      const program = ts.createProgram([file], configOptions, {
+        ...base,
+        fileExists: (name) => held(name) || base.fileExists(name),
+        readFile: (name) => (held(name) ? text : base.readFile(name)),
+        getSourceFile: (name, version, onError, fresh) =>
+          held(name)
+            ? ts.createSourceFile(name, text, version, true)
+            : base.getSourceFile(name, version, onError, fresh),
+      })
+      const source = program.getSourceFile(file)
+      ok(source, 'the program holds the file')
+      const found = findStateDefinitions([file], { program }).get(file)!
+      deepStrictEqual(found.map(at), ['2:22', '3:23'])
+      for (const each of found) strictEqual((each.call as TS.CallExpression).getSourceFile(), source)
     },
   ],
   // holds: graph.keys-said

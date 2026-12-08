@@ -808,6 +808,12 @@ export const CLAIMS = [
     needs: ANALYSED,
   },
   {
+    id: 'graph.builders-read',
+    says: 'A builder is read written as an arrow that is its table, or for `write` and `run` its call, as an arrow with a body, as a method and as a function, wherever each value it returns is a table written out, or for `write` and `run` a call, and what is read of it is what is read of the arrow that is its table. What it returns in more than one place is each read, and an entry written the same way in two of them is listed once. A builder that names its own `this` or `super`, is async or a generator, or returns anything else is not read, and that is said where it is.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
     id: 'graph.complete-names-every-move',
     says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made.',
     from: GRAPH,

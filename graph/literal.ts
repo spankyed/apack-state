@@ -41,7 +41,7 @@ export interface SpreadCache {
   /** Each list of names asked about, and the names it holds (`keysOf`). */
   readonly keys: Map<TS.Node, readonly string[] | undefined>
   /** Each table of declarations, and what it does with what it is handed (`tableUses`). */
-  readonly written: Map<TS.ArrowFunction, TableUses>
+  readonly written: Map<TableFn, TableUses>
   /** Each binding asked about, and whether nothing gives it another value after it is declared (`isUnassigned`). */
   readonly unassigned: Map<TS.Symbol, boolean>
 }
@@ -1053,6 +1053,13 @@ export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCac
 
 export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'holds' | 'answers' | 'write' | 'run'
 
+/** A table builder written out: an arrow, a function expression or a method, called once with what makes entries. */
+export type TableFn = TS.ArrowFunction | TS.FunctionExpression | TS.MethodDeclaration
+
+/** The parameter a table builder is handed what makes entries in: its first, past a declared `this`. */
+const tableParam = (ts: TsModule, table: TableFn): TS.ParameterDeclaration | undefined =>
+  table.parameters.find((param) => !(ts.isIdentifier(param.name) && param.name.text === 'this'))
+
 /** What a table of calls is handed: one of these makes each of its entries. */
 const CALL_HELPERS = new Set(['single', 'each', 'many'])
 
@@ -1066,8 +1073,8 @@ const destructuredHelperKey = (ts: TsModule, decl: TS.BindingElement): string | 
   return undefined
 }
 
-const isTableParam = (ts: TsModule, decl: TS.Node | undefined, table: TS.ArrowFunction): boolean =>
-  Boolean(decl && ts.isParameter(decl) && decl === table.parameters[0] && !decl.dotDotDotToken && !decl.initializer)
+const isTableParam = (ts: TsModule, decl: TS.Node | undefined, table: TableFn): boolean =>
+  Boolean(decl && ts.isParameter(decl) && decl === tableParam(ts, table) && !decl.dotDotDotToken && !decl.initializer)
 
 /** What a table does with what it is handed: the names it gives another value or writes through, and those it uses whole. */
 interface TableUses {
@@ -1080,7 +1087,7 @@ interface TableUses {
  * What a table, its parameters with their defaults and its body, does with the names its first parameter binds, read
  * once for every entry of it (`TableUses`).
  */
-const tableUses = (env: GraphEnv, table: TS.ArrowFunction, cache: SpreadCache): TableUses => {
+const tableUses = (env: GraphEnv, table: TableFn, cache: SpreadCache): TableUses => {
   const { ts } = env
   const known = cache.written.get(table)
   if (known) return known
@@ -1089,7 +1096,7 @@ const tableUses = (env: GraphEnv, table: TS.ArrowFunction, cache: SpreadCache): 
     if (ts.isIdentifier(name)) names.add(name.text)
     else for (const el of name.elements) if (!ts.isOmittedExpression(el)) bound(el.name)
   }
-  const first = table.parameters[0]
+  const first = tableParam(ts, table)
   if (first) bound(first.name)
   const written = new Set<TS.Symbol>()
   const whole = new Set<TS.Symbol>()
@@ -1119,7 +1126,7 @@ const tableUses = (env: GraphEnv, table: TS.ArrowFunction, cache: SpreadCache): 
     ts.forEachChild(node, visit)
   }
   for (const param of table.parameters) visit(param)
-  visit(table.body)
+  if (table.body) visit(table.body)
   const uses = { written, whole }
   cache.written.set(table, uses)
   return uses
@@ -1134,7 +1141,7 @@ const tableUses = (env: GraphEnv, table: TS.ArrowFunction, cache: SpreadCache): 
 export const madeByHelper = (
   env: GraphEnv,
   callee: TS.Node,
-  table: TS.ArrowFunction,
+  table: TableFn,
   tableKind: TableKind,
   cache: SpreadCache,
 ): boolean => {

@@ -609,8 +609,10 @@ What it reads:
   `lock (acquired)`, `lock (failed)`, `docs (updated)`, a timer's `patience (expired)`. These are the names a step's
   log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
-  and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each an arrow whose body is the table or, for `write`
-  and `run`, the call. `arms` is a plain table, and an entry with `each: true` is keyed.
+  and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each a builder written as an arrow whose body is the
+  table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose every return is
+  one. What it returns in more than one place is each read, and an entry written the same way in two is listed once.
+  `arms` is a plain table, and an entry with `each: true` is keyed.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a `reload`,
   an `arm` and a `disarm`. Each is an edge that names its target, and whether that is a state of this system or a
   peer of it (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a backend, and the backend
@@ -654,7 +656,10 @@ time a move a graph did not name, the mutants workflow, and the recorded graphs 
 
 What it does not read yet, each where it would go:
 
-- **A builder written as a method, or as an arrow with a block body**, is not read, and is said as uncertain.
+- **A builder the door may not call as it is written to be read**, which is not read and is said as uncertain: one
+  that names its own `this` or `super`, which is called on the definition before it is frozen and may write any table
+  of it; an async one or a generator, which gives the door no table; and one with a return that is not a table
+  written out (a call, for `write` and `run`), a return of nothing, or no return.
 - **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
   `CALLS_HEAR` and `CALL_HELPERS`, with their `concurrency` and `whenPending`), whose `CALLS_HEAR` becomes an entry of
   `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect`, `entered`, `awaits`, `exit`
