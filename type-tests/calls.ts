@@ -15,6 +15,8 @@ type Asks = {
   WIDE: { args: {}; answer: string; progress: number | undefined }
   NUL: { args: {}; answer: string; progress?: string | null }
   OPEN: { args: {}; answer: string; progress?: unknown }
+  ANY: { args: {}; answer: string; progress: any }
+  ANY_MAYBE: { args: {}; answer: string; progress?: any }
   UNI: { args: { a: 1 }; answer: string; progress: number } | { args: { b: 1 }; answer: string }
 }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
@@ -490,6 +492,26 @@ export const askProgress = [
         },
         done: () => {},
       }),
+    }),
+  }),
+  inNet<{ calls: { any: 'single'; anyMaybe: 'single'; anyTyped: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // Where the ask's progress is any, optional or not, the call's update is any
+      any: single('svc', 'ANY', {
+        progress: (update) => {
+          const typed: IsAny<typeof update> = true
+          void typed
+        },
+        done: () => {},
+      }),
+      anyMaybe: single('svc', 'ANY_MAYBE', {
+        progress: (update) => {
+          const typed: IsAny<typeof update> = true
+          void typed
+        },
+        done: () => {},
+      }),
+      anyTyped: single('svc', 'ANY', { progress: (_update: any) => {}, done: () => {} }),
     }),
   }),
   inNet<{ calls: { uni: 'single' } }, never>()({

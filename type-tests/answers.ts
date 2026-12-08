@@ -381,6 +381,8 @@ type Reporting = {
   NUL: { args: {}; answer: number; progress?: string | null }
   NULL: { args: {}; answer: number; progress?: null }
   OPEN: { args: {}; answer: number; progress?: unknown }
+  ANY: { args: {}; answer: number; progress: any }
+  ANY_MAYBE: { args: {}; answer: number; progress?: any }
   UNI: { args: { a: 1 }; answer: number; progress: number } | { args: { b: 1 }; answer: number }
 }
 const reporting = state<{ data: { count: number } }, never, Reporting>()
@@ -451,6 +453,9 @@ export const optionalProgress = [
       OPEN: answer('OPEN', { work: (_input, { progress }) => (progress(undefined), progress(5), 1), done: () => 1 }),
       // An ask whose shape is a union reports what the members that declare a progress declare
       UNI: answer('UNI', { work: (_input, { progress }) => (progress(1), 1), done: () => 1 }),
+      // Where it is any, optional or not, the work may report anything at all
+      ANY: answer('ANY', { work: (_input, { progress }) => (progress(1), progress(undefined), 1), done: () => 1 }),
+      ANY_MAYBE: answer('ANY_MAYBE', { work: (_input, { progress }) => (progress(1), 1), done: () => 1 }),
     }),
   }),
   reporting({

@@ -50,8 +50,8 @@ export interface AskShape {
   readonly refuses?: string | Readonly<Record<string, object>>
   /**
    * What its work may report to whoever asked, while it runs, read as `Required` reads it: marking it optional adds
-   * no `undefined`, and a type that includes `undefined`, or is `unknown`, is reported as declared, `undefined`
-   * included. An ask that names none, or names only `undefined`, reports nothing.
+   * no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is reported as declared,
+   * `undefined` included. An ask that names none, or names only `undefined`, reports nothing.
    */
   readonly progress?: unknown
 }
@@ -568,8 +568,8 @@ export type Awaiting<Q extends AskShape> = Awaits & {
  * only `undefined`. Each member of an ask whose shape is a union reports what that member declares.
  */
 type ProgressOf<Q> = Q extends unknown ? Reportable<Required<Q>[keyof Q & 'progress']> : never
-/** A progress type that is only `undefined` is no progress at all. */
-type Reportable<P> = [P] extends [undefined] ? never : P
+/** A progress type that is only `undefined` is no progress at all; `any`, which takes every value, is any progress. */
+type Reportable<P> = 0 extends 1 & P ? P : [P] extends [undefined] ? never : P
 
 interface Awaiter<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, K extends string> {
   /** What the work gives is the answer, and a failure of it answers `failed` where `failed` is not given. */
