@@ -19,12 +19,14 @@ type App = {
 }
 type Alone = { here: {}; views: {} }
 type Empty = { here: {}; peers: {}; views: {} }
+type Optional = { here: {}; peers?: { audit: { events: { type: 'NOTE'; text: string } } }; views: {} }
 
 const typed = system<App>()
 const window = system<App>()
 const untyped = system()
 const alone = system<Alone>()
 const empty = system<Empty>()
+const optional = system<Optional>()
 
 /** A port written as a class, whose members read the port they are called on. */
 class Recorder {
@@ -75,6 +77,13 @@ export const peers = [
   alone.peer('runHistory', () => {}),
   // @ts-expect-error as one that declares none takes none
   empty.peer('runHistory', () => {}),
+  // A net may write its peers as optional, and they are its peers all the same
+  optional.peer('audit', (event) => event.text satisfies string),
+  optional.peer('audit', { tell: (_name, event) => event.text satisfies string }),
+  // @ts-expect-error and a name it does not declare is still none
+  optional.peer('unknown', () => {}),
+  // @ts-expect-error as a net whose peers can only be left out declares none
+  system<{ here: {}; peers?: never; views: {} }>().peer('audit', () => {}),
   // A system held to no net takes any name, as a callback or a port
   untyped.peer('anything', (event) => event.type satisfies string),
   untyped.peer('anything', { tell: (name, event) => [name, event.type] }),
@@ -249,4 +258,12 @@ export const unbound = [
       sent.push({ type: 'INC' })
     },
   }),
+]
+
+// A system has no hook after a step commits: what a store sends from its own commit hook is taken in turn after that
+// step, which `checks/package/package.test.mjs` runs, so a system is given no `afterTransact`
+export const noCommitHook = [
+  system({ onDefect: () => {} }),
+  // @ts-expect-error a system takes no hook to run after a step commits
+  system({ afterTransact() {} }),
 ]

@@ -9,7 +9,7 @@
 //
 // This is written as the contract has it: `each` a function of the data, `from` the fields that ask it again, and
 // `args` given the data and the key. `standing` makes one of the other.
-import type { Declared } from '../contract/index.ts'
+import { type Declared, noArgs } from '../contract/index.ts'
 import type { Read } from './read.ts'
 
 /** A field whose value says which there are: a list of text, or a table by its keys. */
@@ -122,6 +122,6 @@ export const standing = (entry: Table, reads: 'named' | 'whole'): Declared & Tab
           : named === undefined
             ? (_data: Table, key: string): unknown => given(key)
             : (data: Table, key: string): unknown => given(key, picked(data, named))
-  } else if (args !== undefined) made['args'] = args
+  } else if (!noArgs(args)) made['args'] = args
   return made as Declared & Table
 }

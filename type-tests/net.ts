@@ -380,6 +380,49 @@ export const alone = [
   }),
 ]
 
+// A net may write its peers as optional: they are told and asked as peers all the same, and a name it does not declare
+// is no peer
+type Optional = {
+  here: { logs: { events: { type: 'LINE'; line: string } } }
+  peers?: {
+    window: { events: { type: 'CHANGED'; n: number } }
+    backend: { events: never; asks: { READ: { args: { path: string }; answer: string } } }
+  }
+  views: Record<never, never>
+}
+// holds: handler.net-checked
+export const optional = [
+  stateIn<Optional>({ peers: { window: true, backend: true } })<S, E>()({
+    data,
+    on: {
+      GO: (_event, { tell }) => {
+        tell('window', { type: 'CHANGED', n: 1 })
+        tell({ peer: 'window' }, { type: 'CHANGED', n: 1 })
+        // @ts-expect-error an event that peer does not take
+        tell('window', { type: 'LINE', line: '' })
+        // @ts-expect-error a peer it does not declare
+        tell({ peer: 'runHistory' }, { type: 'ANY' })
+      },
+    },
+    loads: (load) => ({
+      read: load({
+        work: async (_input, { ask }) => {
+          const read = await ask('backend', 'READ', { path: '/' })
+          return read.ok ? read.value : ''
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+// holds: handler.net-checked
+export const listsEachPeer = (): void => {
+  // @ts-expect-error what the definition says it can reach lists each peer it declares
+  void stateIn<Optional>({ peers: { window: true } })
+  // @ts-expect-error and is given wherever the net declares a peer, written optional or not
+  void stateIn<Optional>()
+}
+
 // What an answer's work asks is held to the net as what a read's work asks is
 type Stops = { STOP: { args: { id: string }; answer: { id: string } } }
 type Bus = {

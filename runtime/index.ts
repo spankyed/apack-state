@@ -10,11 +10,15 @@ import {
   type AskShape,
   type Each,
   type Net,
+  type PeerAt,
+  type PeersOf,
   type Read,
   type Shape,
   type Shown,
   type StartKey,
   type State,
+  type TakesNothing,
+  type Written,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
@@ -152,16 +156,14 @@ export type Peer<E extends AnyEvent = AnyEvent> =
  * The names a system held to `N` gives its peers: those `N` declares, none where it declares no peers, or any where
  * it is held to no net.
  */
-export type PeerName<N extends Net> = [N] extends [never] ? string : keyof N['peers'] & string
+export type PeerName<N extends Net> = [N] extends [never] ? string : keyof PeersOf<N> & string
 
 /** What a peer of that name is told, each event as `Read` types it: any event where the system is held to no net. */
 export type PeerEvent<N extends Net, K extends string> = [N] extends [never]
   ? AnyEvent
-  : K extends keyof N['peers']
-    ? NonNullable<N['peers']>[K]['events'] extends infer E
-      ? E extends AnyEvent
-        ? Read<E>
-        : never
+  : PeerAt<N, K>['events'] extends infer E
+    ? E extends AnyEvent
+      ? Read<E>
       : never
     : never
 
@@ -200,6 +202,17 @@ export interface Options {
   readonly onFault?: (error: unknown, what: string) => void
   readonly limits?: Partial<Limits>
 }
+
+/** What a program's `ask` is given after the name: what it asks with, left out where the ask takes nothing, and how. */
+type AskedBy<Q extends AskShape> = [
+  args: NoInfer<Read<Written<Q['args']>>>,
+  progress?: (updates: readonly Q['progress'][]) => void,
+  how?: Delivering,
+] extends infer Given extends unknown[]
+  ? TakesNothing<Q['args']> extends true
+    ? [] | Given
+    : Given
+  : never
 
 /**
  * A running set of states. Held to a net `N`, its peers are the ones `N` declares, each told what `N` says it takes;
@@ -249,13 +262,14 @@ export interface System<N extends Net = never> {
    * be what was read from a state, as it is.
    */
   readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: NoInfer<Read<E>>) => Promise<void>
-  /** Asks a state. `how` says what it is delivered as, and the step of another system that caused it. */
+  /**
+   * Asks a state. `how` says what it is delivered as, and the step of another system that caused it. Its arguments
+   * may be left out where the ask takes nothing, as in every form that asks, and are then `{}`.
+   */
   readonly ask: <A extends Asks, Q extends keyof A & string>(
     of: Handle<Shape, never, A>,
     name: Q,
-    args: NoInfer<Read<A[Q]['args']>>,
-    progress?: (updates: readonly A[Q]['progress'][]) => void,
-    how?: Delivering,
+    ...given: AskedBy<A[Q]>
   ) => Asking<A[Q]>
   /** What a reader sees: the state as of the last step that left, or nothing where none runs there. */
   readonly read: <S extends Shape>(of: Handle<S, never>) => Shown<S> | undefined
@@ -521,8 +535,14 @@ export const runtime =
       stop: (of) => h.stop(of?.ref),
       drain: h.drain,
       send: (to, event) => h.send(to.ref, event),
-      ask: (of, name, args, progress, how) =>
-        asking(of.ref, name, args, progress as ((updates: readonly unknown[]) => void) | undefined, how),
+      ask: (of, name, ...given) =>
+        asking(
+          of.ref,
+          name,
+          given.length > 0 ? given[0] : {},
+          given[1] as ((updates: readonly unknown[]) => void) | undefined,
+          given[2],
+        ),
       read: (of) => h.read(of.ref) as never,
       snapshot: h.snapshot,
       subscribe: h.subscribe,

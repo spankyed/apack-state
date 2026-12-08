@@ -243,7 +243,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.net-checked',
-    says: 'Where a definition says what it can reach, what its handlers tell and what its work asks are held to that: a state of the system or a peer it does not name, an event the one told does not take or one without a field it carries, an ask not answered there or with arguments other than those declared, and any peer of a net that names none, do not compile. What it follows is a view the net names, with the arguments the view declares, and the rows the view declares. Work written for one net is not work of another.',
+    says: 'Where a definition says what it can reach, what its handlers tell and what its work asks are held to that: a state of the system or a peer it does not name, an event the one told does not take or one without a field it carries, an ask not answered there or with arguments other than those declared, and any peer of a net that names none, do not compile. What it follows is a view the net names, with the arguments the view declares, and the rows the view declares. Arguments, to an ask or a view, by every form that asks, may be left out where `{}` is a value of them or they are `undefined` or `void` alone, and not where one field must be given or `undefined` or `void` is one of several; left out, what is handed is `{}`, `undefined` is written only where they take it, and `void` is written as `undefined`. Work written for one net is not work of another.',
     from: `${LEGACY_TYPES}/peers.ts; ${LEGACY_TYPES}/answers.ts; ${LEGACY_TYPES}/follows.ts`,
     needs: TYPES,
   },
@@ -1029,7 +1029,7 @@ export const CLAIMS = [
   // ---- The door ----
   {
     id: 'door.load-asks',
-    says: 'A load may say what it asks and of whom, `load(to, ASK, { from?, each?, args?, progress?, done })`, and the door makes it the work that asks. What `args` makes is the ask’s arguments, and is required unless the ask takes nothing; `progress` is handed what the answer reports while it is worked out; `done` is handed how the ask ended, its answer or its refusal, typed by the ask. A name, or an ask, the net does not have is refused at compile time.',
+    says: 'A load may say what it asks and of whom, `load(to, ASK, { from?, each?, args?, progress?, done })`, and the door makes it the work that asks. What `args` makes is the ask’s arguments, and may be left out where `{}` is a value of them, as of arguments whose every field may be left out, or where they are `undefined` or `void` alone, and is written everywhere else, a union with either included; left out, or written `undefined`, which is no function, the answer is handed `{}`, as by every form that asks, where `undefined` written as what work’s `ask` asks with is handed on as it is; `progress` is handed what the answer reports while it is worked out; `done` is handed how the ask ended, its answer or its refusal, typed by the ask. A name, or an ask, the net does not have is refused at compile time.',
     from: 'legacy docs/api.md, loads; apack’s 23 loads, each of which asks another state',
     needs: { ...TYPES, exemplar: 2 },
   },
@@ -1121,7 +1121,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.typed-peers',
-    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none or says nothing of peers, and the peer of a name is told that peer’s events, narrowed by their type and read: nothing in them is written, at any depth, and a list a field holds is not changed in place. A system held to no net takes any name, as a function or a port.',
+    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none or says nothing of peers, whether its `peers` is written optional or not, and the peer of a name is told that peer’s events, narrowed by their type and read: nothing in them is written, at any depth, and a list a field holds is not changed in place. A system held to no net takes any name, as a function or a port.',
     from: PARITY,
     needs: PACKAGE_TYPES,
   },
