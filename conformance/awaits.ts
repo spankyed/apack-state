@@ -144,6 +144,28 @@ export const awaiting: readonly Case[] = [
         'and a done may await',
       )
 
+      const refused = (make: () => unknown): string => {
+        try {
+          make()
+          return 'made'
+        } catch (error) {
+          return error instanceof TypeError ? 'TypeError' : 'another error'
+        }
+      }
+      const fn = (): number => 0
+      equal(
+        [
+          refused(() => awaits(5 as never)),
+          refused(() => awaits(undefined as never)),
+          refused(() => awaits(fn, 5 as never)),
+          refused(() => awaits(fn, undefined, 'no' as never)),
+          refused(() => awaits(fn, undefined, undefined)),
+          refused(() => awaits(fn, fn, fn)),
+        ],
+        ['TypeError', 'TypeError', 'TypeError', 'TypeError', 'made', 'made'],
+        'work is a function, and then and failed are functions where they are given',
+      )
+
       const launched = b.ask('s', 'PLAIN', 'p', 'y')
       const launch = only(launched, 'launch')
       equal(call(launch), 'worked y', 'its work is called by the runtime with the work’s scope')
@@ -192,6 +214,7 @@ export const awaiting: readonly Case[] = [
       const told: unknown[] = []
       call(peer, (to) => (told.push(to), unanswered))
       equal(told, [{ peer: 'far' }], 'a peer is asked as one')
+      equal(Object.isFrozen((peer.input as { to: unknown }).to), true, 'whom it asks is frozen, as what it tells is')
       equal(
         answersTo(
           b.settle(peer.work, {

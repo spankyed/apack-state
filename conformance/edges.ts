@@ -97,6 +97,10 @@ export const edges: readonly Case[] = [
         throws(() => kept?.refuse('k', 'm')),
         'what an answerer was given to refuse with is dead with the rest',
       )
+      ok(
+        throws(() => kept?.forward('s')),
+        'and so is what it was given to forward with',
+      )
     },
   },
 

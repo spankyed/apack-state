@@ -159,6 +159,7 @@ const run = (program, scope) => {
 }
 
 /** Where a handler at `ref` reads: its own address, one under it, or one it may not read. */
+// holds: handler.scope-reads-under
 const placeOf = (where, ref) => {
   if (where === 'up') return ref.slice(0, Math.max(0, ref.lastIndexOf('/')))
   if (where === 'other') return ref.startsWith('s') ? '1' : 's'
@@ -243,6 +244,9 @@ const bare = { acquire, release }
 const expired = (scope) => run(scope.data.plan?.expired, scope)
 const setup = (scope) => void run(scope.data.plan?.setup, scope)
 /** An exit does what its state's plan says, and gives the change the program carried, which is not looked at. */
+// holds: handler.exit-as-left
+// holds: handler.exit-changes-nothing
+// holds: handler.on-exit
 const exit = (scope) => run(scope.data.plan?.exit, scope)
 const invariant = (value) => {
   if (value.data.inv === 'throw') throw new Error('the invariant was asked to throw')
@@ -574,6 +578,7 @@ const broken = [
   define({ internal: { GO: null } }),
   define({ arms: { t1: { after: 1 } } }),
   define({ setup: 1 }),
+  define({ initial: 'a', states: { a: { exit: 1 } } }),
   define({ postpones: 'GO' }),
   define({ initial: 'a', states: { a: { postpones: ['GO', 1] } } }),
 ]
@@ -684,6 +689,8 @@ const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
 const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN, Number.POSITIVE_INFINITY]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
 // How an answer may wait for work: as one function, with what follows it, and as another's answer
+// holds: answer.awaits
+// holds: answer.forward
 const AWAITS = ['awaits', 'awaits', 'awaits then', 'awaits bare', 'awaits failed', 'forward', 'forward']
 // Whom an answer is forwarded to: a state, one under it, a peer, and by its place what is neither
 const FORWARDS = ['s', '1', 's/kid/k1', 's/solo', 'nope', { peer: 'window' }, 0, 2, 6]
@@ -706,6 +713,7 @@ const READS = [
   'nothing',
 ]
 // What an event or an ask may say it came from, made anew for each
+// holds: log.origin
 const ORIGINS = [() => 'tie', () => ({ system: 'window', step: 3 }), () => [1, { two: 2 }], () => null, () => new Map()]
 // What a refusal's data may say of itself, which is not what the refusal says
 const OVERRIDING = { kind: 'said by its data', message: 'and not by the refusal' }
@@ -1432,6 +1440,8 @@ const sequence = (seed, seen) => {
     // Now and then a time that is no time, which gives the step the time of the one before
     const at = rng.chance(0.03) ? rng.pick([Number.NaN, undefined, '5', Number.POSITIVE_INFINITY, -1 / 0]) : now
     const drawn = { ...drawInput(rng, flight, index), at }
+    // An origin on an input of a kind that takes none is no field of it, and is left as it is
+    if (drawn.kind !== 'event' && drawn.kind !== 'ask' && rng.chance(0.03)) drawn.origin = { deep: [rng.below(2)] }
     unsound = []
     const odd = rng.next()
     const top = rng.chance(0.5)
@@ -1477,6 +1487,9 @@ const sequence = (seed, seen) => {
     ok(theirs.threw === undefined, `the reference threw out of a step (${theirs.threw}): ${where}`)
 
     // holds: log.one-for-each-step
+    // holds: log.cause
+    // holds: log.since
+    // holds: log.sent
     deepStrictEqual(ours.outputs, theirs.outputs, `the outputs differ: ${where}`)
     const states = [core.snapshot(ours.config), reference.snapshot(theirs.config)]
     deepStrictEqual(states[0], states[1], `the states differ: ${where}`)
