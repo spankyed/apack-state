@@ -174,6 +174,8 @@ export const handlers: readonly Case[] = [
         () => scope.disarm('t'),
         () => scope.call('c'),
         () => scope.cancel('c'),
+        () => scope.read(scope.ref),
+        () => scope.onExit(() => void ran.push('exit')),
       ]
       ok(
         uses.every((use) => throws(use)),
@@ -186,6 +188,8 @@ export const handlers: readonly Case[] = [
         [[], [], [], 1],
         'or leaves with a later step',
       )
+      b.stop('s')
+      equal(ran, [], 'and what it would have given onExit does not run as the state is left')
     },
   },
 

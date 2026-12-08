@@ -10,18 +10,23 @@ import {
   type Arm,
   type Armed,
   type Call,
+  type Awaits,
+  awaits,
   type Changed,
   type Config,
   type Data,
   type Def,
   defined,
+  type Exit,
   type Follows,
+  forwarding,
   given,
   type Handled,
   type Handler,
   type Hold,
   type Input,
   isAnswered,
+  isAwaits,
   isPrepared,
   isRefusal,
   type Kernel,
@@ -34,6 +39,7 @@ import {
   type Peer,
   type Pending,
   Refusal,
+  type Sent,
   type Settled,
   type Setup,
   type Stepped,
@@ -42,12 +48,13 @@ import {
   type TwoPhase,
   type Unit,
   type Value,
+  type Work,
   type WorkFailure,
   type WorkOutcome,
 } from '../contract/index.ts'
 import { compile, type Declaration, type Node, nothingOf, type Sort } from './definition.ts'
 import { gate } from './gate.ts'
-import { ascending, drop, each, empty, get, type Key, type PMap, put } from './map.ts'
+import { ascending, drop, each, empty, get, isMap, type Key, type PMap, put } from './map.ts'
 import { freeze, lists, plain, Refused, table, thenable } from './value.ts'
 
 // ---- The configuration ----
@@ -59,6 +66,10 @@ type Item =
       readonly inside: boolean
       /** What reported it, where something held did. */
       readonly hold?: number
+      /** The handler that said it, where one did. */
+      readonly cause?: Cause | undefined
+      /** The origin of the input it came in. */
+      readonly origin?: unknown
     }
   | {
       readonly kind: 'ask'
@@ -69,7 +80,14 @@ type Item =
       readonly by: number | undefined
       /** The asks the work that made this one answers at the end of. Nothing where no work asked. */
       readonly chain: Chain | undefined
+      readonly origin?: unknown
     }
+
+/** The handler that raised, told or reported an event: the step it ran in, and which of that step's handlers. */
+interface Cause {
+  readonly step: number
+  readonly count: number
+}
 
 /**
  * The asks a piece of work answers at the end of, the innermost first, each named `ref NAME`. An ask that work
@@ -131,6 +149,8 @@ interface Level {
   readonly kept: PMap<Item>
   /** What it starts, follows and loads: the place of each, as its state declares them. */
   readonly decls: readonly number[]
+  /** What handlers gave `onExit` while it was entered, in the order given. */
+  readonly exits: readonly Exit[]
 }
 
 /** One state running at an address. */
@@ -183,8 +203,11 @@ interface WorkEntry {
   readonly by: number | undefined
   /** The asks this work answers at the end of. Its own asks nest under them. */
   readonly chain: Chain | undefined
-  /** What runs when it settles: an answer's `done`, or its state's own. */
+  /** The step it was launched in. */
+  readonly step: number
+  /** What runs when it settles: an answer's `done`, or what the answer awaits gives to, or its state's own. */
   readonly answer: TwoPhase | undefined
+  readonly awaits: Awaits | undefined
   readonly done: ((outcome: WorkOutcome, scope: StepScope) => Next | void) | undefined
   /** What takes each update a state's own work reports. */
   readonly progress: ((update: unknown, scope: StepScope) => Next | void) | undefined
@@ -216,6 +239,8 @@ interface TimerEntry {
   readonly arm: Arm | undefined
   /** The place of the load it asks again when it expires, or 0 for one a handler set. */
   readonly poll: number
+  /** The step it was set in. */
+  readonly step: number
 }
 
 /** Where something kept is: at an address, under the state at `depth`, or under the run itself at -1. */
@@ -416,6 +441,10 @@ interface Working {
    * name. What a reader is given is made anew for these alone, as the step ends.
    */
   readonly flight: Map<string, Set<string>>
+  /** The handler running now, where one is. */
+  doing: Cause | undefined
+  /** Where in `handled` each handler of this step is, by its count. */
+  readonly places: number[]
 }
 
 /** A change a handler returned that cannot be made. */
@@ -627,13 +656,13 @@ const endKept = (w: Working, ref: string, kept: PMap<Item>, why: string): void =
 }
 
 /**
- * Takes down what the entry at `depth` of a running state owns: timers are taken back, work is dropped, what is
- * held is released, what it declared ends, the states it started are stopped, and what was kept for the state
- * under it ends. It costs by what the entry owns. The state is still on its path while this runs, so that work
+ * Takes down what the entry at `depth` of a running state owns: what it declared ends, the states it started are
+ * stopped, its exits run, timers are taken back, work is dropped, what is held is released, and what was kept for
+ * the state under it ends. It costs by what the entry owns. The state is still on its path while this runs, so that work
  * which is dropped finds the asks it made where they are kept.
  */
 function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp: string[]): void {
-  const level = must(current(w, ref).levels[depth])
+  let level = must(current(w, ref).levels[depth])
   // What it declared ends with it, and the states it started first: they are inside it
   for (const place of level.decls) {
     const declared = must(get(w.s.decls, place))
@@ -653,6 +682,16 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
     }
     w.s.decls = drop(w.s.decls, place)
     w.s.dirty = drop(w.s.dirty, place)
+  }
+
+  // Its exit, then what was given to `onExit`, the last given first: each a handler, while it is still on the path
+  if (!w.refusing) {
+    const record = { ref, kind: 'exit', name: level.node.at } as const
+    const run = (fn: Exit): void => handle(w, record, () => within(w, ref, depth, (scope) => void fn(scope), LEAVING))
+    if (level.node.exit !== undefined) run(level.node.exit)
+    for (let at = level.exits.length - 1; at >= 0; at--) run(must(level.exits[at]))
+    // What its exits called of it is its work too, and is dropped with the rest
+    level = must(current(w, ref).levels[depth])
   }
 
   for (const id of ascending(level.timers)) {
@@ -733,6 +772,7 @@ const OWN_WORK = Object.freeze(['write', 'run'] as const)
 const NO_READS: readonly { readonly depth: number; readonly index: number }[] = Object.freeze([])
 const NO_KEYS: readonly (string | undefined)[] = Object.freeze([])
 const NO_PLACES: readonly number[] = Object.freeze([])
+const NO_EXITS: readonly Exit[] = Object.freeze([])
 
 /** Starts what the state at `depth` declares for as long as it is active, then runs its `setup`. */
 const enter = (w: Working, ref: string, depth: number): void => {
@@ -792,7 +832,9 @@ const enter = (w: Working, ref: string, depth: number): void => {
       args: undefined,
       by: undefined,
       chain: undefined,
+      step: w.number,
       answer: undefined,
+      awaits: undefined,
       done: declared.done,
       progress: declared.progress,
     })
@@ -912,6 +954,7 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
       write: 0,
       kept: empty(),
       decls: NO_PLACES,
+      exits: NO_EXITS,
     })
   }
   Object.freeze(data)
@@ -1062,7 +1105,9 @@ const fill = (w: Working, ref: string, depth: number, entry: number, kind: 'call
       args: next.input,
       by: undefined,
       chain: undefined,
+      step: w.number,
       answer: undefined,
+      awaits: undefined,
       done: undefined,
       progress: undefined,
     })
@@ -1230,6 +1275,7 @@ const poll = (w: Working, d: Decl, key: string | undefined, ms: number): void =>
     key,
     arm: undefined,
     poll: d.place,
+    step: w.number,
   })
   setRunning(w, { ...r, levels: withLevel(r.levels, d.depth, { ...level, timers: put(level.timers, id, true) }) })
   setDecl(w, d.place, { polls: put(must(get(w.s.decls, d.place)).polls, keyOf(key), id) })
@@ -1252,15 +1298,32 @@ const eventOf = (value: unknown): AnyEvent => {
 
 // ---- Handlers ----
 
-type Refuse = AnswerScope['refuse']
+/** What a scope is for, beyond its state: the ask its handler answers, or the leaving of its state. */
+interface Purpose {
+  readonly asked?: { readonly name: string; readonly args: unknown }
+  readonly leaving?: true
+}
+
+const NO_PURPOSE: Purpose = Object.freeze({})
+const LEAVING: Purpose = Object.freeze({ leaving: true })
 
 /**
  * Runs `body`, a handler, with a scope for the state at `depth`, and ends the scope when it returns: before the
- * change it returned is made, so nothing the move calls can use it. `refuse` is what an answerer's scope has more.
+ * change it returned is made, so nothing the move calls can use it. `answering` is the scope an answerer is given.
  */
-function within<T>(w: Working, ref: string, depth: number, body: (scope: StepScope, refuse: Refuse) => T): T {
+function within<T>(
+  w: Working,
+  ref: string,
+  depth: number,
+  body: (scope: StepScope, answering: AnswerScope) => T,
+  purpose: Purpose = NO_PURPOSE,
+): T {
   const r = current(w, ref)
   const where = whereOf(ref, must(r.levels[depth]).node)
+  /** What an exit is refused: it changes nothing of its state. */
+  const stays = (what: string): void => {
+    if (purpose.leaving) throw new Error(`${where}: an exit changes nothing of its state, so it ${what}`)
+  }
   let live = true
   const alive = (): void => {
     if (!live) throw new Error(`${where}: a scope was used after the handler it was given to had returned`)
@@ -1338,21 +1401,39 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       throw new Error(`${where}: what it said was not taken: ${textOf(error)}`)
     }
   }
+  /** What a handler says, with the handler that said it. */
+  const saying = (event: AnyEvent, inside: boolean): Item => ({ kind: 'event', event, inside, cause: w.doing })
   const scope: StepScope = {
     ref,
     at: leafOf(r).at,
     data: visible(r, depth),
+    snapshot: valueNow(w, r),
     now: w.now,
+    read: held((at: string) => {
+      alive()
+      if (typeof at !== 'string' || (at !== ref && !at.startsWith(`${ref}/`)))
+        throw new Error(`${where}: it reads itself and what runs under its address, and ${String(at)} is neither`)
+      const there = get(w.s.running, at)
+      return there === undefined ? undefined : valueNow(w, there)
+    }),
+    onExit: held((fn: Exit) => {
+      alive()
+      stays('gives onExit nothing')
+      if (typeof fn !== 'function') throw new Error(`${where}: what it gave onExit is not a function`)
+      const now = current(w, ref)
+      const level = must(now.levels[depth])
+      setRunning(w, { ...now, levels: withLevel(now.levels, depth, { ...level, exits: [...level.exits, fn] }) })
+    }),
     raise: held((event) => {
       alive()
       said(event)
-      w.back.push({ ref, item: { kind: 'event', event, inside: true } })
+      w.back.push({ ref, item: saying(event, true) })
     }),
     tell: held((to: string | Peer, event) => {
       alive()
       said(event)
       if (typeof to === 'string') {
-        w.back.push({ ref: to, item: { kind: 'event', event, inside: false } })
+        w.back.push({ ref: to, item: saying(event, false) })
         return
       }
       // Read once: what is told is a state by its address or a peer by its name, and each is text
@@ -1362,6 +1443,7 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     }),
     arm: held((name, ms, key) => {
       alive()
+      stays('sets no timer')
       const { arm, depth: declared, now } = timerAt(name)
       named(`the timer ${name}`, arm.each === true, key, false)
       const after = ms ?? arm.after
@@ -1373,7 +1455,7 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       if (arm.whenArmed === 'ignore' && set !== undefined && get(set, keyOf(key)) !== undefined) return
       const back = takeBack(level, name, key)
       const id = nextId(w)
-      w.s.timers = put(w.s.timers, id, { id, ref, depth: declared, name, key, arm, poll: 0 })
+      w.s.timers = put(w.s.timers, id, { id, ref, depth: declared, name, key, arm, poll: 0, step: w.number })
       const armed = put(back.armed, name, put(get(back.armed, name) ?? empty<number>(), keyOf(key), id))
       setRunning(w, {
         ...now,
@@ -1384,6 +1466,7 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     }),
     disarm: held((name, key) => {
       alive()
+      stays('takes no timer back')
       const { arm, depth: declared, now } = timerAt(name)
       named(`the timer ${name}`, arm.each === true, key, true)
       const level = must(now.levels[declared])
@@ -1408,7 +1491,7 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
       alive()
       said(event)
       const starter = current(w, ref).starter
-      if (starter !== undefined) w.back.push({ ref: starter, item: { kind: 'event', event, inside: true } })
+      if (starter !== undefined) w.back.push({ ref: starter, item: saying(event, true) })
       else {
         w.out.push({
           kind: 'trace',
@@ -1424,23 +1507,52 @@ function within<T>(w: Working, ref: string, depth: number, body: (scope: StepSco
     }),
     reload: held((name, key) => {
       alive()
+      stays('reloads nothing')
       if (key !== undefined && typeof key !== 'string')
         throw new Refused(`a key of ${name} is text, and it reloads none`)
       w.reloads.push({ place: declaredAs('loads', name), key })
     }),
   }
-  const refuse: Refuse = (kind, message, data) => {
-    alive()
-    return new Refusal(kind, message, data)
+  const answering: AnswerScope = {
+    ...scope,
+    refuse: (kind: string, message: string, data?: Data) => {
+      alive()
+      return new Refusal(kind, message, data)
+    },
+    forward: held((to: string | Peer) => {
+      alive()
+      const asked = must(purpose.asked)
+      // Read once: what is asked is a state by its address or a peer by its name, and each is text
+      const peer: unknown = to === null || typeof to !== 'object' ? undefined : (to as { peer?: unknown }).peer
+      if (typeof to !== 'string' && typeof peer !== 'string')
+        throw new Error(`${where}: what it forwards to is neither an address nor a peer`)
+      freeze(to)
+      return forwarding(to, asked.name, asked.args)
+    }),
+    awaits,
   }
   try {
-    const made = body(scope, refuse)
+    const made = body(scope, answering)
     if (broke !== undefined) throw broke.error
     return made
   } finally {
     live = false
   }
 }
+
+/**
+ * What a handled entry says of where what it handles came from: the handler of this step that said it, and the
+ * origin of the input it came in.
+ */
+const told = (w: Working, item: Item): { cause?: number; origin?: unknown } => ({
+  ...(item.kind === 'event' && item.cause !== undefined && item.cause.step === w.number
+    ? { cause: must(w.places[item.cause.count]) }
+    : {}),
+  ...(item.origin === undefined ? {} : { origin: item.origin }),
+})
+
+const originOf = (input: { readonly origin?: unknown }): { origin?: unknown } =>
+  input.origin === undefined ? {} : { origin: input.origin }
 
 /** What was kept under a running state goes before everything queued, oldest first. Its path has just changed. */
 const requeue = (w: Working, ref: string): void => {
@@ -1477,6 +1589,25 @@ const handle = (
   failed?: (error: unknown) => void,
 ): void => {
   w.count++
+  const outer = { doing: w.doing, moved: w.moved }
+  const doing: Cause = { step: w.number, count: w.count }
+  w.doing = doing
+  try {
+    run(w, record, body, failed)
+  } finally {
+    // A handler run inside another, an exit inside the one that moved, leaves the outer as it found it
+    w.doing = outer.doing
+    w.moved = outer.moved
+  }
+  w.places[doing.count] = w.handled.length - 1
+}
+
+const run = (
+  w: Working,
+  record: Omit<Handled, 'outcome'>,
+  body: () => void,
+  failed: ((error: unknown) => void) | undefined,
+): void => {
   const saved = {
     s: { ...w.s },
     out: w.out.length,
@@ -1489,11 +1620,22 @@ const handle = (
     calling: w.calling.length,
   }
   w.moved = false
-  // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed
+  // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed, and
+  // nor is one that runs the handler other than once while it runs
   const thrown: { error?: unknown } = {}
   let threw = false
+  let ran = false
+  let returned = false
   try {
     w.unit(() => {
+      // A call after the unit has returned is outside every step, and runs nothing
+      if (returned) throw new Error('the store’s unit ran the handler after it had returned')
+      if (ran) {
+        threw = true
+        thrown.error = new Error('the store’s unit ran the handler twice')
+        throw thrown.error
+      }
+      ran = true
       try {
         body()
         dispatch(w, saved.calling)
@@ -1505,6 +1647,11 @@ const handle = (
     })
   } catch (error) {
     if (!threw) thrown.error = error
+    threw = true
+  }
+  returned = true
+  if (!ran && !threw) {
+    thrown.error = new Error('the store’s unit returned without running the handler')
     threw = true
   }
   if (threw) {
@@ -1545,13 +1692,84 @@ const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown)
   return failure('failed', `${record.name} failed, and nothing it did was kept: ${textOf(error)}`)
 }
 
-/** What a handler of an ask returned, as the outcome it means, with any change beside it made. */
-const conclude = (w: Working, ref: string, value: unknown): Outcome => {
+/** An ask a handler answers: what its answer waits for is launched with it. */
+interface Asked {
+  readonly name: string
+  readonly args: unknown
+  /** Whoever asked, until they leave. */
+  readonly from: string | undefined
+  readonly by: number | undefined
+  /** The asks the work answers at the end of, this one first. */
+  readonly chain: Chain
+  /** The depth and the entry of the state that answers it. */
+  readonly depth: number
+  readonly entry: number
+}
+
+/**
+ * Launches the work an answer waits for. What runs when it settles is beside it: what it awaits gives to, or the
+ * `done` of a two-phase answer.
+ */
+const launchAnswer = (
+  w: Working,
+  ref: string,
+  asked: Asked,
+  fn: Work,
+  input: unknown,
+  answer: TwoPhase | undefined,
+  awaited: Awaits | undefined,
+): void => {
+  const id = nextId(w)
+  const now = current(w, ref)
+  const level = must(now.levels[asked.depth])
+  w.s.work = put(w.s.work, id, {
+    id,
+    run: now.run,
+    ref,
+    depth: asked.depth,
+    where: whereOf(ref, level.node),
+    kind: 'answer',
+    name: asked.name,
+    key: undefined,
+    call: undefined,
+    line: now.line,
+    owner: now.owner,
+    decl: 0,
+    flying: true,
+    aborted: false,
+    from: asked.from,
+    args: asked.args,
+    by: asked.by,
+    chain: asked.chain,
+    step: w.number,
+    answer,
+    awaits: awaited,
+    done: undefined,
+    progress: undefined,
+  })
+  w.s.busy++
+  owe(w, now.line, now.owner)
+  setRunning(w, { ...now, levels: withLevel(now.levels, asked.depth, { ...level, work: put(level.work, id, true) }) })
+  if (asked.from !== undefined) askWork(w, asked.from, asked.by, id, true)
+  w.out.push({ kind: 'launch', work: id, ref, fn, input })
+}
+
+/**
+ * What a handler of an ask returned, as the outcome it means, with any change beside it made, or `undefined` where
+ * the answer waits for work, which is launched.
+ */
+const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcome | undefined => {
   if (isRefusal(value)) throw value
+  if (isAwaits(value)) return void launchAnswer(w, ref, asked, value.work, value.input, undefined, value)
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
     apply(w, ref, value.next)
+    if (isAwaits(told)) {
+      if (current(w, ref).levels[asked.depth]?.entry !== asked.entry)
+        throw new Refused(`the change beside what the answer to ${asked.name} awaits left the state that answers it`)
+      return void launchAnswer(w, ref, asked, told.work, told.input, undefined, told)
+    }
     return isRefusal(told)
       ? { ok: false, failure: { ...told.data, kind: told.kind, message: told.message } }
       : { ok: true, value: told }
@@ -1621,7 +1839,7 @@ const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): 
   }
   if (route.kept) return keep(w, r, route.depth, queued)
   const handler = route.take as Handler
-  handle(w, { ref: r.ref, kind: 'event', name: type }, () =>
+  handle(w, { ref: r.ref, kind: 'event', name: type, ...told(w, item) }, () =>
     apply(
       w,
       r.ref,
@@ -1642,8 +1860,19 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
 
   const depth = route.depth
   const answerer = route.take as ((args: unknown, scope: AnswerScope) => unknown) | TwoPhase
-  const record = { ref: r.ref, kind: 'ask', name: item.name } as const
-  const ended: { outcome?: Outcome } = {}
+  const record = { ref: r.ref, kind: 'ask', name: item.name, ...told(w, item) } as const
+  const entry = must(r.levels[depth]).entry
+  const asked: Asked = {
+    name: item.name,
+    args: item.args,
+    from: item.from,
+    by: item.by,
+    chain: { target: `${r.ref} ${item.name}`, above: item.chain, depth: (item.chain?.depth ?? 0) + 1 },
+    depth,
+    entry,
+  }
+  const purpose: Purpose = { asked }
+  const ended: { outcome?: Outcome | undefined } = {}
   handle(
     w,
     record,
@@ -1652,17 +1881,17 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         ended.outcome = conclude(
           w,
           r.ref,
-          within(w, r.ref, depth, (scope, refuse) => answerer(item.args, { ...scope, refuse })),
+          within(w, r.ref, depth, (_scope, answering) => answerer(item.args, answering), purpose),
+          asked,
         )
         return
       }
-      const entry = must(r.levels[depth]).entry
       let input = item.args
       const prepare = answerer.prepare
       if (prepare !== undefined) {
-        const made = within(w, r.ref, depth, (scope, refuse) => prepare(item.args, { ...scope, refuse }))
-        if (isRefusal(made) || isAnswered(made)) {
-          ended.outcome = conclude(w, r.ref, made)
+        const made = within(w, r.ref, depth, (_scope, answering) => prepare(item.args, answering), purpose)
+        if (isRefusal(made) || isAnswered(made) || isAwaits(made)) {
+          ended.outcome = conclude(w, r.ref, made, asked)
           return
         }
         if (isPrepared(made)) {
@@ -1676,38 +1905,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
           throw new Refused(`the prepare of ${item.name} left the state that answers it`)
         }
       }
-      const id = nextId(w)
-      const now = current(w, r.ref)
-      const level = must(now.levels[depth])
-      const target = `${now.ref} ${item.name}`
-      w.s.work = put(w.s.work, id, {
-        id,
-        run: now.run,
-        ref: now.ref,
-        depth,
-        where: whereOf(now.ref, level.node),
-        kind: 'answer',
-        name: item.name,
-        key: undefined,
-        call: undefined,
-        line: now.line,
-        owner: now.owner,
-        decl: 0,
-        flying: true,
-        aborted: false,
-        from: item.from,
-        args: item.args,
-        by: item.by,
-        chain: { target, above: item.chain, depth: (item.chain?.depth ?? 0) + 1 },
-        answer: answerer,
-        done: undefined,
-        progress: undefined,
-      })
-      w.s.busy++
-      owe(w, now.line, now.owner)
-      setRunning(w, { ...now, levels: withLevel(now.levels, depth, { ...level, work: put(level.work, id, true) }) })
-      askWork(w, item.from, item.by, id, true)
-      w.out.push({ kind: 'launch', work: id, ref: now.ref, fn: answerer.work, input })
+      launchAnswer(w, r.ref, asked, answerer.work, input, answerer, undefined)
     },
     (error) => {
       ended.outcome = failedAsk(w, record, error)
@@ -1719,9 +1917,13 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
 /** The step is halted with more to handle: a defect, and what it had queued is dropped, so nothing halts it again. */
 const halt = (w: Working): void => {
   w.halted = true
-  defect(w, `the step ran ${w.s.limits.budget} handlers, which is its budget, and was halted with more to handle`, {
-    inStep: true,
-  })
+  defect(
+    w,
+    `the step ran ${w.count} handlers, and its budget is ${w.s.limits.budget}, so it was halted with more to handle`,
+    {
+      inStep: true,
+    },
+  )
   const dropped = (queued: Queued): void => {
     const { ref, item } = queued
     if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))
@@ -1780,7 +1982,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
     const every = pollOf(declared)
     if (every !== undefined) poll(w, d, work.key, every.ms)
     const { done } = declared
-    deliver(w, work.decl, id, 'done', (scope) => done(outcome, scope))
+    deliver(w, work.decl, id, 'done', work.step, (scope) => done(outcome, scope))
     return fill(w, work.ref, work.depth, level.entry, 'load', work.name)
   }
   const unhandled = (): void => {
@@ -1814,23 +2016,38 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   }
 
   if (work.kind === 'answer') {
-    const { done } = must(work.answer)
-    const record = { ref: r.ref, kind: 'done', name: work.name } as const
-    const ended: { outcome?: Outcome } = {}
-    handle(
-      w,
-      record,
-      () =>
-        void (ended.outcome = conclude(
-          w,
-          r.ref,
-          within(w, r.ref, work.depth, (scope, refuse) => done(outcome, { ...scope, refuse, args: work.args })),
-        )),
-      (error) => {
-        ended.outcome = failedAsk(w, record, error)
-      },
-    )
-    if (work.from !== undefined) answer(w, work.from, must(ended.outcome))
+    const record = { ref: r.ref, kind: 'done', name: work.name, since: work.step } as const
+    const asked: Asked = { ...work, chain: must(work.chain), entry: level.entry }
+    // What runs: a two-phase answer's done, or what the answer awaits gives its value or its failure to
+    const awaited = work.awaits
+    const done = work.answer?.done
+    const then =
+      done !== undefined
+        ? (answering: AnswerScope) => done(outcome, { ...answering, args: work.args })
+        : outcome.ok
+          ? awaited?.onValue && ((answering: AnswerScope) => must(awaited.onValue)(outcome.value, answering))
+          : awaited?.onFailure && ((answering: AnswerScope) => must(awaited.onFailure)(outcome.failure, answering))
+    const ended: { outcome?: Outcome | undefined } = {}
+    if (then === undefined) ended.outcome = outcome.ok ? outcome : failure('failed', outcome.failure.message)
+    else {
+      handle(
+        w,
+        record,
+        () =>
+          void (ended.outcome = conclude(
+            w,
+            r.ref,
+            within(w, r.ref, work.depth, (_scope, answering) => then(answering), { asked }),
+            asked,
+          )),
+        (error) => {
+          ended.outcome = failedAsk(w, record, error)
+        },
+      )
+    }
+    // An answer that awaits more work again is answered when that settles
+    if (ended.outcome === undefined) return
+    if (work.from !== undefined) answer(w, work.from, ended.outcome)
     else {
       w.out.push({
         kind: 'trace',
@@ -1843,7 +2060,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
 
   const done = work.done
   if (done === undefined) return unhandled()
-  handle(w, { ref: r.ref, kind: 'done', name: work.kind }, () =>
+  handle(w, { ref: r.ref, kind: 'done', name: work.kind, since: work.step }, () =>
     apply(
       w,
       r.ref,
@@ -1896,12 +2113,12 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
       if (progress === undefined) return
       // A read found to be a circle asks for nothing more, the rest of what it said included
       if (must(get(w.s.decls, work.decl)).circle) return
-      deliver(w, work.decl, id, 'progress', (scope) => progress(update, scope))
+      deliver(w, work.decl, id, 'progress', work.step, (scope) => progress(update, scope))
       continue
     }
     const handler = work.progress
     if (handler === undefined) return
-    handle(w, { ref: work.ref, kind: 'progress', name: work.kind }, () =>
+    handle(w, { ref: work.ref, kind: 'progress', name: work.kind, since: work.step }, () =>
       apply(
         w,
         work.ref,
@@ -1943,7 +2160,7 @@ const expired = (w: Working, id: number): void => {
     return queue(w, d.ref, d.depth, 'load', timer.name, waiting)
   }
   const { expired } = arm
-  handle(w, { ref: r.ref, kind: 'expired', name: timer.name }, () =>
+  handle(w, { ref: r.ref, kind: 'expired', name: timer.name, since: timer.step }, () =>
     apply(
       w,
       r.ref,
@@ -2535,13 +2752,14 @@ const deliver = (
   place: number,
   id: number,
   kind: 'updated' | 'done' | 'progress',
+  since: number | undefined,
   call: (scope: KeyedScope) => Next | void,
 ): void => {
   const d = must(get(w.s.decls, place))
   const { key } = must(get(d.live, id))
   const { r, level, declaration, where } = declarationOf(w, d)
   const { from, name } = declaration
-  const record = { ref: d.ref, kind, name } as const
+  const record = { ref: d.ref, kind, name, ...(since === undefined ? {} : { since }) } as const
   let circle = false
   handle(
     w,
@@ -2580,7 +2798,7 @@ const view = (w: Working, follow: number, rows: unknown): void => {
   const place = get(w.s.follows, follow)
   if (place === undefined) return
   const { updated } = declarationOf(w, must(get(w.s.decls, place))).declaration.declared as Follows
-  deliver(w, place, follow, 'updated', (scope) => updated(rows, scope))
+  deliver(w, place, follow, 'updated', undefined, (scope) => updated(rows, scope))
 }
 
 /** An ask arrives. One made by work nests under the asks that work answers, and is refused past the limit on depth. */
@@ -2609,7 +2827,15 @@ const ask = (w: Working, input: Input & { kind: 'ask' }): void => {
   }
   w.back.push({
     ref: input.to,
-    item: { kind: 'ask', name: input.name, args: input.args, from: input.from, by: input.by, chain },
+    item: {
+      kind: 'ask',
+      name: input.name,
+      args: input.args,
+      from: input.from,
+      by: input.by,
+      chain,
+      ...originOf(input),
+    },
   })
 }
 
@@ -2716,6 +2942,36 @@ const shownOf = (r: Running, under: string, name: string, sort: Sort): Pending =
   return Object.freeze(shown)
 }
 
+/** What a reader is given of a state whose calls, loads or timers under `names` may show other than its value has them. */
+const shown = (r: Running, names: ReadonlySet<string>): Value => {
+  const flight = must(must(r.levels[0]).node.flight)
+  let pending: Record<string, Pending> | undefined
+  let armed: Record<string, Armed> | undefined
+  for (const named of names) {
+    const under = named.slice(0, 1)
+    const name = named.slice(1)
+    const sort = (under === 'p' ? flight.pending : flight.armed)[name]
+    if (sort === undefined) continue
+    const now = shownOf(r, under, name, sort)
+    if (sameHeld((under === 'p' ? r.value.pending : r.value.armed)[name], now)) continue
+    if (under === 'p') (pending ??= Object.assign(Object.create(null), r.value.pending))[name] = now
+    else (armed ??= Object.assign(Object.create(null), r.value.armed))[name] = now
+  }
+  if (pending === undefined && armed === undefined) return r.value
+  return Object.freeze({
+    at: r.value.at,
+    data: r.value.data,
+    pending: pending === undefined ? r.value.pending : Object.freeze(pending),
+    armed: armed === undefined ? r.value.armed : Object.freeze(armed),
+  })
+}
+
+/** What a reader is given of a state in the middle of a step: what has been set or taken back so far shows, as its data does. */
+const valueNow = (w: Working, r: Running): Value => {
+  const names = w.flight.get(r.ref)
+  return names === undefined ? r.value : shown(r, names)
+}
+
 /**
  * Makes anew what a reader is given of each state whose calls, loads or timers may show other than they did, and
  * says which show other than before the step, and in which of `pending` and `armed`. It costs by the names that
@@ -2727,28 +2983,8 @@ const refresh = (w: Working, before: Cfg): Map<string, { readonly pending: boole
     const r = get(w.s.running, ref)
     let value = r?.value
     if (r !== undefined) {
-      const flight = must(must(r.levels[0]).node.flight)
-      let pending: Record<string, Pending> | undefined
-      let armed: Record<string, Armed> | undefined
-      for (const named of names) {
-        const under = named.slice(0, 1)
-        const name = named.slice(1)
-        const sort = (under === 'p' ? flight.pending : flight.armed)[name]
-        if (sort === undefined) continue
-        const shown = shownOf(r, under, name, sort)
-        if (sameHeld((under === 'p' ? r.value.pending : r.value.armed)[name], shown)) continue
-        if (under === 'p') (pending ??= Object.assign(Object.create(null), r.value.pending))[name] = shown
-        else (armed ??= Object.assign(Object.create(null), r.value.armed))[name] = shown
-      }
-      if (pending !== undefined || armed !== undefined) {
-        value = Object.freeze({
-          at: r.value.at,
-          data: r.value.data,
-          pending: pending === undefined ? r.value.pending : Object.freeze(pending),
-          armed: armed === undefined ? r.value.armed : Object.freeze(armed),
-        })
-        setRunning(w, { ...r, value })
-      }
+      value = shown(r, names)
+      if (value !== r.value) setRunning(w, { ...r, value })
     }
     const was = get(before.running, ref)?.value
     let pending = false
@@ -2808,7 +3044,13 @@ const finish = (w: Working, before: Config): Stepped => {
 
   const outputs: Output[] = refs.length === 0 ? [...w.out] : [{ kind: 'publish', changed: refs }, ...w.out]
   const left: Record<string, number> = Object.create(null)
-  for (const output of outputs) left[output.kind] = (left[output.kind] ?? 0) + 1
+  const sent: Sent[] = []
+  for (const output of outputs) {
+    left[output.kind] = (left[output.kind] ?? 0) + 1
+    if (output.kind === 'send') sent.push({ kind: 'send', to: output.peer, name: output.event.type })
+    else if (output.kind === 'answer')
+      sent.push({ kind: 'answer', to: output.to, outcome: output.outcome.ok ? 'ok' : output.outcome.failure.kind })
+  }
   outputs.push({
     kind: 'log',
     step: {
@@ -2819,6 +3061,7 @@ const finish = (w: Working, before: Config): Stepped => {
       handled: w.handled,
       changed,
       left,
+      sent,
     },
   })
   w.s.steps = w.number
@@ -2983,6 +3226,8 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     calling: [],
     again: new Set(),
     flight: new Map(),
+    doing: undefined,
+    places: [],
   }
   if (typeof read === 'string') {
     defect(w, `an input was not taken: ${read}`)
@@ -3003,6 +3248,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
   try {
     if (input.kind === 'event' || input.kind === 'reported') eventOf(input.event)
+    if (input.kind === 'event' || input.kind === 'ask') freeze(input.origin)
     if (input.kind === 'ask') freeze(input.args)
     if (input.kind === 'start') freeze(input.given)
     if (input.kind === 'progress') freeze(input.updates)
@@ -3029,7 +3275,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
       view(w, input.follow, input.rows)
       break
     case 'event':
-      w.back.push({ ref: input.to, item: { kind: 'event', event: input.event, inside: false } })
+      w.back.push({ ref: input.to, item: { kind: 'event', event: input.event, inside: false, ...originOf(input) } })
       break
     case 'ask':
       ask(w, input)
@@ -3084,6 +3330,29 @@ const snapshot = (config: Config): Readonly<Record<string, Value>> => {
   return Object.freeze(all)
 }
 
+/**
+ * How much a value keeps: each entry of each map, and each field of each plain object and each place of each list
+ * it reaches, once. A map counts its entries and not the nodes it keeps them in, which depend on how keys hash.
+ */
+const sizeOf = (value: unknown, seen: Set<object>): number => {
+  if (value === null || typeof value !== 'object' || seen.has(value) || defined(value)) return 0
+  seen.add(value)
+  let size = 0
+  if (isMap(value)) {
+    each(value, (entry) => {
+      size += 1 + sizeOf(entry, seen)
+    })
+    return size
+  }
+  if (!plain(value)) return 0
+  for (const key of Reflect.ownKeys(value)) {
+    if (key === 'length' && Array.isArray(value)) continue
+    const field = Reflect.getOwnPropertyDescriptor(value, key)
+    size += 1 + (field !== undefined && 'value' in field ? sizeOf(field.value, seen) : 0)
+  }
+  return size
+}
+
 /** The kernel. */
 export const core: Kernel = {
   gate,
@@ -3092,4 +3361,5 @@ export const core: Kernel = {
   read: (config, ref) => get(open(config).running, ref)?.value,
   snapshot,
   idle: (config) => open(config).busy === 0,
+  size: (config) => sizeOf(config, new Set()),
 }

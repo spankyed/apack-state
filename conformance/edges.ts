@@ -1,7 +1,9 @@
 // The edges of the contract: what a kernel does with a scope kept past its handler, a value that is not plain, a
-// definition that is not one, a limit that is no count, a time that is no number and a unit that keeps a throw.
+// definition that is not one, a limit that is no count, a time that is no number and a unit that keeps a throw
+// or never runs what it was given.
 import {
   answered,
+  awaits,
   define,
   given,
   prepared,
@@ -96,6 +98,10 @@ export const edges: readonly Case[] = [
       ok(
         throws(() => kept?.refuse('k', 'm')),
         'what an answerer was given to refuse with is dead with the rest',
+      )
+      ok(
+        throws(() => kept?.forward('s')),
+        'and so is what it was given to forward with',
       )
     },
   },
@@ -1320,6 +1326,134 @@ export const edges: readonly Case[] = [
         ['threw', undefined],
         'and a unit that throws by itself leaves nothing of the handler it ran',
       )
+
+      // A unit that returns without running the handler fails it, as one that threw
+      let skip = false
+      const skipping = bench(kernel, { unit: <T>(run: () => T): T => (skip ? (undefined as T) : store.unit(run)) })
+      skipping.start(
+        's',
+        define({
+          data: { n: 0 },
+          on: { MORE: () => ({ data: { n: 1 } }) },
+          answers: {
+            Q: () =>
+              awaits(
+                () => 0,
+                () => 'then',
+              ),
+          },
+        }),
+      )
+      skip = true
+      const skipped = skipping.event('s', 'MORE')
+      equal(
+        [logOf(skipped)?.handled, skipping.read('s')?.data, of(skipped, 'defect').length],
+        [[{ ref: 's', kind: 'event', name: 'MORE', outcome: 'threw' }], { n: 0 }, 1],
+        'and a unit that never runs the handler fails it, as a defect, with nothing of it kept',
+      )
+      ok(
+        of(skipped, 'defect')[0]?.message.includes('returned without running the handler'),
+        'and the defect says the unit did not run it',
+      )
+      skip = false
+      const launched = only(skipping.ask('s', 'Q', 'asker', undefined), 'launch').work
+      skip = true
+      equal(
+        answersTo(skipping.settle(launched, { ok: true, value: 0 }), 'asker').map((outcome) => outcome.ok),
+        [false],
+        'and an ask whose answer it never ran is answered all the same, as failed',
+      )
+
+      // A store that retries inside its transaction runs the handler once, and the second run fails it
+      const counting = define({
+        data: { n: 0 },
+        on: {
+          GO: (_event, { data, tell }) => {
+            tell({ peer: 'p' }, { type: 'PING' })
+            store.put('ran', ((store.get('ran') as number | undefined) ?? 0) + 1)
+            return { data: { n: (data['n'] as number) + 1 } }
+          },
+        },
+      })
+      let retry = false
+      const retrying = bench(kernel, {
+        unit: <T>(run: () => T): T =>
+          retry
+            ? store.unit(() => {
+                run()
+                return run()
+              })
+            : store.unit(run),
+      })
+      retrying.start('s', counting)
+      retry = true
+      const twice = retrying.event('s', 'GO')
+      equal(
+        [logOf(twice)?.handled[0]?.outcome, retrying.read('s')?.data, of(twice, 'send'), store.get('ran')],
+        ['threw', { n: 0 }, [], undefined],
+        'a unit that runs the handler twice fails it, and nothing of either run is kept',
+      )
+      ok(
+        of(twice, 'defect')[0]?.message.includes('ran the handler twice'),
+        'and the defect says the store ran it twice',
+      )
+      // One that keeps the second run's refusal to itself is not believed either
+      let hush = false
+      const hushing = bench(kernel, {
+        unit: <T>(run: () => T): T => {
+          if (!hush) return run()
+          const value = run()
+          try {
+            run()
+          } catch {}
+          return value
+        },
+      })
+      hushing.start('s', counting)
+      hush = true
+      const hushed = hushing.event('s', 'GO')
+      equal(
+        [logOf(hushed)?.handled[0]?.outcome, hushing.read('s')?.data, of(hushed, 'send')],
+        ['threw', { n: 0 }, []],
+        'a unit that runs the handler twice and keeps the refusal to itself fails it all the same',
+      )
+      ok(
+        of(hushed, 'defect')[0]?.message.includes('ran the handler twice'),
+        'and the defect says the store ran it twice',
+      )
+
+      // A call after the unit has returned runs nothing, whether or not the unit ran the handler before it returned
+      for (const before of [true, false]) {
+        let later: (() => unknown) | undefined
+        let keep = false
+        const keeping = bench(kernel, {
+          unit: <T>(run: () => T): T => {
+            if (!keep) return run()
+            later = run
+            return before ? run() : (undefined as T)
+          },
+        })
+        keeping.start(
+          's',
+          define({ data: { n: 0 }, on: { GO: (_event, { data }) => ({ data: { n: (data['n'] as number) + 1 } }) } }),
+        )
+        keep = true
+        keeping.event('s', 'GO')
+        const after = keeping.read('s')?.data
+        const late = (() => {
+          try {
+            later?.()
+            return 'ran'
+          } catch (error) {
+            return error instanceof Error && error.constructor === Error ? error.message : String(error)
+          }
+        })()
+        equal(
+          [late, keeping.read('s')?.data, after],
+          ['the store’s unit ran the handler after it had returned', after, before ? { n: 1 } : { n: 0 }],
+          `a call after the unit returned is refused and changes nothing, ${before ? 'after one run' : 'with none'}`,
+        )
+      }
     },
   },
 ]

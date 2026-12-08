@@ -411,6 +411,101 @@ export const calls: readonly Case[] = [
     },
   },
 
+  // holds: call.after-the-handler
+  {
+    name: 'an exit calls what a state that stays declares, once it has returned, and nothing of what it leaves or when it fails',
+    run: (kernel) => {
+      const state = define({
+        initial: 'a',
+        calls: { top: { kind: 'single', work }, keyed: { kind: 'each', work }, late: { kind: 'single', work } },
+        on: { BACK: () => ({ at: 'a' }) },
+        states: {
+          a: {
+            initial: 'deep',
+            calls: { mid: { kind: 'single', work: other } },
+            on: { OUT: () => ({ at: 'b' }), SIDE: () => ({ at: 'a.other' }) },
+            states: {
+              deep: {
+                calls: { mine: { kind: 'single', work: other } },
+                exit: ({ call }) => (
+                  call('mine', 'gone'),
+                  call('mid', 'mid'),
+                  call('top', 'top'),
+                  call('keyed', 1, 'k')
+                ),
+              },
+              other: {
+                exit: ({ call }) => {
+                  call('late', 'thrown')
+                  throw new Error('no')
+                },
+              },
+            },
+          },
+          b: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const side = b.event('s', 'SIDE')
+      equal(
+        [ran(work)(side), ran(other)(side), of(side, 'abort').length],
+        [['top', 1], ['mid'], 0],
+        'what the states that stay declare is launched, and what the state it leaves declares is not',
+      )
+      equal(
+        [pending(b, 'top'), pending(b, 'keyed'), pending(b, 'mid')],
+        [true, { k: true }, true],
+        'and is in flight once the step is done',
+      )
+      const failed = b.event('s', 'OUT')
+      equal(
+        [launched(failed), aborted(failed).length, outcomes(failed), b.read('s')?.at],
+        [[], 1, ['exit a.other threw', 'event OUT ok'], 'b'],
+        'an exit that fails has called nothing, though the step it is in goes on and aborts what it leaves',
+      )
+      b.start('t', state)
+      const out = b.event('t', 'OUT')
+      equal(
+        [launched(out), b.read('t')?.at],
+        [['top', 1], 'b'],
+        'an exit as deep as the path it leaves calls what the root declares, as the path is left',
+      )
+    },
+  },
+
+  // holds: handler.scope-reads-under
+  {
+    name: 'a handler reads what its step has set, taken back and called so far, as a reader would be shown it',
+    run: (kernel) => {
+      const seen: unknown[] = []
+      const state = define({
+        arms: { t: { after: 5, expired: () => {} }, k: { each: true, after: 5, expired: () => {} } },
+        calls: { c: { kind: 'single', work } },
+        on: {
+          GO: (_event, { arm, disarm, call, raise, read, ref }) => {
+            arm('t')
+            seen.push(read(ref)?.armed)
+            disarm('t')
+            arm('k', 1, 'x')
+            call('c')
+            seen.push(read(ref)?.armed, read(ref)?.pending)
+            raise({ type: 'LOOK' })
+          },
+        },
+        internal: { LOOK: (_event, { snapshot }) => void seen.push(snapshot.armed, snapshot.pending) },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      b.event('s', 'GO')
+      equal(
+        seen,
+        [{ t: true, k: {} }, { t: false, k: { x: true } }, { c: false }, { t: false, k: { x: true } }, { c: true }],
+        'a timer as it is set or taken back, a call once its handler has returned, and a later handler given the same',
+      )
+    },
+  },
+
   // holds: call.when-pending
   {
     name: 'a call restarted in its own step is launched once, with what it was called with last',

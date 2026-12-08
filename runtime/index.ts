@@ -209,14 +209,14 @@ export const runtime =
             return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })
         },
-        ask: (name, ask, args, done, tie) => {
+        ask: (name, ask, args, done, tie, progress) => {
           // A peer that is told never answers, and what answers is a system this one is joined to: the first
           const [port] = attached.keys()
           if (peers.has(name) || port === undefined) {
             done({ ok: false, failure: { kind: 'unavailable', message: `${name} is a peer nothing asks` } })
             return () => {}
           }
-          return port.ask(name, ask, args, () => {}, done, { origin: tie })
+          return port.ask(name, ask, args, progress ?? (() => {}), done, { origin: tie })
         },
         view: (feature, view, args, rows) => {
           if (options.views !== undefined) return options.views(feature, view, args, rows)

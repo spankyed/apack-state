@@ -230,6 +230,14 @@ export const builtByKind = [
       burst: many({ concurrency: 3, work: () => 'ok', done: () => {} }),
     }),
   }),
+  // A single and a call for each key each take either
+  state<{ data: { text: string }; calls: { save: 'single'; run: 'each' } }>()({
+    data: { text: '' },
+    calls: ({ single, each }) => ({
+      save: single({ whenPending: 'ignore', work: () => 'ok', done: () => {} }),
+      run: each({ whenPending: 'restart', work: () => 'ok', done: () => {} }),
+    }),
+  }),
   state<{ data: { text: string }; calls: { save: 'single'; run: 'each'; burst: 'many' } }>()({
     data: { text: '' },
     calls: ({ single, each, many }) => ({

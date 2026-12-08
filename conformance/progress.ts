@@ -42,13 +42,15 @@ export const progress: readonly Case[] = [
         },
       })
       const b = bench(kernel)
-      const first = only(b.start('s', state), 'launch').work
+      const started = b.start('s', state)
+      const first = only(started, 'launch').work
       const out = progressed(b, first, { n: 1 }, { n: 2 })
+      const since = logOf(started)?.number
       equal(
         logOf(out)?.handled,
         [
-          { ref: 's', kind: 'progress', name: 'run', outcome: 'ok' },
-          { ref: 's', kind: 'progress', name: 'run', outcome: 'ok' },
+          { ref: 's', kind: 'progress', name: 'run', outcome: 'ok', since },
+          { ref: 's', kind: 'progress', name: 'run', outcome: 'ok', since },
         ],
         'each update is handed to the progress its state declares, all in one step',
       )
