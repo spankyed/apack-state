@@ -265,10 +265,10 @@ Against the kernel on `legacy`:
 
 | | |
 |---|---|
-| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside`, `defer` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit` |
+| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside`, `defer` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which an `effect` does |
 | **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare, work, done }` |
 | **Changes** | A call is launched once its handler has returned, and undone with a handler that fails. `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
-| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent |
+| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, `defer` in work, what a state starts in its shape, and a peer told by its name |
 
 ### Legacy's scope, member by member
 
@@ -545,7 +545,8 @@ Reconciling, in the contract and the reference:
   owner is a name the host gives a start; the kernel reads nothing into it.
 - **A stop waits for everything under the states it stopped**, the work and holds of what they started included.
 
-Not there yet: peers beyond an event sent to one; a change written as a function of the data.
+Not there yet: peers beyond an event sent to one. A change written as an edit of the data is the door's, and the
+kernel is given the fields the edit changed.
 
 ## The door and the exemplars
 
@@ -605,16 +606,26 @@ contract's definition back, having checked it. The shape says the fields of each
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
-- **A definition may say what it can reach**: `stateIn<Net>(resolve)` in place of `state`. The net names the states
-  of its system with the events and asks each takes, the peers of its system, which a net with none need not name,
-  and the views it may follow. What a handler tells, what its work asks and what it follows are then held to it: a
-  name the net does not have, an event that state does not take and rows of another type do not compile. Neither
-  does a name that may be one of several, nor work written for no net, which could ask any name.
+- **A definition may say what it can reach**: `stateIn<Net>({ resolve?, peers })` in place of `state`. The net names
+  the states of its system with the events and asks each takes, the peers of its system, which a net with none need
+  not name, and the views it may follow. What a handler tells, what its work asks and what it follows are then held
+  to it: a name the net does not have, an event that state does not take and rows of another type do not compile.
+  Neither does a name that may be one of several, nor work written for no net, which could ask any name.
+- **A peer is told and asked by its name, as a state of the system is**: `tell('backend', e)` and work's
+  `ask('backend', ASK, args)`, as well as `{ peer: 'backend' }`. The door tells the two apart by the names given as
+  `peers`, which a net with peers is given: a record of every peer's name and no other, `{ backend: true }`, since a
+  peer left out would be a name told as a state of the system and fail where it is run. A net that names one name
+  both as a state and as a peer is refused, since it says nothing of which is meant. The name is resolved the same
+  way whichever it is.
 - **An address `child` gave is not a name, and is no text.** In a net `child` gives a `Started`, a value that holds
   the address as `started`, which a field may hold, an event may carry and any handler may tell; it takes any
   event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
   it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes one:
-  its type has a key no handler can write. A state with no net is given the address as text, as before.
+  its type has a key no handler can write. A state with no net is given the address as text, as before. Where the
+  shape says what the state starts, the address is typed as that state, by the shape alone, in a net or outside one
+  (`StartedText`, text that carries the same types, outside one): what is told it is held to its events, what work
+  asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape says
+  nothing, it takes any event, since an address does not carry its definition.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
@@ -633,6 +644,52 @@ contract's definition back, having checked it. The shape says the fields of each
 
 `type-tests/` holds each of these as a program that must not compile beside one that must.
 
+### The forms the door expands
+
+Each of these is written on the door and given to the kernel as a form the contract already has, so neither kernel,
+the conformance cases nor the differential has any of it. `door/forms.ts` does the expanding, and
+`checks/door/forms.test.mjs` runs each form on both kernels.
+
+- **A load that asks** is `load(to, ASK, { from?, each?, args?, progress?, done })`: the door writes the work, which
+  asks `to` with what `args` made. `done` is handed how the ask ended, the answer or the refusal, typed by the ask,
+  rather than work that ended with an ask that ended. `progress` is handed what the answer reports, which the
+  contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
+  live. `args` is required unless the ask takes nothing.
+- **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
+  change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
+  the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each
+  sharing every part the edit did not touch with the value it had. What is not plain, a class instance, a map, a
+  date, is held as the very value. The copy and the comparison walk a list and never the stack. An edit that gives
+  something back, a promise included, or removes a field, fails its handler. In a move, what the edit made of a
+  field of a state the move leaves is gone with that state. A draft's fields are typed writable at every depth,
+  maps, sets and dates whole, so a list that was read, which is not, is not assigned into one; a change given as
+  fields takes it, as `Givable` says, so the two forms sit side by side. An object that was read is assigned, since
+  a read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the
+  handler, and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it
+  cannot write, and a load that asks is given the fields its `from` names, as every other load is.
+- **An `effect` is a hold**: one named `@apackdev/state/effect` on its state, which a definition may not declare
+  itself. It runs after the step that enters the state, with the data the state was entered with, `raise`, which is
+  the hold's `report`, a signal of its own, and `onExit(fn)` and `defer(fn)`, which gives a way to take it back. It
+  may give a cleanup, which may finish later; it is no promise itself. Leaving the state aborts the signal, then
+  runs the cleanups last first, the one it gave first of all; the first that throws is the release's failure, once
+  all have run. One that throws is undone at once and its acquire has failed, a defect. It is for what is outside
+  and has nothing else to read it: what is held for work to use is a `holds` entry.
+- **`entered` is a step on entry**: `setup` raises an event of the door's own, `@apackdev/state/entered <path>`, and
+  `entered` is that event's internal handler, so it may change the state's fields and move. It runs once the step
+  that entered the state has handled everything before it, and not at all for a state left before its turn came.
+  `setup` stays for what a step may do on entry and moves nowhere.
+- **Work is given `defer(fn)`**: what it defers runs last first, once, when the work ends or is dropped, whichever is
+  first. A cleanup that throws fails the work once every other has run. One that throws as the work is dropped is a
+  defect of its state, reported through the work's `defect`, since nothing hears how dropped work ends. A step has no
+  `defer` and no signal: it is over before anything could abort it, and what is undone as a state is left is an
+  effect's.
+- **A shape may say what a state starts**: `starts: { name: State | Each<State> }`. A definition of that shape
+  defines each of them and no other, as the state the shape says, one for each key where it says `Each` and one where
+  it does not.
+  `child(name, key)` then takes the names started on this state or one above it, with a key where it is one of many
+  and none where it is one, and a system's `sys.child(handle, name, key)` and a window's `child(name, key)` take the
+  same and give a handle typed as that state. Where no shape on the path says, `child` takes any name.
+
 An exemplar is something apack does today, written on the door and run on the reference by a small host
 (`exemplars/host.ts`) that does what each output asks. Five are here, and what each settled:
 
@@ -643,6 +700,8 @@ An exemplar is something apack does today, written on the door and run on the re
 | `listing.ts` | A handler cancels the read in flight and calls again | The read is standing work of a state the event enters again: the old read is dropped, and no handler cancels anything |
 | `tabs.ts` | A surface spawns a state for each open file and keeps it among its children, so whatever changes which files are open starts and stops them | Which tabs run follows from the list of open files, and nothing starts or stops a tab but the list |
 | `staging.ts` | Staging is a call for each file, asking the repository; a commit cancels the one before it | Staging is an `each` call with a `concurrency` of one, the mark a timer for each file, and a commit a `single` that restarts |
+| `surface-data.ts` | Every window load asks another state, `load('brain', 'REQUEST_SURFACE_DATA', …)` | The same load, made into work by the door; `done` is handed the ask's answer or its refusal, and `progress` what the answer reported |
+| `flow-runs.ts` | The next run started from every handler that ends one, each change a spread of the map, a lock released in `finally`, a log subscription made in `setup` | The state that waits picks the next run as it is entered, a run changes by an edit, the lock is deferred, and the log is followed by an effect |
 
 What reading apack for them found:
 
@@ -653,7 +712,8 @@ What reading apack for them found:
   database, where the first still happens and only its answer is lost: those are a `write` with the next one
   postponed.
 - **About 17 `setup`s hold something outside**: watchers, broker sessions, subscriptions, listeners. Each is a
-  `holds` entry. Most push events back, which `report` is for.
+  `holds` entry, or an `effect` where nothing but its cleanup reads what it holds. Most push events back, which
+  `report` and an effect's `raise` are for.
 - **About 15 states run their own work as they are entered** and handle its failure, which `run` and `write` are.
 
 - **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
@@ -706,19 +766,20 @@ What reading apack for them found:
   are handled.
 - **The names `call`, `cancel`, `arm`, `disarm` and `reload` take are the shape's**, from its `calls`, `arms` and
   `loads`, and each takes a key where the name's cardinality says it is for each key and no key where it does not.
-  A name the shape does not declare, or one only a state below declares, does not compile. The name `child` takes is a
-  plain string.
+  A name the shape does not declare, or one only a state below declares, does not compile. Those `child` takes are the
+  starts the shape says, where it says them.
 - **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
   ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
-  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Work's `ask` passes
-  on what the ask reports, so a call written as one has a `progress`, typed as the ask's progress. Each update reaches
-  it in the order it was reported, in one step for each batch the host hands on, so a host with a frame gives one
-  step a frame, and each is handed on as it was reported, `undefined` included. The ask's progress is its `progress`
-  as `Required` reads it: marking it optional adds no `undefined`, and a type that includes `undefined`, or is
-  `unknown` or `any`, is kept as declared. An ask that names none, or names only `undefined`, reports nothing and
-  gives its call no `progress`. A call has no `from` and no `each` field: it is asked by a handler rather than by a
-  field changing, and its key is what the handler names, so its `args` reads the data whole, through `Read`, and what
-  it was called with as read too.
+  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Whom it asks is named as
+  the definition is built, where there is no `child`, so it never asks a state another started; text that carries one's
+  types is refused there, as by every address held to nothing. Work's `ask` passes on what the ask reports, so a call
+  written as one has a `progress`, typed as the ask's progress. Each update reaches it in the order it was reported, in
+  one step for each batch the host hands on, so a host with a frame gives one step a frame, and each is handed on as it
+  was reported, `undefined` included. The ask's progress is its `progress` as `Required` reads it: marking it optional
+  adds no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is kept as declared. An ask that
+  names none, or names only `undefined`, reports nothing and gives its call no `progress`. A call has no `from` and no
+  `each` field: it is asked by a handler rather than by a field changing, and its key is what the handler names, so its
+  `args` reads the data whole, through `Read`, and what it was called with as read too.
   `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
@@ -729,16 +790,20 @@ What reading apack for them found:
 - **A step's scope has no way to wait.** A handler's, a `setup`'s, an `exit`'s and an `onExit`'s scope have no
   `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`, and an answer's scope has none of them either: using
   one does not compile. `exit` and what `onExit` is given are synchronous, as a handler is.
-- **`read` of a `Started` is typed as that state's value**, or `undefined`; `snapshot` is the handler's own state.
+- **`read` of what `child` gave is typed as that state's value**, or `undefined`, in a net or outside one: where it
+  is, as a path of the shape that started it, and the fields that shape gives each, so `since` is read only once
+  `at` says it is `busy`. One whose starter's shape says nothing of it reads as any value. `snapshot` is the
+  handler's own state.
 - **What an answer awaits is typed through the answer.** `awaits(work, then?, failed?)` on the answer's scope holds
   the value work gives to `then`, and what `then` answers, or the value where there is no `then`, to the ask's answer,
   through a chain of them. An `awaits` from the contract, which is held to no ask, does not compile as an answer.
   What a two-phase answer's `prepare` awaits, bare or beside a change, is held to the ask in the same way and is no
   input of its work's: the work's input is what `prepare` hands on otherwise.
-  `forward(to)` compiles only to a state or peer of the net whose ask of that name takes this ask's arguments and
-  answers, refuses and reports within what this ask may. A state this one started is forwarded to as any address
-  is, since its address does not carry its definition, so `forward(child(...))` holds its answer and its progress to
-  nothing until children are typed (#216); whichever of #216 and #217 lands second types it, with a type-test.
+  `forward(to)` compiles only to a state or peer of the net, or a state this one started, whose ask of that name
+  takes this ask's arguments and answers, refuses and reports within what this ask may. What `child` gave carries
+  the asks of the state the shape that started it says runs there, in a net or outside one, so
+  `forward(child(...))` holds that state's ask to this one, its progress included, and an ask that state does not
+  declare does not compile. One whose starter's shape says nothing of it may be forwarded to whatever it answers.
 
 ## The models
 
@@ -1024,8 +1089,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **`defined` is the package's too**: apack tells a state the door built from a table that looks like one.
 - **A view that fails is the program's to say in its rows**: apack's rows are its own envelope, ok or not.
 - **`within` is the package's**, since every component that reads a state needs it.
-- **`setup` stays, and `exit` is its counterpart.** Both are steps: what a state says as it is entered and as it is
-  left. What is acquired outside is a hold.
+- **`setup` stays, `exit` is its counterpart, and `entered` and `effect` are beside them.** `setup` and `exit` are
+  steps: what a state says as it is entered and as it is left. `entered` is a step on entry that may move, and
+  `effect` is for what is outside, undone as the state is left; the door expands each of the two into what the
+  contract has, so a kernel has neither. What is acquired outside is a hold, which is what an `effect` is made of.
 - **An exit may raise**, and what it raises is handled in the step that leaves its state, by whatever is then active
   to handle it. It is refused only what needs its state to stay: a timer, a reload and an `onExit`. Its log entry is
   named by the state's path, the root's empty.
@@ -1043,8 +1110,9 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   sends: tells of peers and answers.
 - **A forwarded ask's progress is passed on** to whoever asked, in order, as legacy's forwarding through work's `ask`
   did: work's `ask` takes a `progress` sink, and `forward`'s work reports what it is handed as its own. Where the
-  target's asks are known, a state or a peer of the net, `forward(to)` compiles only to an ask whose progress is
-  within this ask's. To a state this one started it is typed once children are typed (#216).
+  target's asks are known, a state or a peer of the net, or a state this one started that its starter's shape says,
+  whether or not there is a net, `forward(to)` compiles only to an ask the target declares whose progress is within
+  this ask's.
 - **An exit and what `onExit` is given are steps, and do nothing outside.** They run in every leaving that is
   attempted, one taken back included, and what they did is taken back with it. Running them only once a leaving is
   known to be kept would part them from the step that leaves, where they tell and raise. Outside work at a leaving is
@@ -1057,8 +1125,49 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **`rootSignal` is not restored.** Every piece of work's own `signal` is aborted when the system closes
   (`work.signal-aborts-on-close`), so it would be a second name for the same signal on work, and a signal on a step
   would be aborted only after the step left. apack uses it nowhere.
-- **`read` of a started state is typed by its value once `Started` carries it**, which the door's typed children give;
-  until then it is the contract's `Value`, or `undefined`.
+- **`read` of a started state is typed by its value**, which what `child` gives carries from the shape that started
+  it, a `Started` in a net and `StartedText` outside one, or `undefined`. One whose starter's shape says nothing of it
+  reads as the contract's `Value`.
+- **Outside a net, a typed child is text that carries its state's types.** No text is resolved there, so a name and
+  an address are the same text, and the kernel takes it as it is. A value of its own, as in a net, would need every
+  definition without a net to have its scope wrapped and would make `child` give text or a value by what the shape
+  says, which nothing at run time knows. A plain string carries no types, so it is still told and asked as any address.
+- **What `child` gave, beside text or a peer, is refused, even where the state it started would take it.** A call is
+  held to one target's types, and `early ? child('kid') : 'x'` is two targets, one of which carries none. A net
+  refuses the same union, since none of its overloads takes it, and outside one it is refused rather than taken as
+  any address. Two children are refused as well. A program that means text says so, `child('kid') as string`, and
+  is then held to nothing, as any text is.
+- **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
+  peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
+  with no peers need not be given the record, and one given it names none. A record is a value, and one wider than
+  the compiler sees reaches `stateIn` as it is, so a name is a peer only where it is listed as `true`, and a system
+  refuses to run a name as both a state of its own and a peer: `stateIn` cannot, since what the system's states are
+  is a type it is never given. The runtime refuses it in two places. Where a caller starts a state, `start` throws.
+  Where a state starts another, the kernel has started it within a step, which only its starter can undo, so the
+  host tells the runtime of every running address a step changed as it takes that step (`Outside.runs`): a state
+  may be started again at an address another ran at, under another definition. The runtime finds the definition
+  through the `starts` of the states on its starter's path, from the one a caller started down, and where it may
+  not run, that is a defect and the state the caller started is stopped, with what is under it, ahead of every
+  input waiting. Several stops one step asks for are taken in the order the step changed what was refused.
+  A tell or an ask of a peer under a running state's name reaches neither, which covers what such a state told
+  in the step that started it. What another state told it by its address in that same step reached it.
+- **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
+  its definition writes, and a compiler checks what a function gives by assignability alone, so a start the shape does
+  not say would pass. `state` and `stateIn` take the definition as a type of its own, bounded by what the shape allows,
+  and refuse one whose `starts`, at any depth, names a start its shape does not. Once any state of the shape says what
+  it starts, `child` is typed by what they say, so a state whose shape says nothing starts nothing. A builder whose
+  result is typed as the shape's table and holds another name besides is beyond it: the type it gives has no other
+  name, and what a state starts is not known at run time.
+- **A load that asks hands its `progress` what the answer reports**, one update at a time, through the `progress`
+  sink work's `ask` takes, so nothing in the contract moved for it.
+- **Work is given `defect(error)`, in the contract's work scope and the door's `WorkGiven`**, for what went wrong
+  that no outcome of it can carry. The host reports it as a defect of the state the work is of, whether or not the
+  work is still live. A cleanup that `defer` ran as the work was dropped is what needs it: the kernels discard what
+  dropped work ends with, so its failure had nowhere to go, where an effect's has the hold's release.
+- **A window's `child` is `child(name, key?)`**, typed by the shape of the state it is asked of, and takes no
+  definition.
+- **`Cancelled` is the package's error for what was given up before it finished**, for a program to throw and test
+  for. The host does not abort with it: a signal's reason is the platform's.
 
 ## Not in the first build
 

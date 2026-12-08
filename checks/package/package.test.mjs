@@ -77,7 +77,7 @@ test('a component follows a state another started, by a handle that may change',
   const key = ref('a')
   const { got } = setup(() => {
     const top = useState('list')
-    return { top, item: useState(() => top.child('item', key.value, counter)) }
+    return { top, item: useState(() => top.child('item', key.value)) }
   })
   equal(got.item.state.value?.data.n, 0, 'it reads the state at the address its starter gives')
   got.item.send({ type: 'INC' })

@@ -15,7 +15,7 @@ type Net = {
   views: {}
 }
 type Shape = { arms: { late: 'single'; later: 'single' }; states: { a: {}; b: {} } }
-export const left = stateIn<Net>()<Shape, { type: 'GO' }>()({
+export const left = stateIn<Net>({ peers: { audit: true } })<Shape, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({ late: single({ after: 5, expired: () => {} }), later: single({ after: 5, expired: () => {} }) }),
   states: {
@@ -175,7 +175,7 @@ type Net = {
   peers: { far: { events: never; asks: { Y: Ask } } }
   views: {}
 }
-const inNet = stateIn<Net>()
+const inNet = stateIn<Net>({ peers: { far: true } })
 const kid = inNet<{}, never, { Z: Ask }>()({ answers: { Z: () => 'kid' } })
 export const asked = inNet<{}, never, { X: Ask; Y: Ask; Z: Ask }>()({
   starts: (start) => ({ kid: start({ state: kid }) }),

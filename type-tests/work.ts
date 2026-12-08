@@ -188,17 +188,24 @@ export const answering = [
   }),
 ]
 
-// Work that declares no progress is handed none, so it is called with what it may stop on and ask alone
+// Work that declares no progress is handed none, so it is called with what it may stop on, ask, defer and report
+// alone
 declare const scope: Parameters<Work<string, number, unknown>>[1]
 const ping: Work<string, number> = (id) => id.length
 const counting: Work<string, number, number> = (id, { progress }) => (progress(1), id.length)
 
 // holds: work.no-progress-unneeded
 export const progressless = [
-  ping('u1', { signal: scope.signal, ask: scope.ask }),
+  ping('u1', { signal: scope.signal, ask: scope.ask, defer: scope.defer, defect: scope.defect }),
   // @ts-expect-error work that declares progress is handed somewhere to report it
-  counting('u1', { signal: scope.signal, ask: scope.ask }),
-  counting('u1', { signal: scope.signal, ask: scope.ask, progress: () => {} }),
+  counting('u1', { signal: scope.signal, ask: scope.ask, defer: scope.defer, defect: scope.defect }),
+  counting('u1', {
+    signal: scope.signal,
+    ask: scope.ask,
+    defer: scope.defer,
+    defect: scope.defect,
+    progress: () => {},
+  }),
   state<{ data: { id: string } }>()({
     data: { id: '' },
     loads: (load) => ({

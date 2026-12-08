@@ -18,7 +18,7 @@ const OK = { ok: true }
 for (const [name, kernel] of kernels) {
   test(`${name}: a handler of every kind tells, asks and follows by the name it was resolved to`, () => {
     const resolved = []
-    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) })()
     /** What every handler does: tells a state by its bare name where it is, and a peer the same. */
     const says = (where) => (scope) => {
       scope.tell('log', { type: 'FROM', where })
@@ -130,7 +130,7 @@ for (const [name, kernel] of kernels) {
   })
 
   test(`${name}: a scope handed on by a spread has every member, in a handler and in work`, async () => {
-    const define = stateIn((bare) => `pack/${bare}`)()
+    const define = stateIn({ resolve: (bare) => `pack/${bare}` })()
     const helper = (scope) => scope.tell({ peer: 'window' }, { type: 'FROM', n: scope.data.n })
     const seen = []
     const spread = define({
@@ -159,7 +159,7 @@ for (const [name, kernel] of kernels) {
       if (bare === 'nobody' || bare === 'nothing') throw new Error(`no feature ${bare}`)
       return `pack/${bare}`
     }
-    const state = stateIn(refusing)()({
+    const state = stateIn({ resolve: refusing })()({
       data: { n: 0 },
       on: {
         GO: (event, { tell, data }) => {
@@ -214,7 +214,7 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: an address child gave is told as it is by whoever holds it, and text is a name wherever it points`, () => {
     const resolved = []
-    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) })()
     const counts = { data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } }
     const kid = state()(counts)
     // A sibling that is handed an address in an event, and tells it
@@ -273,10 +273,12 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: work asks a peer by its name resolved, and a state its own started by the address it was handed`, async () => {
     const resolved = []
-    const define = stateIn((bare) => {
-      if (bare === 'nobody') throw new Error('no feature nobody')
-      resolved.push(bare)
-      return `pack/${bare}`
+    const define = stateIn({
+      resolve: (bare) => {
+        if (bare === 'nobody') throw new Error('no feature nobody')
+        resolved.push(bare)
+        return `pack/${bare}`
+      },
     })()
     const asked = []
     const scope = {
@@ -322,7 +324,7 @@ for (const [name, kernel] of kernels) {
       if (bare === 'Bad Name' || bare === 'worse') throw new Error(`"${bare}" is not a ref`)
       return `pack/${bare}`
     }
-    const define = stateIn(refusing)()
+    const define = stateIn({ resolve: refusing })()
     const went = []
     /** Work that asks each name in turn, catches what an ask throws, and goes on. */
     const asking = (names, how) =>
@@ -447,7 +449,7 @@ for (const [name, kernel] of kernels) {
     }
     const plain = ends(telling(state()))
     equal(
-      ends(telling(stateIn((bare) => (resolved.push(bare), `pack/${bare}`))())),
+      ends(telling(stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) })())),
       plain,
       'each ends as it does there',
     )
@@ -470,7 +472,7 @@ for (const [name, kernel] of kernels) {
       plain = error.message
     }
     try {
-      named = started(follows(stateIn((bare) => `pack/${bare}`)()))
+      named = started(follows(stateIn({ resolve: (bare) => `pack/${bare}` })()))
     } catch (error) {
       named = error.message
     }
@@ -480,7 +482,7 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: what an answer awaits, what it forwards to and what runs at exit resolve names as a handler does`, async () => {
     const resolved = []
-    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`), peers: { far: true } })()
     const asked = []
     const scope = { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), { ok: true, value: 3 }) }
     const kid = state()({ data: { n: 7 } })
@@ -498,6 +500,7 @@ for (const [name, kernel] of kernels) {
             ),
           ),
         FORWARD: (_args, { forward }) => forward('notes'),
+        PEER: (_args, { forward }) => forward('far'),
         KID: (_args, { forward, child }) => forward(child('kid')),
         FAILS: (_args, { awaits }) =>
           awaits(
@@ -555,6 +558,10 @@ for (const [name, kernel] of kernels) {
     resolved.length = 0
     await run(b.ask('pack/s', 'KID', 'me'))
     equal([asked, resolved], [['pack/s/kid'], []], 'and one to a state its own started asks that address')
+    asked.length = 0
+    resolved.length = 0
+    await run(b.ask('pack/s', 'PEER', 'me'))
+    equal([asked, resolved], [[{ peer: 'pack/far' }], ['far']], 'and one to a peer by its name asks that peer')
 
     b.event('pack/s', 'READ')
     equal(read, [{ n: 7 }], 'a read of what child gave reads that state')

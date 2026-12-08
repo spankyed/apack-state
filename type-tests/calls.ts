@@ -22,7 +22,7 @@ type Asks = {
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 const inNet = stateIn<Net>()
 type PeerNet = { here: {}; peers: { remote: { events: never; asks: Asks } }; views: {} }
-const withPeer = stateIn<PeerNet>()
+const withPeer = stateIn<PeerNet>({ peers: { remote: true } })
 declare const flag: boolean
 /** Whether a type is `any`, which takes every value and is taken where any is. */
 type IsAny<T> = 0 extends 1 & T ? true : false

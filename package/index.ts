@@ -7,6 +7,7 @@ export {
   defined,
   given,
   isRefusal,
+  type Answered,
   type AnyEvent,
   type Armed,
   type AskFailure,
@@ -22,6 +23,8 @@ export {
   prepared,
   state,
   stateIn,
+  type AllStarts,
+  type AnyState,
   type AnswerScope,
   type AnsweredWith,
   type ArmShape,
@@ -29,18 +32,26 @@ export {
   type AskFailed,
   type AskShape,
   type Asks,
+  type AsksOf,
   type CallShape,
+  type Draft,
   type Dropped,
+  type Each,
+  type EffectScope,
+  type EventsOf,
   type Every,
   type InFlight,
   type LoadShape,
   type Net,
+  type NetOptions,
   type Outcome,
   type PreparedWith,
   type Read,
   type Scope,
   type Shape,
+  type ShapeOf,
   type Started,
+  type StartedText,
   type State,
   type Unanswered,
   type Work,
@@ -49,12 +60,14 @@ export {
   address,
   type Asking,
   type ChildAddress,
+  type ChildOf,
   type Clock,
   type Defect,
   type Ended,
   type Giving,
   type Delivering,
   type Handle,
+  type HandleOf,
   type Owned,
   type Peer,
   type PeerEvent,
@@ -67,6 +80,19 @@ export {
   type Tie,
   type ViewHost,
 } from '../runtime/index.ts'
+
+export type { Matches, StateContract } from './types.ts'
+
+/**
+ * Work that was given up before it finished: what a program throws, or tests for, where work it waits on was
+ * dropped. A signal that is aborted says so too, and this is what a program makes of it where it has to throw.
+ */
+export class Cancelled extends Error {
+  constructor(what: string) {
+    super(`${what} was cancelled before it finished`)
+    this.name = 'Cancelled'
+  }
+}
 
 // What a frame is in a window
 export { windowFrame, type WindowFrames } from './window-frame.ts'

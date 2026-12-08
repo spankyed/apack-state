@@ -1,0 +1,1458 @@
+// The forms the door takes and the contract does not, run through a system on every kernel: a load that asks, a
+// change written as an edit of a draft, an effect, what work defers, a step on entry, and a name told or asked the
+// same whether it is a state of the system or a peer of it.
+//
+//   node --test 'checks/**/*.test.mjs'
+import { deepStrictEqual as equal, ok, throws } from 'node:assert'
+import { test } from 'node:test'
+import { answered, prepared, state, stateIn } from '../../door/index.ts'
+import { core } from '../../core/index.ts'
+import { reference } from '../../reference/index.ts'
+import { runtime } from '../../runtime/index.ts'
+import { edited } from '../../door/draft.ts'
+import { manualClock } from '../../package/testing.ts'
+
+const kernels = [
+  ['the reference', reference],
+  ['core', core],
+]
+
+const make = (t, kernel, options = {}) => {
+  const defects = []
+  const clock = manualClock()
+  const sys = runtime(kernel)({ clock, onDefect: (defect) => void defects.push(defect.message), ...options })
+  t.after(() => sys.close())
+  return { sys, defects, clock }
+}
+
+/** A promise and the ways to settle it. */
+const later = () => {
+  let resolve
+  let reject
+  const promise = new Promise((yes, no) => ((resolve = yes), (reject = no)))
+  return { promise, resolve, reject }
+}
+
+/** Something that is no plain value, and that a draft holds as it is. */
+class Opaque {
+  constructor(n) {
+    this.n = n
+  }
+}
+
+test('a draft is copied and settled as deep as its data is, without the stack', () => {
+  let deep = { leaf: 0 }
+  for (let i = 0; i < 100_000; i++) deep = { next: deep }
+  let wide = []
+  for (let i = 0; i < 100_000; i++) wide = [wide]
+  const data = { deep, wide, n: 0 }
+  const changed = edited(data, (draft) => {
+    let at = draft.deep
+    while (at.next !== undefined) at = at.next
+    at.leaf = 1
+  })
+  equal(Object.keys(changed), ['deep'], 'only the field the edit reached into changed')
+  let at = changed.deep
+  let depth = 0
+  while (at.next !== undefined) {
+    at = at.next
+    depth++
+  }
+  equal([depth, at.leaf, data.deep.next.next !== changed.deep.next.next], [100_000, 1, true])
+})
+
+test('a change of a draft is found however it was made, and wherever what changed is held', () => {
+  const shared = { n: 1 }
+  const both = edited({ x: shared, y: { ref: shared } }, (draft) => void (draft.x.n = 2))
+  ok(both.y.ref === both.x && both.x.n === 2, 'what holds a value that changed is changed with it')
+  equal(
+    edited({ a: 1 }, (draft) => void (draft.b = 2)),
+    { b: 2 },
+    'a field the data did not have is a change',
+  )
+  const longer = edited({ list: [1] }, (draft) => void (draft.list.length = 3))
+  equal([longer.list.length, 1 in longer.list], [3, false], 'and so is a list made longer, with holes')
+  const bare = edited({ o: { k: 1 } }, (draft) => void Object.setPrototypeOf(draft.o, null))
+  equal([Object.getPrototypeOf(bare.o), bare.o.k], [null, 1], 'and an object given another prototype')
+  const hidden = edited({ o: { k: 1 } }, (draft) => void Object.defineProperty(draft.o, 'k', { enumerable: false }))
+  equal([Object.keys(hidden.o), hidden.o.k], [[], 1], 'and a field made unlisted')
+})
+
+test('a draft holds a circle, and shares it where the edit did not touch it', () => {
+  const ring = { name: 'ring' }
+  ring.self = ring
+  const data = { ring, other: { n: 1 } }
+  equal(
+    edited(data, (draft) => void (draft.other.n = 2)),
+    { other: { n: 2 } },
+  )
+  const changed = edited(data, (draft) => void (draft.ring.name = 'changed'))
+  ok(changed.ring.self === changed.ring && changed.ring !== ring && ring.name === 'ring')
+})
+
+test('a draft copies what a kernel reads into and holds the rest as it is', () => {
+  const at = new Date(0)
+  const map = new Map([[1, 2]])
+  const bare = Object.create(null)
+  bare.n = 1
+  const list = [1, 2, 3]
+  delete list[1]
+  list.length = 4
+  const hidden = { shown: 1 }
+  Object.defineProperty(hidden, 'kept', { value: 2, enumerable: false, writable: true, configurable: true })
+  const data = { at, map, bare, list, hidden }
+  const changed = edited(data, (draft) => {
+    ok(draft.at === at && draft.map === map, 'what is opaque is the very value')
+    ok(draft.bare !== bare && Object.getPrototypeOf(draft.bare) === null, 'a bare object is copied as one')
+    draft.bare.n = 2
+    draft.list.push(5)
+    draft.hidden.shown = 3
+  })
+  equal(Object.keys(changed).sort(), ['bare', 'hidden', 'list'])
+  equal([1 in changed.list, 3 in changed.list, changed.list.length], [false, false, 5], 'a hole stays a hole')
+  equal(
+    [changed.hidden.kept, Object.keys(changed.hidden)],
+    [2, ['shown']],
+    'and a key that is not listed stays unlisted',
+  )
+  throws(
+    () =>
+      edited(
+        {
+          get x() {
+            return 1
+          },
+        },
+        () => {},
+      ),
+    /through a getter/,
+  )
+  throws(() => edited({ x: 1 }, (draft) => draft), /gives nothing back/)
+  throws(() => edited({ x: 1 }, (draft) => void delete draft.x), /removed x/)
+})
+
+for (const [name, kernel] of kernels) {
+  // ---- A load that asks ----
+
+  test(`${name}: a load that asks hands done how the ask ended, and asks again when what it asks with changes`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const files = state()({
+      data: { asked: [] },
+      answers: (answer) => ({
+        READ: answer('READ', {
+          prepare: (args, { refuse }) => {
+            if (args.path === 'gone') throw refuse('missing', 'no such file', { path: args.path })
+            return args
+          },
+          work: async (args, { progress }) => {
+            progress({ read: 1 })
+            progress({ read: 2 })
+            return `text of ${args.path}`
+          },
+          done: (outcome) => (outcome.ok ? outcome.value : undefined),
+        }),
+      }),
+    })
+    const reader = state()({
+      data: { path: 'a', ended: [], heard: [] },
+      on: { OPEN: (event) => ({ data: { path: event.path } }) },
+      loads: (load) => ({
+        text: load('files', 'READ', {
+          from: ['path'],
+          args: (data) => ({ path: data.path }),
+          progress: (update, { data }) => ({ data: { heard: [...data.heard, update.read] } }),
+          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended] } }),
+        }),
+      }),
+    })
+    sys.start('files', files)
+    const r = sys.start('reader', reader)
+    await sys.settled()
+    equal(
+      sys.read(r).data.ended,
+      [{ ok: true, value: 'text of a' }],
+      'done is handed the ask’s answer, as the ask ended and not as work that gave it',
+    )
+    equal(sys.read(r).data.heard, [1, 2], 'and progress is handed what the answer reported, in order, before done')
+
+    sys.send(r, { type: 'OPEN', path: 'gone' })
+    await sys.settled()
+    equal(
+      sys.read(r).data.ended.at(-1),
+      { ok: false, failure: { kind: 'missing', message: 'no such file', path: 'gone' } },
+      'a refusal reaches done as the ask’s, with its kind and what it carries',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: a load that asks hands progress each update the answer reported together, in order`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    // A peer reports what it has in batches: here two updates at once, then its answer
+    sys.attach({
+      tell() {},
+      follow: () => () => {},
+      ask: (_to, _name, _args, progress, done) => {
+        progress([{ read: 1 }, { read: 2 }])
+        done({ ok: true, value: 'text' })
+        return () => {}
+      },
+    })
+    const reader = state()({
+      data: { heard: [], ended: [] },
+      loads: (load) => ({
+        text: load({ peer: 'files' }, 'READ', {
+          progress: (update, { data }) => ({ data: { heard: [...data.heard, update.read] } }),
+          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended] } }),
+        }),
+      }),
+    })
+    const r = sys.start('reader', reader)
+    await sys.settled()
+    equal(
+      [sys.read(r).data.heard, sys.read(r).data.ended],
+      [[1, 2], [{ ok: true, value: 'text' }]],
+      'each update of the batch reaches progress, before done',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
+  test(`${name}: a load that asks for each key asks with each, and is handed its key`, async (t) => {
+    const { sys } = make(t, kernel)
+    const echo = state()({ answers: { ECHO: (args) => `${args.of}!` } })
+    const many = state()({
+      data: { keys: ['x', 'y'], got: {} },
+      loads: (load) => ({
+        each: load('echo', 'ECHO', {
+          each: 'keys',
+          args: (key) => ({ of: key }),
+          done: (ended, { data, key }) => ({ data: { got: { ...data.got, [key]: ended.ok ? ended.value : null } } }),
+        }),
+      }),
+    })
+    sys.start('echo', echo)
+    const m = sys.start('many', many)
+    await sys.settled()
+    equal(sys.read(m).data.got, { x: 'x!', y: 'y!' })
+  })
+
+  test(`${name}: a load whose name resolve refuses is handed a failed ask, and an ask nobody answers its kind`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const refusing = (bare) => {
+      if (bare === 'nobody') throw new Error('no feature is called nobody')
+      return bare
+    }
+    const loads = stateIn({ resolve: refusing })()({
+      data: { ended: {} },
+      loads: (load) => ({
+        refused: load('nobody', 'READ', {
+          done: (ended, { data }) => ({ data: { ended: { ...data.ended, refused: ended } } }),
+        }),
+        absent: load('absent', 'READ', {
+          done: (ended, { data }) => ({
+            data: { ended: { ...data.ended, absent: ended.ok ? 'ok' : ended.failure.kind } },
+          }),
+        }),
+      }),
+    })
+    const s = sys.start('s', loads)
+    await sys.settled()
+    const { refused, absent } = sys.read(s).data.ended
+    equal(
+      [refused.ok, refused.failure.kind, refused.failure.message, absent],
+      [false, 'failed', 'no feature is called nobody', 'unavailable'],
+      'what resolve said is how the ask failed, and a name nothing runs under is unavailable',
+    )
+    equal(defects, [], 'and neither is a defect: done had it')
+  })
+
+  test(`${name}: a load that asks a peer asks the system joined, by its name or as a peer`, async (t) => {
+    const window = make(t, kernel)
+    const backend = make(t, kernel)
+    backend.sys.start(
+      'brain',
+      state()({
+        answers: (answer) => ({
+          SURFACE: answer('SURFACE', {
+            work: (args, { progress }) => (progress(1), { for: args.surface }),
+            done: (outcome) => outcome.value,
+          }),
+        }),
+      }),
+    )
+    window.sys.attach(backend.sys.port)
+    const surface = stateIn({ peers: { brain: true } })()({
+      data: { named: null, asPeer: null, heard: [] },
+      loads: (load) => ({
+        named: load('brain', 'SURFACE', {
+          args: () => ({ surface: 'notes' }),
+          progress: (update, { data }) => ({ data: { heard: [...data.heard, update] } }),
+          done: (ended) => ({ data: { named: ended } }),
+        }),
+        asPeer: load({ peer: 'brain' }, 'SURFACE', {
+          args: () => ({ surface: 'logs' }),
+          done: (ended) => ({ data: { asPeer: ended } }),
+        }),
+      }),
+    })
+    const s = window.sys.start('notes', surface)
+    await window.sys.settled()
+    await backend.sys.settled()
+    await window.sys.settled()
+    equal(window.sys.read(s).data, {
+      named: { ok: true, value: { for: 'notes' } },
+      asPeer: { ok: true, value: { for: 'logs' } },
+      heard: [1],
+    })
+  })
+
+  test(`${name}: a load that asks and is dropped hands done nothing`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const gate = later()
+    const asked = []
+    const slow = state()({
+      answers: (answer) => ({
+        WAIT: answer('WAIT', {
+          work: (_input, { signal }) => (asked.push(signal), gate.promise),
+          done: (outcome) => outcome.value,
+        }),
+      }),
+    })
+    const loader = state()({
+      data: { ended: [] },
+      initial: 'on',
+      states: {
+        on: {
+          on: { OFF: () => ({ at: 'off' }) },
+          loads: (load) => ({
+            w: load('slow', 'WAIT', { done: (ended, { data }) => ({ data: { ended: [...data.ended, ended] } }) }),
+          }),
+        },
+        off: {},
+      },
+    })
+    sys.start('slow', slow)
+    const l = sys.start('l', loader)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    equal(asked.length, 1, 'the load asked')
+    sys.send(l, { type: 'OFF' })
+    gate.resolve('late')
+    await sys.settled()
+    equal([sys.read(l).at, sys.read(l).data.ended], ['off', []], 'done never ran for the load that was dropped')
+    equal(defects, [])
+  })
+
+  // ---- A change written as an edit of a draft ----
+
+  test(`${name}: a draft's edit is the change, sharing what it did not touch and holding what is opaque as it is`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const opaque = new Opaque(1)
+    const runs = state()({
+      data: {
+        runs: { a: { status: 'running', steps: [1, 2] }, b: { status: 'running', steps: [3] } },
+        other: { kept: [1] },
+        handle: opaque,
+        n: 0,
+      },
+      on: {
+        FINISH: (event) => ({
+          data: (draft) => {
+            draft.runs[event.id].status = 'done'
+            draft.runs[event.id].steps.push(9)
+            draft.n += 1
+          },
+        }),
+        NOTHING: () => ({ data: () => {} }),
+        TOUCH: () => ({ data: (draft) => void (draft.handle.n = 2) }),
+      },
+    })
+    const s = sys.start('runs', runs)
+    await sys.settled()
+    const before = sys.read(s).data
+    sys.send(s, { type: 'FINISH', id: 'a' })
+    await sys.settled()
+    const after = sys.read(s).data
+    equal(after.runs.a, { status: 'done', steps: [1, 2, 9] }, 'what was edited in place is changed')
+    equal(after.n, 1)
+    ok(after.runs.b === before.runs.b, 'a part the edit did not touch is the very value it was')
+    ok(after.other === before.other, 'and so is a field it did not touch')
+    ok(after.handle === opaque, 'what is opaque is held as it is, never copied')
+    ok(Object.isFrozen(after.runs.a.steps), 'what the edit made is frozen once it is the state’s')
+    ok(Object.isFrozen(before.runs.a.steps) && before.runs.a.steps.length === 2, 'and what was read is unchanged')
+
+    sys.send(s, { type: 'NOTHING' })
+    await sys.settled()
+    ok(sys.read(s).data.runs === after.runs, 'an edit that changes nothing changes nothing')
+    sys.send(s, { type: 'TOUCH' })
+    await sys.settled()
+    ok(
+      sys.read(s).data.handle === opaque && opaque.n === 2,
+      'an opaque value changed in place is the program’s to keep',
+    )
+    equal(defects, [])
+  })
+
+  test(`${name}: an edit that gives something back or removes a field fails its handler, which changes nothing`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { list: [1], n: 0 },
+        on: {
+          GIVES: () => ({ data: (draft) => draft.list.push(2) }),
+          REMOVES: () => ({ data: (draft) => void delete draft.n }),
+          LATER: () => ({ data: async (draft) => void (draft.n = 5) }),
+          SETS: () => ({ data: { n: 7 } }),
+        },
+      }),
+    )
+    for (const type of ['GIVES', 'REMOVES', 'LATER']) sys.send(s, { type })
+    await sys.settled()
+    equal(sys.read(s).data, { list: [1], n: 0 }, 'none of them changed anything')
+    equal(defects.length, 3, defects.join('; '))
+    ok(/gives nothing back/.test(defects[0]) && /removed n/.test(defects[1]) && /gives nothing back/.test(defects[2]))
+    sys.send(s, { type: 'SETS' })
+    await sys.settled()
+    equal(sys.read(s).data.n, 7, 'and a change of fields is a change as before')
+  })
+
+  test(`${name}: an edit in a move keeps what is on the path moved to and leaves what is left with its state`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { total: 0 },
+        initial: 'a',
+        states: {
+          a: {
+            data: { mine: 0 },
+            on: {
+              GO: () => ({
+                at: 'b',
+                data: (draft) => {
+                  draft.total += 1
+                  draft.mine += 1
+                },
+              }),
+            },
+          },
+          b: { data: { theirs: 0 } },
+        },
+      }),
+    )
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    const { at, data } = sys.read(s)
+    equal({ at, data }, { at: 'b', data: { total: 1, theirs: 0 } })
+    equal(defects, [], 'the field of the state it left is no field it sets')
+  })
+
+  test(`${name}: an edit is the change in every handler that gives one, an answer's and a prepare's included`, async (t) => {
+    const views = (_feature, _view, _args, rows) => (rows(['row']), () => {})
+    const { sys, clock, defects } = make(t, kernel, { views })
+    const add = (key) => (draft) => void draft.seen.push(key)
+    const s = sys.start(
+      's',
+      state()({
+        data: { seen: [] },
+        holds: (hold) => ({
+          h: hold({ acquire: () => 'held', release: () => {}, acquired: () => ({ data: add('acquired') }) }),
+        }),
+        follows: (follow) => ({
+          f: follow({ feature: 'f', view: 'v', updated: () => ({ data: add('updated') }) }),
+        }),
+        initial: 'writing',
+        states: {
+          writing: {
+            write: (write) => write({ work: () => 'x', done: () => ({ at: 'written', data: add('write') }) }),
+          },
+          written: {},
+        },
+        arms: { tick: { after: 1, expired: () => ({ data: add('expired') }) } },
+        on: { GO: (_event, { arm }) => (arm('tick'), { data: add('on') }), INNER: () => {} },
+        internal: { RAISED: () => ({ data: add('internal') }) },
+        setup: ({ raise }) => void raise({ type: 'RAISED' }),
+        answers: (answer) => ({
+          NOW: () => answered(1, { data: add('answered') }),
+          SLOW: answer('SLOW', {
+            prepare: () => prepared(2, { data: add('prepared') }),
+            work: (input) => input,
+            done: (outcome) => answered(outcome.value, { data: add('done') }),
+          }),
+        }),
+        loads: (load) => ({ l: load({ work: () => 'w', done: () => ({ data: add('load') }) }) }),
+        run: (run) => run({ work: () => 'r', done: () => ({ data: add('run') }) }),
+      }),
+    )
+    await sys.settled()
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    clock.advance(1)
+    equal((await sys.ask(s, 'NOW', undefined).outcome).value, 1)
+    equal((await sys.ask(s, 'SLOW', undefined).outcome).value, 2)
+    await sys.settled()
+    equal(
+      [...sys.read(s).data.seen].sort(),
+      ['acquired', 'answered', 'done', 'expired', 'internal', 'load', 'on', 'prepared', 'run', 'updated', 'write'],
+      'each handler’s edit was made',
+    )
+    equal(defects, [])
+  })
+
+  test(`${name}: a draft of deep data shares what it did not touch`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    let deep = { leaf: 0 }
+    for (let i = 0; i < 1_000; i++) deep = { next: deep }
+    const s = sys.start(
+      's',
+      state()({
+        data: { deep, n: 0 },
+        on: { GO: () => ({ data: (draft) => void (draft.n = 1) }) },
+      }),
+    )
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    const after = sys.read(s).data
+    equal(after.n, 1)
+    ok(after.deep === deep, 'the deep field it did not touch is the very value it was')
+    equal(defects, [])
+  })
+
+  test(`${name}: what was read and put into a draft is frozen in that edit, and the next edit is handed a copy`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { a: { n: 1 }, b: { n: 0 } },
+        on: {
+          SAME: (_event, { data }) => ({
+            data: (draft) => {
+              draft.b = data.a
+              draft.b.n = 5
+            },
+          }),
+          TAKE: (_event, { data }) => ({ data: (draft) => void (draft.b = data.a) }),
+          NEXT: () => ({ data: (draft) => void (draft.b.n = 7) }),
+        },
+      }),
+    )
+    sys.send(s, { type: 'SAME' })
+    await sys.settled()
+    equal(sys.read(s).data, { a: { n: 1 }, b: { n: 0 } }, 'changing it where it was put fails the handler')
+    equal(defects.length, 1)
+    ok(/SAME threw, and nothing it did was kept/.test(defects[0]), defects[0])
+    sys.send(s, { type: 'TAKE' })
+    sys.send(s, { type: 'NEXT' })
+    await sys.settled()
+    const after = sys.read(s).data
+    equal([after.b.n, after.a === after.b], [7, true], 'a later edit changes it, and what shares it with it')
+    equal(defects.length, 1)
+  })
+
+  // ---- An effect ----
+
+  test(`${name}: an effect runs once the entering step has left, raises to its state, and is undone last first`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    let push
+    const s = sys.start(
+      's',
+      state()({
+        data: { seen: [], root: 'r' },
+        initial: 'open',
+        on: { CLOSE: () => ({ at: 'closed' }) },
+        states: {
+          open: {
+            data: { tag: 'o' },
+            effect: ({ data, raise, onExit, defer, signal }) => {
+              did.push(['effect', data.root, data.tag])
+              push = (what) => raise({ type: 'CHANGED', what })
+              onExit(() => did.push('onExit', signal.aborted))
+              const takeBack = defer(() => did.push('never'))
+              defer(() => did.push('defer'))
+              takeBack()
+              return () => did.push('returned')
+            },
+            on: { CHANGED: (event, { data }) => ({ data: { seen: [...data.seen, event.what] } }) },
+          },
+          closed: {},
+        },
+      }),
+    )
+    await sys.settled()
+    equal(did, [['effect', 'r', 'o']], 'it runs with the data the state was entered with')
+    push('a')
+    push('b')
+    await sys.settled()
+    equal(sys.read(s).data.seen, ['a', 'b'], 'what it raises is handled by the state, in order')
+    sys.send(s, { type: 'CLOSE' })
+    await sys.settled()
+    equal(
+      did.slice(1),
+      ['returned', 'defer', 'onExit', true],
+      'leaving undoes it, what it gave first and the rest last first',
+    )
+    push('c')
+    await sys.settled()
+    equal(sys.read(s).data.seen, ['a', 'b'], 'and what it raises after reaches nothing')
+    equal(defects, [])
+  })
+
+  test(`${name}: an effect that throws has what it set up undone, and is a defect`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    sys.start(
+      's',
+      state()({
+        effect: ({ onExit }) => {
+          onExit(() => did.push('undone'))
+          throw new Error('could not subscribe')
+        },
+      }),
+    )
+    await sys.settled()
+    equal(did, ['undone'])
+    equal(defects.length, 1)
+    ok(/could not subscribe/.test(defects[0]), defects[0])
+  })
+
+  test(`${name}: an effect that gives what is no function is a defect, and a hold under its name is refused`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    sys.start('s', state()({ effect: () => 5 }))
+    await sys.settled()
+    equal(defects.length, 1)
+    ok(/gives what lets go of it/.test(defects[0]), defects[0])
+    throws(
+      () =>
+        state()({
+          effect: () => undefined,
+          holds: (hold) => ({ '@apackdev/state/effect': hold({ acquire: () => 1, release: () => {} }) }),
+        }),
+      /which is the name of its effect/,
+    )
+  })
+
+  test(`${name}: a cleanup of an effect that throws is a defect, once every other has run`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'on',
+        on: { OFF: () => ({ at: 'off' }) },
+        states: {
+          on: {
+            effect: ({ onExit }) => {
+              onExit(() => did.push('first set up'))
+              onExit(() => {
+                throw new Error('could not unsubscribe')
+              })
+              onExit(() => {
+                throw new Error('could not close')
+              })
+            },
+          },
+          off: {},
+        },
+      }),
+    )
+    await sys.settled()
+    sys.send(s, { type: 'OFF' })
+    await sys.settled()
+    equal([sys.read(s).at, did], ['off', ['first set up']])
+    equal(defects.length, 1, defects.join('; '))
+    ok(/could not close/.test(defects[0]), `the first to throw is the one said: ${defects[0]}`)
+  })
+
+  // ---- What work defers ----
+
+  test(`${name}: what work defers runs last first when it ends, and when it is dropped, before it ends`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const gate = later()
+    const s = sys.start(
+      's',
+      state()({
+        data: { done: null },
+        initial: 'a',
+        on: { LEAVE: () => ({ at: 'b' }) },
+        states: {
+          a: {
+            loads: (load) => ({
+              quick: load({
+                work: (_input, { defer }) => {
+                  defer(() => did.push('quick 1'))
+                  const back = defer(() => did.push('taken back'))
+                  defer(() => did.push('quick 2'))
+                  back()
+                  return 'q'
+                },
+                done: (outcome) => ({ data: { done: outcome.value } }),
+              }),
+              slow: load({
+                work: async (_input, { defer }) => {
+                  defer(() => did.push('slow'))
+                  await gate.promise
+                  did.push('slow ended')
+                },
+                done: () => {},
+              }),
+            }),
+          },
+          b: {},
+        },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    equal(did, ['quick 2', 'quick 1'], 'what ended ran its deferred, last first, and nothing it took back')
+    sys.send(s, { type: 'LEAVE' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    equal(did.at(-1), 'slow', 'work that is dropped runs what it deferred as it is told to stop')
+    gate.resolve()
+    await sys.settled()
+    equal(did.slice(2), ['slow', 'slow ended'], 'and not again when it ends')
+    equal(defects, [])
+  })
+
+  test(`${name}: a deferred cleanup that throws fails the work, once every other has run`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const s = sys.start(
+      's',
+      state()({
+        data: { failure: null },
+        run: (run) =>
+          run({
+            work: (_input, { defer }) => {
+              defer(() => did.push('first'))
+              defer(() => {
+                throw new Error('could not let go')
+              })
+              return 'value'
+            },
+            done: (outcome) => ({ data: { failure: outcome.ok ? null : outcome.failure.message } }),
+          }),
+      }),
+    )
+    await sys.settled()
+    equal([sys.read(s).data.failure, did], ['could not let go', ['first']])
+    equal(defects, [])
+  })
+
+  test(`${name}: work that throws or rejects runs what it deferred, and the first cleanup to throw is its failure`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const failing = (load, name, work) =>
+      load({ work, done: (outcome) => ({ data: { [name]: outcome.ok ? 'ok' : outcome.failure.message } }) })
+    const s = sys.start(
+      's',
+      state()({
+        data: { sync: null, async: null, both: null },
+        loads: (load) => ({
+          sync: failing(load, 'sync', (_input, { defer }) => {
+            defer(() => did.push('sync'))
+            throw new Error('threw')
+          }),
+          async: failing(load, 'async', async (_input, { defer }) => {
+            defer(() => did.push('async'))
+            await Promise.resolve()
+            throw new Error('rejected')
+          }),
+          both: failing(load, 'both', (_input, { defer }) => {
+            defer(() => {
+              throw new Error('second to run')
+            })
+            defer(() => {
+              throw new Error('first to run')
+            })
+            return 1
+          }),
+        }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.read(s).data, { sync: 'threw', async: 'rejected', both: 'first to run' })
+    equal([...did].sort(), ['async', 'sync'])
+    equal(defects, [])
+  })
+
+  test(`${name}: the work of an answer, a write and a load each defer, and what they defer runs as each ends`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const deferring =
+      (what) =>
+      (input, { defer }) => (defer(() => did.push(what)), input)
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'writing',
+        states: {
+          writing: { write: (write) => write({ work: deferring('write'), done: () => ({ at: 'written' }) }) },
+          written: {},
+        },
+        loads: (load) => ({ l: load({ work: deferring('load'), done: () => {} }) }),
+        answers: (answer) => ({
+          SLOW: answer('SLOW', { work: deferring('answer'), done: (outcome) => outcome.value }),
+        }),
+      }),
+    )
+    equal((await sys.ask(s, 'SLOW', 'x').outcome).value, 'x')
+    await sys.settled()
+    equal([...did].sort(), ['answer', 'load', 'write'])
+    equal(defects, [])
+  })
+
+  test(`${name}: a cleanup that throws as its work is dropped is a defect, once every other has run`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const gate = later()
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'on',
+        on: { OFF: () => ({ at: 'off' }) },
+        states: {
+          on: {
+            run: (run) =>
+              run({
+                work: async (_input, { defer }) => {
+                  defer(() => did.push('first deferred'))
+                  defer(() => {
+                    throw new Error('could not unlock')
+                  })
+                  await gate.promise
+                },
+                done: () => {},
+              }),
+          },
+          off: {},
+        },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    sys.send(s, { type: 'OFF' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    equal(did, ['first deferred'])
+    equal(defects.length, 1, defects.join('; '))
+    ok(/the work of s failed outside its outcome: could not unlock/.test(defects[0]), defects[0])
+    gate.resolve()
+    await sys.settled()
+    equal(defects.length, 1, 'and it is reported once, not again as the work ends')
+  })
+
+  test(`${name}: what work defers once it was dropped runs at once`, async (t) => {
+    const { sys } = make(t, kernel)
+    const did = []
+    let deferLater
+    const gate = later()
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'on',
+        on: { OFF: () => ({ at: 'off' }) },
+        states: {
+          on: {
+            run: (run) =>
+              run({
+                work: async (_input, { defer }) => {
+                  deferLater = defer
+                  await gate.promise
+                },
+                done: () => {},
+              }),
+          },
+          off: {},
+        },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    sys.send(s, { type: 'OFF' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const takeBack = deferLater(() => did.push('late'))
+    takeBack()
+    equal(did, ['late'], 'it ran as it was deferred, and taking it back after does nothing')
+    gate.resolve()
+    await sys.settled()
+    equal(did, ['late'], 'and it ran once')
+  })
+
+  // ---- A step on entry ----
+
+  test(`${name}: entered runs as a step once the entering step has handled what it had, and may move`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const order = []
+    const s = sys.start(
+      's',
+      state()({
+        data: { ready: false, count: 0 },
+        initial: 'loading',
+        on: { AGAIN: () => ({ at: 'loading' }) },
+        states: {
+          loading: {
+            setup: () => void order.push('setup'),
+            entered: ({ data }) => (
+              order.push('entered'),
+              { at: data.ready ? 'shown' : 'empty', data: { count: data.count + 1 } }
+            ),
+          },
+          shown: {},
+          empty: { entered: () => (order.push('empty entered'), undefined) },
+        },
+      }),
+    )
+    await sys.settled()
+    const { at, data } = sys.read(s)
+    equal({ at, data }, { at: 'empty', data: { ready: false, count: 1 } }, 'what it gave is the change')
+    equal(order, ['setup', 'entered', 'empty entered'], 'after setup, and each state entered runs its own')
+    sys.send(s, { type: 'AGAIN' })
+    await sys.settled()
+    equal(sys.read(s).data.count, 2, 'entering again runs it again')
+    sys.send(s, { type: '@apackdev/state/entered loading' })
+    await sys.settled()
+    equal(sys.read(s).data.count, 2, 'what is sent from outside under its event is not it')
+    equal(defects, [])
+  })
+
+  test(`${name}: entered does not run for a state left before its turn came`, async (t) => {
+    const { sys } = make(t, kernel)
+    const ran = []
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'a',
+        on: { GO: (_event, { raise }) => (raise({ type: 'AWAY' }), { at: 'b' }), AWAY: () => ({ at: 'c' }) },
+        states: { a: {}, b: { entered: () => void ran.push('b') }, c: {} },
+      }),
+    )
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal([sys.read(s).at, ran], ['c', []])
+  })
+
+  // ---- What every callback is held to ----
+
+  test(`${name}: a call's own work defers, and what its handlers give may be an edit of a draft`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 1, heard: [] },
+        calls: ({ single }) => ({
+          count: single({
+            work: (_input, { defer, progress }) => {
+              defer(() => did.push('deferred'))
+              progress(2)
+              return 3
+            },
+            progress: (update) => ({
+              data: (draft) => {
+                draft.heard.push(update)
+              },
+            }),
+            done: (outcome) => ({
+              data: (draft) => {
+                draft.n += outcome.value
+              },
+            }),
+          }),
+        }),
+        on: { GO: (_event, { call }) => call('count') },
+      }),
+    )
+    await sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal(JSON.parse(JSON.stringify(sys.read(s).data)), { n: 4, heard: [2] }, 'each handler’s edit is its change')
+    equal(did, ['deferred'], 'and what the work deferred ran as it ended')
+    equal(defects, [])
+  })
+
+  test(`${name}: entered calls one for each key by its key first, as every other step does`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { got: [] },
+        initial: 'a',
+        calls: ({ each }) => ({
+          run: each({
+            work: (input) => input,
+            done: (outcome, { key, data }) => ({ data: { got: [...data.got, [key, outcome.value]] } }),
+          }),
+        }),
+        states: { a: { entered: ({ call }) => call('run', 'k', 'x') } },
+      }),
+    )
+    await sys.settled()
+    equal(JSON.parse(JSON.stringify(sys.read(s).data.got)), [['k', 'x']], 'its key is the key, and the rest its input')
+    equal(defects, [])
+  })
+
+  test(`${name}: in a net too, entered calls one for each key by its key first`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      stateIn()()({
+        data: { got: [] },
+        initial: 'a',
+        calls: ({ each }) => ({
+          run: each({
+            work: (input) => input,
+            done: (outcome, { key, data }) => ({ data: { got: [...data.got, [key, outcome.value]] } }),
+          }),
+        }),
+        states: { a: { entered: ({ call }) => call('run', 'k', 'x') } },
+      }),
+    )
+    await sys.settled()
+    equal(JSON.parse(JSON.stringify(sys.read(s).data.got)), [['k', 'x']], 'its key is the key, and the rest its input')
+    equal(defects, [])
+  })
+
+  test(`${name}: a load that asks is asked again as often as it says, and holds what else it is given`, async (t) => {
+    const { sys, defects, clock } = make(t, kernel)
+    let asked = 0
+    sys.start('store', state()({ answers: { GET: () => (asked += 1) } }))
+    const r = sys.start(
+      'reader',
+      state()({
+        data: { got: 0 },
+        loads: (load) => ({
+          n: load('store', 'GET', {
+            every: { ms: 10, first: 'immediately' },
+            done: (ended) => ({ data: { got: ended.value } }),
+          }),
+        }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.read(r).data.got, 1, 'it is asked as it starts')
+    clock.advance(10)
+    await sys.settled()
+    equal(sys.read(r).data.got, 2, 'and again once as long as it says has passed')
+    equal(defects, [])
+  })
+
+  test(`${name}: every function these forms are given is called unbound, and a load that asks reads only its from`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = {}
+    const mark = (what, self) => void (seen[what] = seen[what] === 'bound' || self !== undefined ? 'bound' : 'unbound')
+    const read = []
+    const echo = state()({
+      answers: (answer) => ({
+        ECHO: answer('ECHO', {
+          work: async (args, { progress }) => (progress(1), args.of),
+          done: (outcome) => (outcome.ok ? outcome.value : undefined),
+        }),
+      }),
+    })
+    sys.start('echo', echo)
+    const s = sys.start(
+      's',
+      state()({
+        data: { keys: ['k'], path: 'p', other: 'o', got: [] },
+        initial: 'open',
+        on: {
+          EDIT: () => ({
+            data: function (draft) {
+              mark('an edit of a draft', this)
+              draft.got = ['edited']
+            },
+          }),
+          CLOSE: () => ({ at: 'closed' }),
+        },
+        loads: (load) => ({
+          one: load('echo', 'ECHO', {
+            from: ['path'],
+            args: function (from) {
+              mark('what a load that asks makes its arguments with', this)
+              read.push(from)
+              return { of: from.path }
+            },
+            progress: function () {
+              mark('what hears what its answer reports', this)
+            },
+            done: function () {
+              mark('what is handed how its ask ended', this)
+            },
+          }),
+          each: load('echo', 'ECHO', {
+            each: 'keys',
+            args: function (key) {
+              mark('what one for each key makes its arguments with', this)
+              return { of: key }
+            },
+            done: () => {},
+          }),
+          deferring: load({
+            work: (_input, { defer }) => (
+              defer(function () {
+                mark('what work defers', this)
+              }),
+              1
+            ),
+            done: () => {},
+          }),
+        }),
+        states: {
+          open: {
+            entered: function () {
+              mark('a step on entry', this)
+            },
+            effect: function ({ defer, onExit }) {
+              mark('an effect', this)
+              defer(function () {
+                mark('what an effect defers', this)
+              })
+              onExit(function () {
+                mark('what an effect undoes on exit', this)
+              })
+              return function () {
+                mark('what an effect gives', this)
+              }
+            },
+          },
+          closed: {},
+        },
+      }),
+    )
+    await sys.settled()
+    sys.send(s, { type: 'EDIT' })
+    sys.send(s, { type: 'CLOSE' })
+    await sys.settled()
+    equal(
+      seen,
+      Object.fromEntries(
+        [
+          'an edit of a draft',
+          'what a load that asks makes its arguments with',
+          'what hears what its answer reports',
+          'what is handed how its ask ended',
+          'what one for each key makes its arguments with',
+          'what work defers',
+          'a step on entry',
+          'an effect',
+          'what an effect defers',
+          'what an effect undoes on exit',
+          'what an effect gives',
+        ].map((what) => [what, 'unbound']),
+      ),
+      'each ran, and each with no this',
+    )
+    equal(read, [{ path: 'p' }], 'what a load that asks is given is the fields its from names')
+    ok(Object.isFrozen(read[0]), 'and it cannot be written')
+    equal(sys.read(s).data.got, ['edited'])
+    equal(defects, [])
+  })
+
+  // ---- A name told and asked alike ----
+
+  test(`${name}: in a net a peer is told and asked by its name, resolved, and a state of the system by its own`, async (t) => {
+    const window = make(t, kernel)
+    const backend = make(t, kernel)
+    backend.sys.start('pack/brain', state()({ answers: { COUNT: () => 3 } }))
+    window.sys.attach(backend.sys.port)
+    const heard = []
+    window.sys.peer('pack/shell', (event) => void heard.push(event.type))
+    const local = window.sys.start(
+      'pack/log',
+      state()({ data: { n: 0 }, on: { LINE: (_e, { data }) => ({ data: { n: data.n + 1 } }) } }),
+    )
+    const s = window.sys.start(
+      'pack/notes',
+      stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true, brain: true } })()({
+        data: { counted: null },
+        on: { GO: (_event, { tell }) => (tell('shell', { type: 'HELLO' }), tell('log', { type: 'LINE' })) },
+        loads: (load) => ({
+          n: load({
+            work: (_input, { ask }) => ask('brain', 'COUNT', undefined),
+            done: (outcome) => ({ data: { counted: outcome.value } }),
+          }),
+        }),
+      }),
+    )
+    window.sys.send(s, { type: 'GO' })
+    await window.sys.settled()
+    await backend.sys.settled()
+    await window.sys.settled()
+    equal(heard, ['HELLO'], 'a peer’s name is the peer, resolved')
+    equal(window.sys.read(local).data.n, 1, 'and a state’s name is the state')
+    equal(window.sys.read(s).data.counted, { ok: true, value: 3 }, 'and work asks a peer by its name')
+  })
+
+  test(`${name}: a name a net is given as a peer is one only where it is listed as true`, async (t) => {
+    for (const listed of [undefined, false, 1, 'yes', null]) {
+      const { sys, defects } = make(t, kernel)
+      const notes = sys.start(
+        'notes',
+        state()({ data: { saved: 0 }, on: { SAVE: (_e, { data }) => ({ data: { saved: data.saved + 1 } }) } }),
+      )
+      const s = sys.start(
+        'page',
+        stateIn({ peers: { notes: listed } })()({
+          data: {},
+          on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+        }),
+      )
+      sys.send(s, { type: 'GO' })
+      await sys.settled()
+      equal(
+        [sys.read(notes).data.saved, defects],
+        [1, []],
+        `what is told by a name listed as ${String(listed)} reaches the state, and starting it was not refused`,
+      )
+    }
+  })
+
+  test(`${name}: a system runs no name as both a state of its own and a peer`, (t) => {
+    const { sys } = make(t, kernel)
+    const notes = state()({ data: {} })
+    // What a definition is given may be wider than the compiler saw, as a value made elsewhere is
+    const wider = { window: true, notes: true }
+    const page = stateIn({ peers: wider })()({ data: {} })
+    sys.start('notes', notes)
+    throws(() => sys.start('page', page), /page says notes is a peer, and notes is a state of this system/)
+    equal(sys.read({ ref: 'page' }), undefined, 'and the definition that names it is not started')
+    throws(() => sys.peer('notes', () => {}), /notes is a state of this system/, 'nor is a peer named for it')
+
+    const other = make(t, kernel).sys
+    other.start('page', page)
+    throws(() => other.start('notes', notes), /page says notes is a peer/, 'a state named after a running one’s peer')
+    other.peer('shell', () => {})
+    throws(() => other.start('shell', notes), /shell is a peer of this system/, 'or after a peer of the system')
+    other.stop({ ref: 'page' })
+    other.start('notes', notes)
+    ok(other.read({ ref: 'notes' }) !== undefined, 'and once the state that named it is gone, the name is free')
+
+    const third = make(t, kernel).sys
+    third.start('pack/log', notes)
+    const resolved = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { log: true } })()({ data: {} })
+    throws(
+      () => third.start('pack/page', resolved),
+      /pack\/page says pack\/log is a peer/,
+      'a peer is the name resolved',
+    )
+  })
+
+  test(`${name}: a definition that names its own address as a peer is not started`, (t) => {
+    const { sys } = make(t, kernel)
+    throws(
+      () => sys.start('page', stateIn({ peers: { page: true } })()({ data: {} })),
+      /page says page is a peer, and page is a state of this system/,
+    )
+    equal(sys.read({ ref: 'page' }), undefined)
+  })
+
+  // A state another started runs as its starter's step started it, so what may not run is a defect, and the state a
+  // caller started that it runs under is stopped before the system takes anything else
+  test(`${name}: a state another started that names a running state as a peer stops the state it runs under`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const told = []
+    const port = {
+      tell: (to, event) => void told.push(`port ${to} ${event.type}`),
+      ask: (to, ask) => (told.push(`port asked ${to} ${ask}`), () => {}),
+      follow: () => () => {},
+    }
+    sys.attach(port)
+    sys.start('notes', state()({ data: {}, on: { SAVE: () => void told.push('the state notes') } }))
+    const kid = stateIn({ peers: { notes: true } })()({
+      data: {},
+      // Told in the very step that started it, before anything could stop it
+      setup: ({ tell }) => void tell('notes', { type: 'SAVE' }),
+      loads: (load) => ({ read: load({ work: (_input, { ask }) => ask('notes', 'READ', undefined), done: () => {} }) }),
+      on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+    })
+    const parent = sys.start(
+      'parent',
+      state()({ data: {}, initial: 'open', states: { open: { starts: (start) => ({ kid: start({ state: kid }) }) } } }),
+    )
+    sys.send(sys.child(parent, 'kid'), { type: 'GO' })
+    await sys.settled()
+    equal([sys.read(parent), sys.read(sys.child(parent, 'kid'))], [undefined, undefined], 'neither runs')
+    equal(
+      told,
+      [],
+      'and what it told or asked as a peer under the name of a running state reached neither the state nor a port',
+    )
+    ok(
+      defects.includes(
+        'parent/kid says notes is a peer, and notes is a state of this system, so parent, which it runs under, is stopped',
+      ),
+      defects.join('\n'),
+    )
+    ok(defects.includes('notes was told SAVE as a peer, and notes is a state of this system'), defects.join('\n'))
+  })
+
+  test(`${name}: no state is started under a name a running state another started says is a peer`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const inner = stateIn({ peers: { x: true } })()({ data: {} })
+    const kid = stateIn({ peers: { y: true } })()({
+      data: {},
+      initial: 'on',
+      states: { on: { starts: (start) => ({ inner: start({ state: inner }) }) } },
+    })
+    const parent = sys.start(
+      'parent',
+      state()({ data: { ids: ['a'] }, starts: (start) => ({ kids: start({ each: 'ids', state: kid }) }) }),
+    )
+    await sys.settled()
+    ok(sys.read({ ref: 'parent/kids/a/inner' }) !== undefined, 'one that names no running state runs')
+    throws(
+      () => sys.start('x', state()({ data: {} })),
+      /parent\/kids\/a\/inner says x is a peer, and a name is a state of this system or a peer, not both/,
+    )
+    equal(sys.read({ ref: 'x' }), undefined)
+    throws(
+      () => sys.start('y', state()({ data: {} })),
+      /parent\/kids\/a says y is a peer/,
+      'and one for each key names its own',
+    )
+    sys.stop(parent)
+    await sys.settled()
+    sys.start('x', state()({ data: {} }))
+    ok(sys.read({ ref: 'x' }) !== undefined, 'and once it is gone the name is free')
+    equal(defects, [])
+  })
+
+  test(`${name}: what a state another started names is read from what the state on its starter's path starts`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const quiet = state()({ data: {} })
+    const loud = stateIn({ peers: { x: true } })()({ data: {} })
+    const parent = sys.start(
+      'parent',
+      state()({
+        data: {},
+        initial: 'a',
+        on: { GO: () => ({ at: 'b' }) },
+        states: {
+          a: { starts: (start) => ({ kid: start({ state: quiet }) }) },
+          b: { starts: (start) => ({ kid: start({ state: loud }) }) },
+        },
+      }),
+    )
+    sys.send(parent, { type: 'GO' })
+    await sys.settled()
+    equal(sys.read(parent)?.at, 'b')
+    throws(() => sys.start('x', state()({ data: {} })), /parent\/kid says x is a peer/, 'the one of the state it is in')
+    equal(defects, [])
+  })
+
+  test(`${name}: a state started for an empty key is found by its address, and what it starts with it`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    sys.start('notes', state()({ data: {} }))
+    const grand = stateIn({ peers: { notes: true } })()({ data: {} })
+    const kid = state()({ data: {}, starts: (start) => ({ grand: start({ state: grand }) }) })
+    const parent = sys.start(
+      'p',
+      state()({
+        data: { ks: [] },
+        on: { SET: (event) => ({ data: { ks: event.ks } }) },
+        starts: (start) => ({ kid: start({ each: 'ks', state: kid }) }),
+      }),
+    )
+    sys.send(parent, { type: 'SET', ks: [''] })
+    await sys.settled()
+    equal(sys.read(parent), undefined)
+    equal(defects, [
+      'p/kid//grand says notes is a peer, and notes is a state of this system, so p, which it runs under, is stopped',
+    ])
+  })
+
+  test(`${name}: the states stopped for what one step started are taken in the order that step changed them`, async (t) => {
+    const logs = []
+    const { sys, defects } = make(t, kernel, {
+      log: (step) => void (step.began === 'stop' && logs.push(Object.keys(step.changed).sort().join(','))),
+    })
+    sys.start('notes', state()({ data: {} }))
+    const bad = stateIn({ peers: { notes: true } })()({ data: {} })
+    const two = (tellQ) =>
+      state()({
+        data: {},
+        initial: 'a',
+        states: {
+          a: { on: { GO: (_e, { tell }) => (tellQ ? tell('q', { type: 'GO' }) : undefined, { at: 'b' }) } },
+          b: { starts: (start) => ({ kid: start({ state: bad }) }) },
+        },
+      })
+    sys.start('q', two(false))
+    const p = sys.start('p', two(true))
+    sys.send(p, { type: 'GO' })
+    await sys.settled()
+    equal(logs, ['p,p/kid', 'q,q/kid'], 'p before q, as the step changed p first')
+    equal(defects.length, 2)
+  })
+
+  test(`${name}: what a state another started names is read from the state it runs under, not one that has stopped`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    sys.start('a', state()({ data: {} }))
+    sys.stop({ ref: 'a' })
+    await sys.settled()
+    const d = stateIn({ peers: { z: true } })()({ data: {} })
+    const c = stateIn({ peers: { x: true } })()({ data: {}, starts: (start) => ({ d: start({ state: d }) }) })
+    sys.start('a/b', state()({ data: {}, starts: (start) => ({ c: start({ state: c }) }) }))
+    await sys.settled()
+    throws(() => sys.start('x', state()({ data: {} })), /a\/b\/c says x is a peer/)
+    throws(() => sys.start('z', state()({ data: {} })), /a\/b\/c\/d says z is a peer/, 'and what that state starts')
+    equal(defects, [])
+  })
+
+  test(`${name}: a state another started under the name of a peer stops the state it runs under`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const got = []
+    sys.peer('parent/mid/grand', (event) => void got.push(`peer ${event.type}`))
+    const grand = state()({ data: {}, on: { PING: () => void got.push('the state') } })
+    const mid = state()({ data: {}, starts: (start) => ({ grand: start({ state: grand }) }) })
+    const parent = sys.start('parent', state()({ data: {}, starts: (start) => ({ mid: start({ state: mid }) }) }))
+    sys.send({ ref: 'parent/mid/grand' }, { type: 'PING' })
+    await sys.settled()
+    equal([sys.read(parent), sys.read({ ref: 'parent/mid/grand' })], [undefined, undefined], 'neither runs')
+    equal(got, [], 'and the state was told nothing')
+    ok(
+      defects.includes(
+        'parent/mid/grand is a peer of this system, and a name is a state of it or a peer, not both, so parent, which it runs under, is stopped',
+      ),
+      defects.join('\n'),
+    )
+  })
+
+  test(`${name}: what stops a state another started under a peer's name is taken before what was waiting`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const got = []
+    sys.peer('parent/kid', (event) => void got.push(`peer ${event.type}`))
+    const kid = state()({ data: {}, on: { PING: () => void got.push('the state') } })
+    const parent = state()({ data: {}, starts: (start) => ({ kid: start({ state: kid }) }) })
+    // A peer is told as a step leaves, while the system is under way, so what it starts and sends waits its turn
+    sys.peer('go', () => {
+      sys.start('parent', parent)
+      sys.send({ ref: 'parent/kid' }, { type: 'PING' })
+    })
+    sys.start('trigger', state()({ data: {}, setup: ({ tell }) => void tell({ peer: 'go' }, { type: 'GO' }) }))
+    await sys.settled()
+    equal([sys.read({ ref: 'parent' }), got], [undefined, []], 'the state was stopped before it could be told')
+    ok(
+      defects.includes(
+        'parent/kid is a peer of this system, and a name is a state of it or a peer, not both, so parent, which it runs under, is stopped',
+      ),
+      defects.join('\n'),
+    )
+  })
+
+  // ---- A state another started, by the state that started it ----
+
+  test(`${name}: a system reaches a state another started by its starter, its name and its key`, async (t) => {
+    const { sys } = make(t, kernel)
+    const kid = state()({ data: { n: 0 }, on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) } })
+    const parent = sys.start(
+      'p',
+      state()({
+        data: { keys: ['a/b'] },
+        starts: (start) => ({ one: start({ state: kid }), many: start({ each: 'keys', state: kid }) }),
+      }),
+    )
+    await sys.settled()
+    const [one, many] = [sys.child(parent, 'one'), sys.child(parent, 'many', 'a/b')]
+    equal([one.ref, many.ref], ['p/one', 'p/many/a%2Fb'])
+    sys.send(many, { type: 'INC' })
+    await sys.settled()
+    equal(sys.read(many).data.n, 1)
+  })
+}

@@ -387,7 +387,7 @@ type Net = {
   views: {}
 }
 type Shape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
-export const s = stateIn<Net>()<Shape, { type: 'GO' }>()({
+export const s = stateIn<Net>({ peers: { audit: true, far: true } })<Shape, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
   setup: ({ tell }) => {

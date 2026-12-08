@@ -1,6 +1,6 @@
 // What a component is given of a state, and what it is refused, each refusal under the `@ts-expect-error` that
 // fails the build if it compiles. Nothing here runs.
-import { state } from '../door/index.ts'
+import { state, type Each } from '../door/index.ts'
 import { within } from '../package/index.ts'
 import { vueBinding } from '../package/vue.ts'
 import { waitFor } from '../package/testing.ts'
@@ -9,7 +9,12 @@ import type { System } from '../runtime/index.ts'
 type S = { data: { n: number }; states: { idle: {}; busy: { data: { since: number } } } }
 type E = { type: 'INC' } | { type: 'GO'; id: string }
 const counter = state<S, E>()({ data: { n: 0 }, initial: 'idle', states: { idle: {}, busy: { data: { since: 0 } } } })
-const { useState } = vueBinding<{ counter: typeof counter }>()
+type P = { data: { keys: readonly string[] }; starts: { kid: Each<typeof counter>; one: typeof counter } }
+const parent = state<P>()({
+  data: { keys: [] },
+  starts: (start) => ({ kid: start({ each: 'keys', state: counter }), one: start({ state: counter }) }),
+})
+const { useState } = vueBinding<{ counter: typeof counter; parent: typeof parent }>()
 
 const top = useState('counter')
 // holds: handle.component-reads-and-sends
@@ -26,10 +31,18 @@ export const named = [
   top.ask,
 ]
 
-const kid = useState(() => top.child('kid', 'key', counter))
+const above = useState('parent')
+const kid = useState(() => above.child('kid', 'key'))
 // holds: handle.component-reads-and-sends
 export const started = [
   kid.send({ type: 'INC' }),
+  useState(() => above.child('one')).send({ type: 'INC' }),
+  // @ts-expect-error a state started for each key is reached by its key
+  above.child('kid'),
+  // @ts-expect-error a state started once has no key
+  above.child('one', 'key'),
+  // @ts-expect-error a name the state does not start
+  above.child('nobody'),
   // @ts-expect-error a state another started may not be running
   kid.state.value.data.n,
   kid.state.value?.data.n satisfies number | undefined,
