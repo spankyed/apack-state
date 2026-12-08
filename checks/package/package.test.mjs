@@ -12,6 +12,9 @@ import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
 import { defined, given, isRefusal, state, system, windowFrame, within } from '../../package/index.ts'
 import { connect, defectGuard, fromEvents, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
+import { core } from '../../core/index.ts'
+import { reference } from '../../reference/index.ts'
+import { runtime } from '../../runtime/index.ts'
 
 const counter = state()({
   data: { n: 0 },
@@ -1052,3 +1055,98 @@ test('a run of events starts a state that is given something with what it is giv
   })
   equal([...labels], ['a'])
 })
+
+// ---- A send or a stop that reaches nothing ----
+
+/**
+ * A system on a kernel, the defects it reports and the lines it traces as ignored, and `p`: a state that starts `kid`,
+ * and `many` for each of its keys, and `n`, which starts `kid` only while it is `busy`.
+ */
+const reaching = async (t, kernel) => {
+  const defects = []
+  const ignored = []
+  const sys = runtime(kernel)({
+    clock: manualClock(),
+    onDefect: (defect) => void defects.push({ ...defect }),
+    trace: (about, line) => void (about === 'ignored' && ignored.push(line)),
+  })
+  t.after(() => sys.close())
+  const many = state()({ data: { keys: [] }, starts: (start) => ({ leaf: start({ each: 'keys', state: counter }) }) })
+  const p = sys.start(
+    'p',
+    state()({
+      data: { keys: ['a'] },
+      starts: (start) => ({ kid: start({ state: counter }), many: start({ each: 'keys', state: many }) }),
+    }),
+  )
+  sys.start(
+    'n',
+    state()({
+      data: {},
+      initial: 'idle',
+      states: { idle: {}, busy: { starts: (start) => ({ kid: start({ state: counter }) }) } },
+    }),
+  )
+  await sys.settled()
+  return { sys, defects, ignored, p }
+}
+
+for (const [name, kernel] of [
+  ['the reference', reference],
+  ['core', core],
+]) {
+  // holds: package.undeliverable-is-reported
+  test(`${name}: a send or a stop of an address no state could ever run at is a defect naming it`, async (t) => {
+    const { sys, defects, ignored } = await reaching(t, kernel)
+    // Under no state an input started, a name none starts, a key where one is started alone, none where one is
+    // started for each, and a name under one that starts nothing
+    const never = ['nobody', 'p-kid', 'p/nokid', 'p/kid/a', 'p/many', 'p/many/a/nobody', 'p/many/a/leaf', 'n/other']
+    for (const ref of never) await sys.send({ ref }, { type: 'INC' })
+    equal(await sys.stop({ ref: 'nobody' }), [])
+    await sys.settled()
+    const says = (ref, what) => ({
+      message: `${ref} was ${what}, and no state was ever started there or could be`,
+      ref,
+    })
+    equal(defects, [...never.map((ref) => says(ref, 'sent INC')), says('nobody', 'stopped')])
+    equal(ignored, [], 'and none of it reached the kernel')
+    equal(sys.read({ ref: 'p/kid' })?.data.n, 0)
+    // A closed system takes nothing, and says so for no address in particular
+    sys.close()
+    await sys.send({ ref: 'nobody' }, { type: 'INC' })
+    equal(defects.length, never.length + 1)
+  })
+
+  // holds: package.undeliverable-is-reported
+  test(`${name}: a send or a stop of a place a state ran or may run, while nothing runs there, is no defect`, async (t) => {
+    const { sys, defects, ignored } = await reaching(t, kernel)
+    const q = sys.start('q', counter)
+    const r = sys.start('r', state()({ starts: (start) => ({ kid: start({ state: counter }) }) }))
+    await sys.settled()
+    await sys.stop(q)
+    await sys.stop(r)
+    // One that stopped, and one its starter started before it stopped; a key its starter's data does not hold, and
+    // what one for a key would start; and one a state starts only on a path it is not on
+    const places = ['q', 'r/kid', 'p/many/b', 'p/many/a/leaf/x', 'p/many/b/leaf/x', 'n/kid']
+    for (const ref of places) await sys.send({ ref }, { type: 'INC' })
+    equal(await sys.stop(q), [])
+    equal(await sys.stop({ ref: 'p/many/b' }), [])
+    await sys.settled()
+    equal(defects, [])
+    equal(ignored.length, places.length, 'each send is traced as ignored')
+    equal(
+      places.map((ref) => sys.read({ ref })),
+      places.map(() => undefined),
+      'and none of it started anything',
+    )
+  })
+
+  // holds: package.undeliverable-is-reported
+  test(`${name}: a stop of a state another started stops nothing, and is a defect naming it and its starter`, async (t) => {
+    const { sys, defects } = await reaching(t, kernel)
+    equal(await sys.stop({ ref: 'p/kid' }), [])
+    await sys.send({ ref: 'p/kid' }, { type: 'INC' })
+    equal(sys.read({ ref: 'p/kid' })?.data.n, 1, 'it still runs')
+    equal(defects, [{ message: 'p/kid was started by p, which alone stops it, so nothing was stopped', ref: 'p/kid' }])
+  })
+}

@@ -348,6 +348,40 @@ const startedAt = (def: unknown, base: string, rest: string, read: (ref: string)
 
 type Table = Readonly<Record<string, unknown>>
 
+/** An event's type as a message names it, whatever was sent. */
+const typeOf = (event: unknown): string =>
+  typeof event === 'object' && event !== null && typeof (event as { type?: unknown }).type === 'string'
+    ? (event as { type: string }).type
+    : 'an event'
+
+/** What a definition starts on any path, the root's and every nested state's alike, by name. */
+const startsAnywhere = (def: unknown): readonly (readonly [string, Table])[] => {
+  if (typeof def !== 'object' || def === null) return []
+  const { starts, states } = def as { readonly starts?: unknown; readonly states?: unknown }
+  const own =
+    typeof starts === 'object' && starts !== null
+      ? Object.entries(starts).flatMap(([name, entry]) =>
+          typeof entry === 'object' && entry !== null ? [[name, entry as Table] as const] : [],
+        )
+      : []
+  const nested = typeof states === 'object' && states !== null ? Object.values(states).flatMap(startsAnywhere) : []
+  return [...own, ...nested]
+}
+
+/**
+ * Whether the rest of an address, under a state that runs a definition, may name a state it starts: a name it starts
+ * on some path, then a key where it starts one for each, and so on down. Whether it runs there now is not asked.
+ */
+const mayStart = (def: unknown, rest: string): boolean => {
+  const [name, ...more] = rest.split('/')
+  const entries = startsAnywhere(def).filter(([one]) => one === name)
+  return entries.some(([, entry]) => {
+    if (entry.each === undefined) return more.length === 0 || mayStart(entry.state, more.join('/'))
+    if (more.length === 0) return false
+    return more.length === 1 || mayStart(entry.state, more.slice(1).join('/'))
+  })
+}
+
 /** A store for a system given none: each handler that ran is a commit, and is durable as it returns. */
 const kept = (unit: Unit): Store => {
   let commit = 0
@@ -506,6 +540,23 @@ export const runtime =
       return [top]
     }
 
+    /**
+     * Whether a state could ever have run at an address: one an input started, now or before, or one a state started
+     * there may start. A send or a stop to such an address while nothing runs there is no defect, since a handle names
+     * a place and what ran there may have stopped or may not have started yet.
+     */
+    const named = (ref: string): boolean =>
+      [...begun].some(
+        ([top, state]) => ref === top || (ref.startsWith(`${top}/`) && mayStart(state, ref.slice(top.length + 1))),
+      )
+    /** A program's send or stop to an address no state could ever have run at is a defect that names it. */
+    const unnamed = (ref: string, what: string): boolean => {
+      // A closed system takes nothing, and says so as it does for any address
+      if (h.closed() || running(ref) || named(ref)) return false
+      defect({ message: `${ref} was ${what}, and no state was ever started there or could be`, ref })
+      return true
+    }
+
     const port: Port = {
       tell: (to, event, how) => h.send(to, event, how?.origin),
       ask: (to, name, args, progress, done, how) => {
@@ -532,9 +583,9 @@ export const runtime =
       },
       at: (ref: string) => ({ ref }) as never,
       child: ((of: Handle<Shape, never>, name: string, key?: string) => ({ ref: address(of.ref, name, key) })) as never,
-      stop: (of) => h.stop(of?.ref),
+      stop: (of) => (of !== undefined && unnamed(of.ref, 'stopped') ? Promise.resolve([]) : h.stop(of?.ref)),
       drain: h.drain,
-      send: (to, event) => h.send(to.ref, event),
+      send: (to, event) => (unnamed(to.ref, `sent ${typeOf(event)}`) ? Promise.resolve() : h.send(to.ref, event)),
       ask: (of, name, ...given) =>
         asking(
           of.ref,

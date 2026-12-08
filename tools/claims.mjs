@@ -1244,6 +1244,12 @@ export const CLAIMS = [
     needs: PACKAGE_TYPES,
   },
   {
+    id: 'package.undeliverable-is-reported',
+    says: 'A system’s `send` or `stop` of an address no state could ever run at, one no input started and no state an input started declares among what it starts, is a defect naming that address, and goes no further. One of an address where a state ran or may run, while nothing runs there, is no defect: a send is ignored and a stop has finished. A stop of a state another started stops nothing and is a defect naming it and its starter.',
+    from: 'owner’s decision on pull request 225',
+    needs: PACKAGE,
+  },
+  {
     id: 'package.from-events',
     says: 'A run of events sends what it draws from its seed one after another, each once the step the one before began has left, on a system of its own, and holds what must hold after each step that changed anything. A run where it does not hold, or a defect is reported, sends nothing more and fails naming its seed, what it sent and what failed first. Each run is drawn from a seed of its own, one more than the run before. A state that takes an event with no way to make it, or takes none, is refused. The same seed sends the same events.',
     from: PARITY,

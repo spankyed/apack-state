@@ -1841,3 +1841,44 @@ export const peerOfSeveralRefused = [
     }),
   }),
 ]
+
+// ---- A target whose asks are `any` ----
+
+/** Two states of one shape: one that answers GO given `{ a }`, and one whose asks are `any`. */
+declare const kaState: import('../door/index.ts').State<
+  { data: { s: string } },
+  never,
+  { GO: { args: { a: string }; answer: null } }
+>
+declare const kzState: import('../door/index.ts').State<{ data: { s: string } }, never, any>
+type Loosely = { data: { f: boolean }; starts: { ka: typeof kaState; kz: typeof kzState }; calls: { go: 'single' } }
+const loosely = stateIn<{ here: {}; views: {} }>()<Loosely>()
+
+// holds: door.call-to-worked-out
+export const anyTarget = [
+  loosely({
+    data: { f: false },
+    starts: (start) => ({ ka: start({ state: kaState }), kz: start({ state: kzState }) }),
+    calls: ({ single }) => ({
+      // A target whose asks are `any` holds what it is asked to nothing, as `any` does anywhere
+      go: single((f) => f.child('kz'), 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+    }),
+  }),
+  loosely({
+    data: { f: false },
+    starts: (start) => ({ ka: start({ state: kaState }), kz: start({ state: kzState }) }),
+    calls: ({ single }) => ({
+      // Beside a typed one, given by a `? :` this program's types keep as a union, a value `ka` does not take is
+      // refused. Where TypeScript's subtype reduction folds the two into the `any` one, `ka` is no target at all
+      // @ts-expect-error
+      go: single((f) => (f.data.f ? f.child('ka') : f.child('kz')), 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+    }),
+  }),
+  loosely({
+    data: { f: false },
+    starts: (start) => ({ ka: start({ state: kaState }), kz: start({ state: kzState }) }),
+    calls: ({ single }) => ({
+      go: single((f) => (f.data.f ? f.child('ka') : f.child('kz')), 'GO', { args: () => ({ a: 'x' }), done: () => {} }),
+    }),
+  }),
+]

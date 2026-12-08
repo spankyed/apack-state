@@ -203,8 +203,21 @@ What a system adds for a program, each held by a claim:
   `Port`'s members declare no `this`.
 - **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
   for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it. A handle
-  made from text, `{ ref }` or `at(text)`, is no owned handle, so `stop` compiles with it; at run time a stop of a
-  state another started is a defect that stops nothing, on both kernels.
+  made from text, `{ ref }` or `at(text)`, is no owned handle, so `stop` compiles with it. At run time, on both
+  kernels, a stop of a state another started stops nothing and is reported as a defect naming it:
+  "`p/kid` was started by `p`, which alone stops it".
+- **A program's send or stop that reaches nothing is reported, unless it may be a place a state ran or will run.**
+  `send` and `stop` take an address in one of three cases (`package.undeliverable-is-reported`).
+  - A state runs there, and it is taken.
+  - Nothing runs there, but a state could have. An input started one there, now or before, or a state an input
+    started declares it in its `starts`: on any path of its definition, with a key where it starts one for each.
+    Here the send or stop is taken as a no-op, and the send is traced as ignored, as the kernel traces a tell to an
+    address nothing runs at. It is correct because a handle names a place, not one run of it
+    (`handle.is-an-address`): what ran there may have stopped, a keyed child may have left its starter's data, and
+    a child may not have started yet.
+  - No state could ever run there, so nothing it was sent was ever deliverable. It is a defect naming the address,
+    "`<ref>` was sent `<type>`" or "`<ref>` was stopped", "and no state was ever started there or could be". The
+    send or stop goes no further. A closed system takes nothing, and reports nothing for it.
 - **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran
   what waited on a commit entered the kernel inside the step, so apack queued such sends and flushed them on a
   microtask. Here a send made while a step runs waits its turn: the host takes it after that step and before the
@@ -632,7 +645,9 @@ contract's definition back, having checked it. The shape says the fields of each
 - **An address `child` gave is not a name, and is no text, in a net or outside one.** `child` gives a `Started`, a
   value that holds the address as `started`, which a field may hold, an event may carry and any handler may tell, and
   it gives the same value whether the state has a net or not. Text is a name in a net, whoever is handed it and
-  however it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes
+  however it is spelled, so at the door the two are told apart by what they are and never by how they read. At run
+  time a name is handed to the kernel as the address it spells, so a name of the net that spells a child's address
+  reaches the child, as the boundary below says. Only `child` makes
   one: its type has a key no handler can write. Where the shape says what the state starts, the address is typed as
   that state, by the shape alone, `Started<shape, events, asks, name>`: what is told it is held to its events, what
   work asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape
@@ -645,15 +660,25 @@ contract's definition back, having checked it. The shape says the fields of each
     system's `tell(handle, …)`). Text that spells a child's address is taken too, and reaches that child, held to
     nothing: what it is told is not held to the child's events, and reading it gives any value. A program that means
     a child's address as text writes `child('kid').started`.
-  - In a net, text is a name of the net, and nothing else.
+  - In a net, text is a name of the net. A net's names are text, so one may spell a child's address, `'p/kid'`, and
+    a definition held to that net tells, asks and forwards to it by that name, typed by what the net says of it, not
+    by the shape that started the child. At run time it reaches whatever runs at that address, the child included,
+    on both kernels and with no defect: a tell carries an address, and a kernel cannot tell a name of the net from a
+    child's address. Names holding a `/` are not refused, because apack's are `<packId>/<featureId>`. What does hold
+    is the kernels': no state an input starts runs under or over a running state, so a name an input started is
+    never a running child's address. It is a defect, "`q` and `q/kid` would share the addresses under one of them",
+    or "`p/kid`: a state runs there already".
   - At run time the door adds no refusal. Text is handed to the kernel as it is, which takes it as the address it
     spells. A tell to an address nothing runs at is ignored and traced, and an ask of one is `unavailable`.
   - On a program's side, `sys.child` and a window's `child` give a child's handle typed by the shape that started
     it, and `sys.at(address(…), of)` one typed by the definition `of` names, which `stop` does not compile with.
-    Text reaches a child there too, by two routes, each typed by the caller: a handle is any `{ ref }`, its brand
-    being optional, so `{ ref: 'p/kid' }` is a handle of whatever type it is given; and `sys.at(text, of)` is typed
-    by the `of` named with it, and by no state without one. Sent to, read or asked through either, the child is
-    reached on both kernels; neither is refused by `stop`'s types, and a stop of one is a defect that stops nothing.
+    Text reaches a child there too, by three routes, each typed by the caller: a handle is any `{ ref }`, its brand
+    being optional, so `{ ref: 'p/kid' }` is a handle of whatever type it is given; `sys.at(text, of)` is typed by
+    the `of` named with it, and by no state without one; and `address` takes text for both its parts, so
+    `sys.at(address(text, text), of)` is typed by `of` too, though `stop` refuses it. Sent to, read or asked
+    through any of them, the child is reached on both kernels. `stop`'s types refuse only the third, and a stop
+    through either of the others stops nothing and is reported as a defect naming the child. A send or stop through
+    any of them, to an address no state could ever run at, is a defect too, as "The runtime" says.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
@@ -835,6 +860,11 @@ What reading apack for them found:
   so two children of different shapes, or two peers, may both be asked what both answer. What would be unsound is
   refused, as it is for a fixed `to`: a child beside text or a peer outside a net, where one target carries types and
   the other none, and in a net text that may be any text, which is no name of it. A fixed `to` is written as before.
+  **A target whose asks are `any` is held to nothing**, as `any` is anywhere: what it is asked, with what and for
+  what answer is not checked. Beside a typed target it does not loosen what the typed one takes while the targets
+  stay a union. But TypeScript reduces the type of a `? :` by subtypes, and `any` makes two targets each the other's
+  subtype, so where it folds them into the `any` one the typed target is no target at all, and a value it does not
+  take compiles. That reaches only through an `any` in a definition's asks; the typing is left as it is.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
   each other that share a name as one and for each key compile, and `pending` types that name as either. Loads on a
