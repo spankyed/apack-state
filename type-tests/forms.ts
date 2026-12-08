@@ -638,7 +638,7 @@ export const asking = [
       // Work that asks hears what the answer reports as it is worked out
       reading: load({
         work: async (_input: undefined, { ask }) =>
-          ask('files', 'READ', { path: '' }, (update) => void (update.read satisfies number)),
+          ask('files', 'READ', { path: '' }, (updates) => void updates.map((update) => update.read satisfies number)),
         done: () => {},
       }),
       rows: load('brain', 'SURFACE', {

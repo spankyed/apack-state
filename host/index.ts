@@ -90,9 +90,10 @@ export interface Outside {
   readonly peer?: (peer: string, event: AnyEvent, tie: Tie) => void
   /**
    * Work asks a peer, with the step that launched the work. `done` is told how it ended, and what is told after
-   * the first is not heard. What it gives says whoever asked has gone, which is said once and only of an ask
-   * `done` was not told of. Without it, a peer that is asked is `unavailable`. `progress` is handed what the work
-   * that answers reports, until the ask ends.
+   * the first is not heard. `progress` is handed what the peer's answer reports until the ask has ended, by `done` or
+   * by being given up, and what it is handed after is not heard. What it gives says whoever asked
+   * has gone, which is said once and only of an ask `done` was not told of. Without it, a peer that is asked is
+   * `unavailable`.
    */
   readonly ask?: (
     peer: string,
@@ -100,7 +101,7 @@ export interface Outside {
     args: unknown,
     done: (outcome: Outcome) => void,
     tie: Tie,
-    progress: (updates: readonly unknown[]) => void,
+    progress?: (updates: readonly unknown[]) => void,
   ) => () => void
   /** Follows a view of the store, handing its rows to `rows` each time it has them. It gives a way to stop. */
   readonly view?: (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
@@ -427,7 +428,7 @@ export const host = (ports: Ports): Host => {
     what: string,
     args: unknown,
     step: number,
-    progress: (updates: readonly unknown[]) => void,
+    progress: ((updates: readonly unknown[]) => void) | undefined,
   ): Promise<Outcome> => {
     const peer = to === null || typeof to !== 'object' ? undefined : (to as { readonly peer?: unknown }).peer
     if (typeof peer !== 'string') throw new Error(`work ${work}: what it asked is neither a name nor a peer`)
@@ -445,24 +446,29 @@ export const host = (ports: Ports): Host => {
       const asked = asking.get(work) ?? new Set()
       asking.set(work, asked)
       let left = false
+      let over = false
       let gone: (() => void) | undefined
       // What ends it a second time finds it ended: it is no longer among what is asked, and is resolved already
       const end = (outcome: Outcome): void => {
+        over = true
         asked.delete(giveUp)
         resolve(outcome)
       }
+      // What the peer reports once the ask has ended is not heard, as its second answer is not
+      const reported =
+        progress === undefined
+          ? undefined
+          : (updates: readonly unknown[]): void => {
+              if (!over) progress(updates)
+            }
       const giveUp = (outcome: Outcome): void => {
         end(outcome)
         left = true
         if (gone !== undefined) safe('ask', gone)
       }
       asked.add(giveUp)
-      const told = (updates: readonly unknown[]): void => {
-        if (asked.has(giveUp)) progress(updates)
-      }
-      const gave = safe('ask', () => ({
-        gone: asks(peer, what, args, end, Object.freeze({ system: name, step }), told),
-      }))
+      const tie = Object.freeze({ system: name, step })
+      const gave = safe('ask', () => ({ gone: asks(peer, what, args, end, tie, reported) }))
       if (gave === undefined) {
         end({ ok: false, failure: { kind: 'unavailable', message: `${peer} could not be asked` } })
         return
@@ -515,12 +521,7 @@ export const host = (ports: Ports): Host => {
                 if (live.has(work)) send({ kind: 'progress', work, updates: [update] })
               },
               ask: (to, ask, args, progress) => {
-                /** What the answer reports, handed on one update at a time while the work is live. */
-                const told = (updates: readonly unknown[]): void => {
-                  if (progress === undefined || !live.has(work)) return
-                  for (const update of updates) progress(update)
-                }
-                if (typeof to !== 'string') return far(work, to, ask, args, step, told)
+                if (typeof to !== 'string') return far(work, to, ask, args, step, progress)
                 return new Promise((resolve) => {
                   let from = `work ${work} ask ${++asked}`
                   // A name the host makes is one no open ask has
@@ -529,7 +530,7 @@ export const host = (ports: Ports): Host => {
                     resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
                     return
                   }
-                  open.set(from, { resolve, progress: told })
+                  open.set(from, progress === undefined ? { resolve } : { resolve, progress })
                   send({ kind: 'ask', to, name: ask, args, from, by: work })
                 })
               },
@@ -783,7 +784,8 @@ export const host = (ports: Ports): Host => {
     stop: (ref) => waitFor(stops, ref ?? '', ref === undefined ? { kind: 'stop' } : { kind: 'stop', ref }),
     drain: (owner) => waitFor(drains, owner, { kind: 'drain', owner }),
     send: (to, event, from) => {
-      const input: Body = { kind: 'event', to, event }
+      // What another system's step caused carries that step as its origin, into the log of the step that takes it
+      const input: Body = { kind: 'event', to, event, ...(from === undefined ? {} : { origin: from }) }
       if (from !== undefined) ties.set(input, from)
       send(input)
     },
@@ -808,7 +810,15 @@ export const host = (ports: Ports): Host => {
           if (open.get(from)?.resolve !== resolve) return
           send({ kind: 'asker-gone', from })
         }
-        const input: Body = { kind: 'ask', to, name: ask, args, from }
+        const caused = asker?.caused
+        const input: Body = {
+          kind: 'ask',
+          to,
+          name: ask,
+          args,
+          from,
+          ...(caused === undefined ? {} : { origin: caused }),
+        }
         if (asker?.caused !== undefined) ties.set(input, asker.caused)
         send(input)
       })

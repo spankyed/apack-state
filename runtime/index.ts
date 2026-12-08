@@ -8,17 +8,16 @@ import {
   type AskEnded,
   type Asks,
   type AskShape,
-  type DataAt,
   type Each,
-  type Paths,
   type Read,
   type Shape,
+  type Shown,
   type StartKey,
   type State,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
-export type { Clock, Store, Tie }
+export type { Clock, Shown, Store, Tie }
 
 // ---- A handle ----
 
@@ -51,14 +50,6 @@ export type ChildKey<S, K extends string> = [keyof AllStarts<S>] extends [never]
 export type ChildHandle<S, K extends string> = [keyof AllStarts<S>] extends [never]
   ? Handle<Shape, AnyEvent, Asks>
   : HandleOf<AllStarts<S>[K & keyof AllStarts<S>]>
-
-/**
- * What a reader is shown of a state: where it is, and the fields of the states on the way there, frozen through, so
- * nothing of them is written at any depth.
- */
-export type Shown<S> = [Paths<S>] extends [never]
-  ? { readonly at: ''; readonly data: Read<DataAt<S, ''>> }
-  : { [P in Paths<S>]: { readonly at: P; readonly data: Read<DataAt<S, P>> } }[Paths<S>]
 
 /**
  * What a state must be given to be started: nothing, where its shape marks no field as given, and otherwise every
@@ -309,7 +300,7 @@ export const runtime =
             done({ ok: false, failure: { kind: 'unavailable', message: `${name} is a peer nothing asks` } })
             return () => {}
           }
-          return port.ask(name, ask, args, progress, done, { origin: tie })
+          return port.ask(name, ask, args, progress ?? (() => {}), done, { origin: tie })
         },
         view: (feature, view, args, rows) => {
           if (options.views !== undefined) return options.views(feature, view, args, rows)

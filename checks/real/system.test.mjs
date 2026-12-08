@@ -163,6 +163,127 @@ for (const [name, kernel] of kernels) {
     equal([late.ok, late.failure?.kind], [false, 'unconfirmed'], 'an ask made of it afterwards ends at once, the same')
   })
 
+  // holds: work.signal-aborts-on-close
+  test(`${name}: the signal of every kind of work is aborted when its system closes`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    const saw = new Set()
+    /** Work that runs until its own signal says it was dropped. */
+    const watching =
+      (what) =>
+      async (_input, { signal }) => {
+        while (!signal.aborted) await sleep(2)
+        saw.add(what)
+      }
+    const s = sys.start(
+      's',
+      state()({
+        data: {},
+        run: (run) => run({ work: watching('its own work') }),
+        loads: (load) => ({ read: load({ work: watching('a read'), done: () => {} }) }),
+        answers: (answer) => ({
+          SLOW: answer('SLOW', { work: watching('an answer’s work'), done: () => 'done' }),
+          WAITS: (_args, { awaits }) => awaits((scope) => watching('what an answer awaits')(undefined, scope)),
+        }),
+      }),
+    )
+    const asked = [sys.ask(s, 'SLOW', undefined), sys.ask(s, 'WAITS', undefined)]
+    await sleep(10)
+    equal(saw.size, 0, 'nothing is dropped while its state runs')
+    sys.close('the check closed it')
+    await Promise.all(asked.map((one) => one.outcome))
+    await sys.settled()
+    for (let tries = 0; saw.size < 4 && tries < 100; tries++) await sleep(5)
+    equal(
+      [...saw].toSorted(),
+      ['a read', 'an answer’s work', 'its own work', 'what an answer awaits'],
+      'each saw its own signal aborted, with nothing of the system’s beside it',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
+  // holds: answer.forward-progress
+  test(`${name}: what is reported to a forwarded ask reaches whoever asked it, from a state or a peer`, async (t) => {
+    const here = on(t, kernel)
+    const there = on(t, kernel)
+    here.sys.attach(there.sys.port)
+    /** Work that reports twice and then answers. */
+    const slow = (answer, name) =>
+      answer(name, {
+        work: async (_input, { progress }) => {
+          progress('half')
+          await sleep(5)
+          progress('all')
+          await sleep(5)
+          return 'saved'
+        },
+        done: (outcome) => (outcome.ok ? outcome.value : 'failed'),
+      })
+    const far = state()({
+      data: {},
+      answers: (answer) => ({ HERE: slow(answer, 'HERE'), THERE: slow(answer, 'THERE') }),
+    })
+    here.sys.start('far', far)
+    // A name runs here or is a peer, never both
+    there.sys.start('remote', far)
+    const near = here.sys.start(
+      'near',
+      state()({
+        data: {},
+        answers: {
+          HERE: (_args, { forward }) => forward('far'),
+          THERE: (_args, { forward }) => forward({ peer: 'remote' }),
+        },
+      }),
+    )
+    for (const name of ['HERE', 'THERE']) {
+      const got = []
+      const outcome = await here.sys.ask(near, name, undefined, (updates) => void got.push(...updates)).outcome
+      equal(
+        [outcome, got],
+        [{ ok: true, value: 'saved' }, ['half', 'all']],
+        `${name}: each update, in order, then the answer`,
+      )
+    }
+    equal([here.defects, there.defects], [[], []], 'with no defect')
+  })
+
+  // holds: answer.forward-progress
+  test(`${name}: what a peer reports after it has answered a forwarded ask is not heard, at once or later`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    let later
+    sys.attach({
+      tell() {},
+      follow: () => () => {},
+      ask: (_to, _name, _args, progress, done) => {
+        progress(['first'])
+        done({ ok: true, value: 'v' })
+        progress(['at once'])
+        progress(['and again'])
+        later = new Promise((settle) =>
+          setTimeout(() => {
+            progress(['later'])
+            settle()
+          }, 5),
+        )
+        return () => {}
+      },
+    })
+    const near = sys.start(
+      'near',
+      state()({ data: {}, answers: { Q: (_args, { forward }) => forward({ peer: 'far' }) } }),
+    )
+    const got = []
+    const outcome = await sys.ask(near, 'Q', undefined, (updates) => void got.push(...updates)).outcome
+    await later
+    await sys.settled()
+    equal(
+      [outcome, got],
+      [{ ok: true, value: 'v' }, ['first']],
+      'what it reported before its answer, and nothing after',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
   // holds: host.callbacks-contained
   // holds: publish.reentry-waits
   test(`${name}: a callback that throws ends nothing early, and what one sends waits for the step to have left`, async (t) => {

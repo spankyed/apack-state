@@ -53,6 +53,59 @@ export const handled = [
   }),
 ]
 
+// What an exit, `onExit`, `read`, `snapshot` and what an answer awaits are handed cannot be written either, and what
+// was read is an answer as it is
+type Lists = { LIST: { args: {}; answer: string[] } }
+
+// holds: data.read-only-through
+export const leaving = [
+  state<Shelf, ShelfEvent>()({
+    ...shelf,
+    // @ts-expect-error an exit is handed data it cannot change in place
+    exit: ({ data }) => void data.items.push('pushed'),
+  }),
+  state<Shelf, ShelfEvent>()({
+    ...shelf,
+    on: {
+      // @ts-expect-error nor is what a handler gives `onExit`
+      ASSIGN: (_event, { onExit }) => onExit(({ data }) => void (data.count = 1)),
+      // @ts-expect-error nor is a handler's snapshot
+      PUSH: (_event, { snapshot }) => void snapshot.data.items.push('pushed'),
+      SORT: (_event, { read }) => {
+        const shown = read('s')
+        // @ts-expect-error nor where what it reads of a running state is
+        if (shown !== undefined) shown.at = 'moved'
+      },
+    },
+  }),
+  state<Shelf, ShelfEvent, Lists>()({
+    ...shelf,
+    answers: {
+      LIST: (_args, { awaits }) =>
+        awaits(
+          () => 1,
+          (_value, { data }) => {
+            // @ts-expect-error nor is what makes an answer of what work gave
+            data.items.push('pushed')
+            return data.items
+          },
+        ),
+    },
+  }),
+  state<Shelf, ShelfEvent, Lists>()({
+    ...shelf,
+    answers: {
+      // What was read answers as it is, whether work gives it or a step makes it of what work gave
+      LIST: (_args, { data, awaits }) =>
+        awaits(
+          () => data.items,
+          (items) => items,
+          (_failure, { data }) => data.items,
+        ),
+    },
+  }),
+]
+
 // What `initial` is given, what each `args` is given, and so what work is given from data, cannot be written either
 type Feed = { data: { id: string | null; tags: string[]; box: { n: number } }; states: { live: {}; detail: {} } }
 const feedData: Feed['data'] = { id: null, tags: [], box: { n: 0 } }

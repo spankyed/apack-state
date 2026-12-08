@@ -49,7 +49,20 @@ export interface PMap<V> {
   readonly size: number
 }
 
-const NOTHING: PMap<never> = Object.freeze({ root: undefined, size: 0 })
+/** A map is an object of this class, so that what walks a configuration can tell a map from a value it holds. */
+class Trie<V> implements PMap<V> {
+  readonly root: Slot<V> | undefined
+  readonly size: number
+  constructor(root: Slot<V> | undefined, size: number) {
+    this.root = root
+    this.size = size
+  }
+}
+
+const NOTHING: PMap<never> = Object.freeze(new Trie<never>(undefined, 0))
+
+/** Whether a value is a map, and not a value that has the same fields. */
+export const isMap = (value: unknown): value is PMap<unknown> => value instanceof Trie
 
 export const empty = <V>(): PMap<V> => NOTHING
 
@@ -205,7 +218,7 @@ const insert = <V>(node: Slot<V> | undefined, shift: number, leaf: Leaf<V>, grew
 export const put = <V>(map: PMap<V>, key: Key, value: V): PMap<V> => {
   const grew = { by: 0 }
   const root = insert(map.root, 0, { t: LEAF, h: hash(key), k: key, v: value }, grew)
-  return root === map.root ? map : { root, size: map.size + grew.by }
+  return root === map.root ? map : new Trie(root, map.size + grew.by)
 }
 
 const remove = <V>(node: Slot<V>, shift: number, h: number, key: Key): Slot<V> | undefined => {
@@ -239,7 +252,7 @@ export const drop = <V>(map: PMap<V>, key: Key): PMap<V> => {
   if (map.root === undefined) return map
   const root = remove(map.root, 0, hash(key), key)
   if (root === map.root) return map
-  return root === undefined ? NOTHING : { root, size: map.size - 1 }
+  return root === undefined ? NOTHING : new Trie(root, map.size - 1)
 }
 
 const walk = <V>(node: Slot<V>, visit: (value: V, key: Key) => void): void => {

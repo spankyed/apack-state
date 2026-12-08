@@ -112,8 +112,14 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'step.keeps-what-is-live',
+    says: 'What a configuration keeps is bounded by what is live. A state entered and left any number of times, with what it gave `onExit`, the timers it set, the work it launched, what it kept, held and started, and the asks it answered, all settled, keeps no more once it is left than after it was left once, and no more than before it was entered. Each kernel says how much a configuration keeps (`size`).',
+    from: 'review of pull request 217',
+    needs: { conformance: 1 },
+  },
+  {
     id: 'step.whole-or-none',
-    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept.',
+    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept. The store’s unit is not believed: a handler fails as one that threw where the unit throws by itself, where it keeps the handler’s throw to itself, where it returns without running the handler, and where it runs the handler twice, the second run refused. A call after the unit has returned runs nothing and throws to the store. A store that retries calls its unit afresh, from a new step.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.1`,
     needs: BEHAVIOUR,
   },
@@ -125,7 +131,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.runaway-halts',
-    says: 'A step that would run more handlers than its budget is reported as a defect, once, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it has to handle is its own queue and each update of a batch of progress.',
+    says: 'The budget is looked at before each handler a step begins, and a move’s exits run whole. A step that has a handler to begin once it has run its budget is reported as a defect, once, saying how many handlers it ran, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it begins handlers for is its own queue and each update of a batch of progress. The exits a move runs are handlers inside the one that moved: they count against the budget, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves, the exit of each state it leaves and what each was given `onExit`.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
     needs: BEHAVIOUR,
   },
@@ -145,7 +151,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.called-unbound',
-    says: 'Every function a definition gives is called unbound, with `this` undefined, by either kernel and by the host: a handler, an answer or its phases, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded with its `args`, `updated`, `done`, `progress` and `each`, `initial`, `setup`, a timer’s `expired` and an invariant; and at the door a step on entry, an effect with what it gives, defers and undoes on exit, an edit of a draft, what work defers, and a load that asks with its `args`, `done` and `progress`. One that declares a `this` does not compile, wherever it goes, nor does the function a table of them is built in.',
+    says: 'Every function a definition gives is called unbound, with `this` undefined, by either kernel and by the host: a handler, an answer or its phases, what an answer awaits and the `then` and `failed` that answer of it, an `exit` and what a handler gives `onExit`, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded with its `args`, `updated`, `done`, `progress` and `each`, `initial`, `setup`, a timer’s `expired` and an invariant; and at the door a step on entry, an effect with what it gives, defers and undoes on exit, an edit of a draft, what work defers, and a load that asks with its `args`, `done` and `progress`. One that declares a `this` does not compile, wherever it goes, nor does the function a table of them is built in.',
     from: 'legacy types, `this: void` on every callback',
     needs: { types: 2, conformance: 1, differential: 4 },
   },
@@ -185,6 +191,36 @@ export const CLAIMS = [
     says: 'What a handler returns is a change, `{ at?, data? }`, or nothing. Anything else is refused and nothing the handler did is kept: another key, a path that is not text, data that is not a plain table of fields, a field no state on the path declares, and what could be awaited, an object or a function whose `then` is a function, as a change, an answer or what `prepare` gives. The fields of a change are the ones its data lists as its own.',
     from: 'docs/design.md, A step',
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.scope-reads-under',
+    says: 'A handler reads its own running state, or one running under its address, as the step has it at that moment: what the reader would be shown, or `undefined` where nothing runs there. In a net what `child` gave is read as the value of the state the shape that started it says runs there: where it is, as a path that shape has, and the fields that shape gives each. Its `snapshot` is its own state as the handler was given it. Any other address is refused, which fails the handler. What it reads is in the configuration, so a step is still a function of that and its input.',
+    from: 'core-kernel parity, item 4',
+    needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
+    id: 'handler.exit-as-left',
+    says: 'A state’s `exit`, and what its handlers gave `onExit`, the last given first after `exit`, run in the step that leaves it, as it is left: innermost first, after the states it started have been stopped and their exits run, and before its timers, work and holds are taken down; in a move, before what the move enters is entered; in a stop, the root’s last. Each sees its state as it was while it was there. Past the limit on steps none runs.',
+    from: 'core-kernel parity, item 5',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.exit-changes-nothing',
+    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. A leaving that is taken back, a move whose entering fails, has run its exits, and what they did is taken back with it: an exit does nothing outside the system.',
+    from: 'core-kernel parity, item 5',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.on-exit',
+    says: 'What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once in what is kept and drops it: a move that is taken back has run it, and takes back what it did, with the registration. A `setup` that gives one has a cleanup of its state as long as the state is active. What it is given is a step and does nothing outside the system; what is given back outside is a hold’s `release`, or an effect’s cleanup. What is not a function is refused.',
+    from: 'core-kernel parity, item 5',
+    needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
+    id: 'handler.no-waiting',
+    says: 'A step’s scope, a handler’s, a `setup`’s and an exit’s, has no `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`: a step does not wait, so nothing in it could use one before the step has left. What waits is work, whose own signal is aborted when what launched it is dropped and when its system closes.',
+    from: 'core-kernel parity, item 15',
+    needs: TYPES,
   },
   {
     id: 'handler.events-apart',
@@ -246,7 +282,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.read-only-through',
-    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an effect’s and a step on entry’s included, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. What a kernel leaves alone keeps its own type: a function, a map, a set, a weak map or set, a date, a pattern, a promise, an error, and an instance of a class with private members. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
+    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an exit’s and what is given `onExit` included, an effect’s and a step on entry’s too, in a handler’s `snapshot`, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. What a kernel leaves alone keeps its own type: a function, a map, a set, a weak map or set, a date, a pattern, a promise, an error, and an instance of a class with private members. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
     from: 'legacy types, `Read`',
     needs: TYPES,
   },
@@ -405,6 +441,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'work.signal-aborts-on-close',
+    says: 'The signal every piece of work is given, its state’s own, a read’s, an answer’s and what an answer awaits, is aborted when its system closes as well as when what launched it is dropped, so no signal of the system’s is needed beside it.',
+    from: 'core-kernel parity, item 15',
+    needs: { real: 5 },
+  },
+  {
     id: 'work.no-progress-unneeded',
     says: 'Work that declares no progress is handed none: it is called with its signal and its way to ask alone, and what stands for progress in its scope is `undefined`, which cannot be called or used as a value. Work that declares progress is handed somewhere to report it.',
     from: 'legacy type-tests, own-work.ts',
@@ -485,6 +527,24 @@ export const CLAIMS = [
     says: 'A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.awaits',
+    says: 'An answerer, a `prepare`, a `done` or what an answer awaits may return `awaits(work, then?, failed?)`: the work is launched after the step as the ask’s, and once it settles `then` is given its value, or `failed` its failure, in a step of its own while the answering state is active, and returns what an answerer returns, another `awaits` included, so that an answer is a chain of phases. Without `then` the answer is the value; without `failed`, a work that failed ends the ask `failed`. Beside a change in `answered`, a change that leaves the answering state is refused. Until it is answered the ask is owed as a two-phase answer’s is: its progress goes to the asker, and leaving the state ends it `abandoned`.',
+    from: 'core-kernel parity, item 6',
+    needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
+    id: 'answer.forward',
+    says: '`forward(to)` asks a state of this system or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address nor a peer is refused.',
+    from: 'core-kernel parity, item 6',
+    needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
+    id: 'answer.forward-progress',
+    says: 'What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, until the ask has ended, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes. Where the target’s asks are known, a state or a peer of the net or a state this one started that the shape that started it says, `forward(to)` compiles only to an ask the target declares under this name whose progress is within this ask’s; one this one started that its shape says nothing of may be forwarded to whatever it answers.',
+    from: 'core-kernel parity, item 6',
+    needs: { ...BEHAVIOUR, ...TYPES, real: 5 },
   },
   {
     id: 'answer.two-phase-is-its-states',
@@ -785,6 +845,30 @@ export const CLAIMS = [
     says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: HOSTED,
+  },
+  {
+    id: 'log.cause',
+    says: 'Where an event a handler raised, told or reported is handled in the step that handler ran in, its entry in the log names that handler’s entry by its place, and an entry names no other.',
+    from: 'core-kernel parity, item 7',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'log.origin',
+    says: 'An event or an ask may be given an `origin`, and the entry of the handler that takes it carries it, kept or not; the runtime gives one where it has one, for what arrives from another system its tie. An origin is a value as an input is: a plain object or an array is frozen through with the input, and any other value is opaque, carried as it was given and never read.',
+    from: 'core-kernel parity, item 7',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'log.since',
+    says: 'The entry of a handler of what work gave or reported, own work, a read or an answer’s, says the step the work was launched in, and that of a timer’s expiry the step it was set in.',
+    from: 'core-kernel parity, item 7',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'log.sent',
+    says: 'A step’s log lists what the step sends out of the system, in the order of its outputs: each tell of a peer with the peer and its event’s type, and each answer with its asker and `ok` or the kind it failed as, never a payload. Progress handed to an asker leaves the system too, but in no step, so no step’s log lists it.',
+    from: 'core-kernel parity, item 7',
+    needs: BEHAVIOUR,
   },
 
   // ---- The door ----

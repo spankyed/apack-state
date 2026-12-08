@@ -33,7 +33,7 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
   const timers = new Map<number, number>()
   const askers = new Map<string, (outcome: Outcome) => void>()
   /** What each asker is handed of what the work answering it reports, where it asked to be. */
-  const hearing = new Map<string, (update: unknown) => void>()
+  const hearing = new Map<string, (updates: readonly unknown[]) => void>()
   const flying = new Set<Promise<void>>()
 
   const failed = (error: unknown) =>
@@ -128,7 +128,7 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
       case 'progress': {
         const hear = hearing.get(output.to)
         // Heard once this step's outputs are done, as an input of its own would be
-        if (hear !== undefined) void Promise.resolve().then(() => output.updates.forEach((update) => hear(update)))
+        if (hear !== undefined) void Promise.resolve().then(() => hear(output.updates))
         break
       }
       default:

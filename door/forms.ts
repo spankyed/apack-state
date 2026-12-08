@@ -337,7 +337,9 @@ export const askLoad = (to: unknown, name: string, options: Table): Table => {
     work: (input: unknown, scope: WorkScope) =>
       progress === undefined
         ? scope.ask(to as string, name, input)
-        : scope.ask(to as string, name, input, scope.progress),
+        : scope.ask(to as string, name, input, (updates) => {
+            for (const update of updates) scope.progress(update)
+          }),
     // What is no function is handed on as it is, for the kernel to refuse
     done:
       typeof done === 'function'
