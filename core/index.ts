@@ -1399,7 +1399,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   }
 
   if (work.kind === 'answer') {
-    const two = must(work.answer)
+    const { done } = must(work.answer)
     const record = { ref: r.ref, kind: 'done', name: work.name } as const
     const ended: { outcome?: Outcome } = {}
     handle(
@@ -1409,7 +1409,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
         void (ended.outcome = conclude(
           w,
           r.ref,
-          within(w, r.ref, work.depth, (scope, refuse) => two.done(outcome, { ...scope, refuse, args: work.args })),
+          within(w, r.ref, work.depth, (scope, refuse) => done(outcome, { ...scope, refuse, args: work.args })),
         )),
       (error) => {
         ended.outcome = failedAsk(w, record, error)
@@ -1495,11 +1495,12 @@ const expired = (w: Working, id: number): void => {
     levels: withLevel(r.levels, timer.depth, { ...level, timers: level.timers.filter((set) => set.id !== id) }),
   })
   if (w.refusing) return
+  const { expired } = timer.arm
   handle(w, { ref: r.ref, kind: 'expired', name: timer.name }, () =>
     apply(
       w,
       r.ref,
-      within(w, r.ref, timer.depth, (scope) => timer.arm.expired(scope)),
+      within(w, r.ref, timer.depth, (scope) => expired(scope)),
     ),
   )
 }
@@ -1841,7 +1842,8 @@ const askFor = (
   data: Data,
   key: string | undefined,
 ): Omit<Wanted, 'at'> | undefined => {
-  const args = declared.args === undefined ? (kind === 'starts' ? {} : undefined) : declared.args(data, key)
+  const given = declared.args
+  const args = given === undefined ? (kind === 'starts' ? {} : undefined) : given(data, key)
   if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')

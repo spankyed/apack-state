@@ -2,12 +2,13 @@
 // refusal under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { state, stateIn } from '../door/index.ts'
 
-type Board = { data: { keys: string[]; page: number; title: string; rows: string[] } }
+type Board = {
+  data: { keys: string[]; page: number; title: string; rows: string[]; counts: number[]; byId: Record<string, string> }
+}
 const board = state<Board>()
-const data = { keys: [], page: 0, title: '', rows: [] }
+const data = { keys: [], page: 0, title: '', rows: [], counts: [], byId: {} }
 const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
 declare const some: boolean
-const keysOf = (data: { readonly keys: string[] }): string[] => data.keys
 
 // What it is asked from is fields the state has, however the list of them is written
 // holds: reconcile.entries-typed
@@ -45,106 +46,128 @@ export const askedFrom = [
   }),
 ]
 
-// One for each key is declared by an `each` that gives a list of them, and is a function or is not there: whether an
-// entry is one of many cannot go by a value
+// One for each key is declared by an `each` that names a field holding them, a list of text or a table, or is not
+// there: whether an entry is one of many cannot go by a value
 // holds: reconcile.entries-typed
 export const each = [
   board({
     data,
     starts: (start) => ({
-      kid: start({ each: (data) => data.keys, state: quiet }),
+      kid: start({ each: 'keys', state: quiet }),
+      byId: start({ each: 'byId', state: quiet }),
       one: start({ each: undefined, state: quiet }),
     }),
     follows: (follow) => ({
-      rows: follow({ each: (data) => data.keys, feature: 'f', view: 'v', updated: () => {} }),
+      rows: follow({ each: 'keys', feature: 'f', view: 'v', updated: () => {} }),
+      byId: follow({ each: 'byId', feature: 'f', view: 'v', updated: () => {} }),
       one: follow({ each: undefined, feature: 'f', view: 'v', updated: () => {} }),
     }),
     loads: (load) => ({
-      read: load({ each: (data) => data.keys, work: () => 1, done: () => {} }),
+      read: load({ each: 'keys', work: () => 1, done: () => {} }),
+      byId: load({ each: 'byId', work: () => 1, done: () => {} }),
       one: load({ each: undefined, work: () => 1, done: () => {} }),
     }),
   }),
   board({
     data,
     // @ts-expect-error a title is no list, so it cannot say which there are
-    starts: (start) => ({ kid: start({ each: (data) => data.title, state: quiet }) }),
+    starts: (start) => ({ kid: start({ each: 'title', state: quiet }) }),
   }),
   board({
     data,
     // @ts-expect-error nor is a number
-    starts: (start) => ({ kid: start({ each: (data) => data.page, state: quiet }) }),
+    starts: (start) => ({ kid: start({ each: 'page', state: quiet }) }),
   }),
   board({
     data,
     // @ts-expect-error nor a list of anything but text
-    starts: (start) => ({ kid: start({ each: (data) => [data.page], state: quiet }) }),
+    starts: (start) => ({ kid: start({ each: 'counts', state: quiet }) }),
   }),
   board({
     data,
-    // @ts-expect-error nor nothing
-    starts: (start) => ({ kid: start({ each: () => undefined, state: quiet }) }),
+    // @ts-expect-error nor a function: the field is named
+    starts: (start) => ({ kid: start({ each: (data: Board['data']) => data.keys, state: quiet }) }),
   }),
   board({
     data,
     loads: (load) => ({
-      // @ts-expect-error a read's `each` gives a list of text too
-      read: load({ each: (data) => [data.page], work: () => 1, done: () => {} }),
+      // @ts-expect-error a read's `each` names a list of text too
+      read: load({ each: 'counts', work: () => 1, done: () => {} }),
     }),
   }),
   board({
     data,
     loads: (load) => ({
-      // @ts-expect-error and a list, never nothing
-      read: load({ each: () => undefined, work: () => 1, done: () => {} }),
+      // @ts-expect-error and a field the state has
+      read: load({ each: 'nope', work: () => 1, done: () => {} }),
     }),
   }),
   board({
     data,
     follows: (follow) => ({
       // @ts-expect-error for a view
-      rows: follow({ each: (data) => data.title, feature: 'f', view: 'v', updated: () => {} }),
+      rows: follow({ each: 'title', feature: 'f', view: 'v', updated: () => {} }),
     }),
   }),
   board({
     data,
     loads: (load) => ({
       // @ts-expect-error and for a read
-      read: load({ each: (data) => data.title, work: () => 1, done: () => {} }),
+      read: load({ each: 'title', work: () => 1, done: () => {} }),
     }),
   }),
   board({
     data,
     // @ts-expect-error one that may or may not be there is not a start
-    starts: (start) => ({ kid: start({ each: some ? keysOf : undefined, state: quiet }) }),
+    starts: (start) => ({ kid: start({ each: some ? 'keys' : undefined, state: quiet }) }),
   }),
   board({
     data,
     follows: (follow) => ({
       // @ts-expect-error nor a view
-      rows: follow({ each: some ? keysOf : undefined, feature: 'f', view: 'v', updated: () => {} }),
+      rows: follow({ each: some ? 'keys' : undefined, feature: 'f', view: 'v', updated: () => {} }),
     }),
   }),
   board({
     data,
     loads: (load) => ({
       // @ts-expect-error nor a read
-      read: load({ each: some ? keysOf : undefined, work: () => 1, done: () => {} }),
+      read: load({ each: some ? 'keys' : undefined, work: () => 1, done: () => {} }),
     }),
   }),
 ]
 
-// One for each key is handed its key, as text, beside the state's fields
+// One for each key is handed its key, as text, first, whether the field holds a list of them or a table
 // holds: reconcile.entries-typed
 export const keyed = [
   board({
     data,
     starts: (start) => ({
-      kid: start({ each: (data) => data.keys, args: (_data, key) => (key.length > 0 ? {} : null), state: quiet }),
+      kid: start({ each: 'byId', args: (key, data) => (data.byId[key] === undefined ? null : {}), state: quiet }),
+    }),
+    follows: (follow) => ({
+      rows: follow({ each: 'byId', args: (key) => key.toUpperCase(), feature: 'f', view: 'v', updated: () => {} }),
+    }),
+    loads: (load) => ({
+      read: load({ each: 'byId', args: (key) => key.toUpperCase(), work: (key: string) => key, done: () => {} }),
+    }),
+  }),
+  board({
+    data,
+    loads: (load) => ({
+      // @ts-expect-error a key of a table is text as well
+      read: load({ each: 'byId', args: (key) => key * 2, work: (n: number) => n, done: () => {} }),
+    }),
+  }),
+  board({
+    data,
+    starts: (start) => ({
+      kid: start({ each: 'keys', args: (key, _data) => (key.length > 0 ? {} : null), state: quiet }),
     }),
     follows: (follow) => ({
       rows: follow({
-        each: (data) => data.keys,
-        args: (_data, key) => key.toUpperCase(),
+        each: 'keys',
+        args: (key) => key.toUpperCase(),
         feature: 'f',
         view: 'v',
         updated: () => {},
@@ -152,8 +175,8 @@ export const keyed = [
     }),
     loads: (load) => ({
       read: load({
-        each: (data) => data.keys,
-        args: (_data, key) => key.toUpperCase(),
+        each: 'keys',
+        args: (key) => key.toUpperCase(),
         work: (key: string) => key,
         done: () => {},
       }),
@@ -163,9 +186,9 @@ export const keyed = [
     data,
     follows: (follow) => ({
       rows: follow({
-        each: (data) => data.keys,
+        each: 'keys',
         // @ts-expect-error a key is text, and no number
-        args: (_data, key) => key * 2,
+        args: (key) => key * 2,
         feature: 'f',
         view: 'v',
         updated: () => {},
@@ -176,7 +199,7 @@ export const keyed = [
     data,
     loads: (load) => ({
       // @ts-expect-error for a read too
-      read: load({ each: (data) => data.keys, args: (_data, key) => key * 2, work: (n: number) => n, done: () => {} }),
+      read: load({ each: 'keys', args: (key) => key * 2, work: (n: number) => n, done: () => {} }),
     }),
   }),
 ]
@@ -192,16 +215,27 @@ export const askedForNothing = [
   board({
     data,
     loads: (load) => ({
-      maybe: load({ args: (data) => (data.page > 0 ? data.page : null), work: (page: number) => page, done: () => {} }),
-      unless: load({ args: (data) => data.page > 0 && data.page, work: (page: number) => page, done: () => {} }),
+      maybe: load({
+        from: ['page'],
+        args: ({ page }) => (page > 0 ? page : null),
+        work: (page: number) => page,
+        done: () => {},
+      }),
+      unless: load({
+        from: ['page'],
+        args: ({ page }) => page > 0 && page,
+        work: (page: number) => page,
+        done: () => {},
+      }),
       absent: load({
-        args: (data) => (data.page > 0 ? data.page : undefined),
+        from: ['page'],
+        args: ({ page }) => (page > 0 ? page : undefined),
         work: (page: number) => page,
         done: () => {},
       }),
       keyed: load({
-        each: (data) => data.keys,
-        args: (_data, key) => (key === '' ? null : key),
+        each: 'keys',
+        args: (key) => (key === '' ? null : key),
         work: (key: string) => key,
         done: () => {},
       }),
@@ -213,14 +247,16 @@ export const askedForNothing = [
       maybe: follow({
         feature: 'shop',
         view: 'page',
-        args: (data) => (data.page > 0 ? { page: data.page } : null),
+        from: ['page'],
+        args: ({ page }) => (page > 0 ? { page } : null),
         updated: () => {},
       }),
       keyed: follow({
-        each: (data) => data.keys,
+        each: 'keys',
         feature: 'shop',
         view: 'page',
-        args: (data, key) => key !== '' && { page: data.page },
+        from: ['page'],
+        args: (key, { page }) => key !== '' && { page },
         updated: () => {},
       }),
     }),
@@ -231,8 +267,9 @@ export const askedForNothing = [
       zero: follow({
         feature: 'shop',
         view: 'page',
+        from: ['page'],
         // @ts-expect-error what else it gives is what is asked for, and nothing else
-        args: (data) => (data.page > 0 ? { page: data.page } : 0),
+        args: ({ page }) => (page > 0 ? { page } : 0),
         updated: () => {},
       }),
     }),
@@ -301,7 +338,7 @@ export const reloading = [
         progress: (_update, { reload }) => void reload('each', 'k1'),
         done: (_outcome, { reload }) => void reload('each'),
       }),
-      each: load({ each: (data) => data.keys, work: () => 1, done: () => {} }),
+      each: load({ each: 'keys', work: () => 1, done: () => {} }),
     }),
     states: { on: { on: { RELOAD: (_event, { reload }) => void reload('read') } } },
   }),

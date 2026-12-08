@@ -275,3 +275,98 @@ export const argued = [
     },
   }),
 ]
+
+// A two-phase answer is the state's it was built for: its shape, its path and its events
+type Phased = { data: { count: number }; states: { open: {}; closed: { given: { reason: string } } } }
+type PhasedEvent = { type: 'CLOSE' }
+type PhasedAsks = { READ: { args: {}; answer: number } }
+type PhasedLabel = { data: { label: string } }
+const phased = state<Phased, PhasedEvent, PhasedAsks>()
+const phasedCounter = { data: { count: 0 }, initial: 'open' } as const
+
+// holds: answer.two-phase-is-its-states
+export const twoPhase = [
+  phased({
+    ...phasedCounter,
+    states: {
+      open: {
+        answers: (answer) => {
+          const entry = answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) })
+          state<PhasedLabel, never, PhasedAsks>()({
+            data: { label: 'x' },
+            // @ts-expect-error an entry built for one state is no entry of a state of another shape
+            answers: () => ({ READ: entry }),
+          })
+          phased({
+            ...phasedCounter,
+            states: {
+              open: {},
+              // @ts-expect-error nor of another state of the same root, whose data its steps were not written for
+              closed: { data: { reason: given }, answers: () => ({ READ: entry }) },
+            },
+          })
+          phased({
+            ...phasedCounter,
+            states: {
+              // @ts-expect-error a table written as it is takes steps, and a two-phase entry only through the builder
+              open: { answers: { READ: entry } },
+              closed: { data: { reason: given } },
+            },
+          })
+          return { READ: entry }
+        },
+      },
+      closed: { data: { reason: given } },
+    },
+  }),
+  // What the builder made for a state goes in that state's table, beside a step
+  phased({
+    ...phasedCounter,
+    states: {
+      open: {
+        answers: (answer) => ({
+          READ: answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) }),
+        }),
+      },
+      closed: { data: { reason: given }, answers: (_answer) => ({ READ: (_args, { data }) => data.reason.length }) },
+    },
+  }),
+]
+
+// An entry built for one shape is no entry of a shape it extends, nor of one that takes or raises other events
+type Wide = { data: { count: number; extra: string } }
+type Narrow = { data: { count: number } }
+type ReadAsk = { READ: { args: {}; answer: number } }
+
+// holds: answer.two-phase-is-its-states
+export const twoPhaseApart = [
+  state<Wide, never, ReadAsk>()({
+    data: { count: 0, extra: '' },
+    answers: (answer) => {
+      const entry = answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) })
+      state<Narrow, never, ReadAsk>()({
+        data: { count: 0 },
+        // @ts-expect-error built for a shape that extends this one
+        answers: () => ({ READ: entry }),
+      })
+      return { READ: entry }
+    },
+  }),
+  state<Narrow, { type: 'A' }, ReadAsk>()({
+    data: { count: 0 },
+    answers: (answer) => {
+      const entry = answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) })
+      state<Narrow, { type: 'B' }, ReadAsk>()({
+        data: { count: 0 },
+        // @ts-expect-error built for a state that takes other events
+        answers: () => ({ READ: entry }),
+      })
+      state<Narrow, { type: 'A' }, ReadAsk, { type: 'INNER' }>()({
+        data: { count: 0 },
+        // @ts-expect-error or raises other ones
+        answers: () => ({ READ: entry }),
+      })
+      return { READ: entry }
+    },
+  }),
+]
