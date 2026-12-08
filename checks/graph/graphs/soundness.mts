@@ -1,5 +1,5 @@
-// Single-source fixture run on the real kernel and analysed by the graph tool so the two can never drift apart.
-import { state } from '../../src/index.ts'
+// One source, run on the reference kernel and read by the graph tool, so the two read the same state.
+import { state } from '../../../package/index.ts'
 
 type Shape = { data: { n: number }; states: { a: {}; b: {} } }
 type Data = { data: { n: number } }

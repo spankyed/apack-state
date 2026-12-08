@@ -1,12 +1,12 @@
-// Who a state tells, named by a call with nothing passed, and an await whose fields it is from written short.
-import { forNet } from '../../src/index.ts'
+// Who a state tells, named by a call with nothing passed, and a read whose fields it is from written short.
+import { stateIn } from '../../../package/index.ts'
 
 type Net = {
-  systems: { library: { events: { type: 'SHELVED' }; asks: { LOOKUP: { args: { query: string }; answer: string } } } }
-  surfaces: {}
+  here: { library: { events: { type: 'SHELVED' }; asks: { LOOKUP: { args: { query: string }; answer: string } } } }
+  peers: {}
   views: {}
 }
-const state = forNet<Net>()
+const state = stateIn<Net>()
 const where = (): 'library' => 'library'
 const from = ['query'] as const
 export const reader = state<{ data: { query: string; found: string } }, { type: 'SHELVE' }>()({
@@ -17,10 +17,11 @@ export const reader = state<{ data: { query: string; found: string } }, { type: 
     },
   },
   loads: (load) => ({
-    lookup: load('library', 'LOOKUP', {
-      from,
+    lookup: load({
+      from: [...from],
       args: ({ query }) => query !== '' && { query },
-      done: (outcome) => (outcome.ok ? { data: { found: outcome.value } } : undefined),
+      work: async (input: { query: string }, { ask }) => ask('library', 'LOOKUP', input),
+      done: (outcome) => (outcome.ok && outcome.value.ok ? { data: { found: outcome.value.value } } : undefined),
     }),
   }),
 })

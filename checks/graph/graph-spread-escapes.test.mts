@@ -3,37 +3,36 @@
 // another handler in its place. Where the kernel arms `u`, the graph may not say that nothing does; where it does not,
 // the graph still says so. And the reading ends, in an amount of work that grows with the file and not faster.
 //
-//   npx vitest run --project node checks/graph-spread-escapes-check.mts
+//   node --test checks/graph/graph-spread-escapes.test.mts
 import { ok, strictEqual } from 'node:assert'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInThisContext } from 'node:vm'
-import ts from 'typescript'
-import type { StateGraph } from '../src/graph.ts'
-import type { State, ViewHost, ViewUpdate } from '../src/index.ts'
-import { createInspector } from '../src/inspect.ts'
+import ts from 'typescript-6'
+import type { Config, Def, Input } from '../../contract/index.ts'
+import type { StateGraph } from '../../graph/index.ts'
+import { reference } from '../../reference/index.ts'
 import { analyseGraphs } from './analyser.mts'
-import { rest, run, system } from './checks.mts'
-import { messages, root } from './graph-helpers.mts'
+import { run } from './cases.mts'
+import { door, messages, root, tsconfig } from './graph-helpers.mts'
 
-const INDEX = join(root, 'src', 'index.ts').replaceAll('\\', '/')
-const HEAD = `import { state } from '${INDEX}'
-import type { EventScope, Net } from '${INDEX}'
-type Shape = { arms: { u: 'single' }; states: { a: {} } }
-type Scope = EventScope<Shape, 'a', { type: 'GO' }, Net>
+const HEAD = `import { state, stateIn } from '${door}'
+import type { Scope } from '${door}'
+type Shape = { states: { a: {} } }
+type Sc = Scope<Shape, 'a', { type: 'GO' }, never>
 type On = { GO: unknown }
 type Tabled = { on: On }
-const armsU = (_e: unknown, { arm }: Scope): void => {
+const armsU = (_e: unknown, { arm }: Sc): void => {
   arm('u')
 }
 export const wrote = { threw: false }
 `
 /** A handler, written where it is used, that arms nothing. */
-const QUIET = `(_e: { type: 'GO' }, _s: Scope): void => {}`
+const QUIET = `(_e: { type: 'GO' }, _s: Sc): void => {}`
 /** The timer `g` declares, as it is written where nothing else is said. */
-const ARMS = `arms: ({ single }) => ({ u: single({ after: 5 }) }),`
+const ARMS = `arms: { u: { after: 5, expired: () => {} } },`
 /** `g`, whose state `a` is written as `a`, its timer as `arms`, and what else its definition has as `top`. */
 const stateWith = (a: string, { arms = ARMS, top = '' } = {}): string => `
 export const g = state<Shape, { type: 'GO' }>()({
@@ -54,8 +53,8 @@ alias.on.GO = armsU
  * `GO`, as written, does nothing. What `b` adds is in `b`, and what is written before the state in `before`.
  */
 const twoSharing = (b: string, before = ''): string => `type Moves = { type: 'GO' } | { type: 'MOVE' }
-type Two = { states: { a: { arms: { u: 'single' } }; b: { arms: { v: 'single' } } } }
-const armsInA = (_e: unknown, { arm }: EventScope<Two, 'a', Moves, Net>): void => {
+type Two = { states: { a: {}; b: {} } }
+const armsInA = (_e: unknown, { arm }: Scope<Two, 'a', Moves, never>): void => {
   arm('u')
 }
 const shared = { on: { GO: (_e: Moves, _s: unknown): void => {}, MOVE: (): { at: 'a' } => ({ at: 'a' }) } }
@@ -63,25 +62,22 @@ ${before}
 export const g = state<Two, Moves>()({
   initial: 'b',
   states: {
-    a: { arms: ({ single }) => ({ u: single({ after: 5 }) }), ...shared },
+    a: { arms: { u: { after: 5, expired: () => {} } }, ...shared },
     b: { ...shared, ${b} },
   },
 })
 `
 /** What `b` declares of its own timer. */
-const V = `arms: ({ single }) => ({ v: single({ after: 5 }) })`
+const V = `arms: { v: { after: 5, expired: () => {} } }`
 /** `b` is left for `a`, where `GO` is then sent. */
 const MOVE_THEN_GO = { events: ['MOVE', 'GO'] }
 /** A child a state starts, which does nothing. */
-const CHILD = `const child = state<{ states: { x: {} } }>()({ initial: 'x', states: { x: {} } })
-type Starting = { arms: { u: 'single' }; starts: { kid: typeof child }; states: { a: {} } }
-`
-/** `g`, starting `child` with `options`, and spreading the table `sub` into `a`. */
-const startingWith = (options: string): string => `${SUB}const options = ${options}
-export const g = state<Starting, { type: 'GO' }>()({
+const CHILD = `const child = state<{ states: { x: {} } }>()({ initial: 'x', states: { x: {} } })\n`
+/** `g`, starting `child` from the entry `entry`, and spreading the table `sub` into `a`. */
+const startingWith = (entry: string): string => `${SUB}export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ${ARMS}
-  starts: (start) => ({ kid: start(child, { ...options }) }),
+  starts: (start) => ({ kid: start(${entry}) }),
   states: { a: { ...sub } },
 })
 `
@@ -92,7 +88,7 @@ const ALIAS_STATE = `export const other = state<{ states: { a: {} } }>()({ initi
  * definition, which throws, as the definition is frozen: `wrote` says it did.
  */
 const armedThrough = (holder: string): string => `try {
-  ;(${holder}.def as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
+  ;(${holder} as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU
 } catch {
   wrote.threw = true
 }`
@@ -103,20 +99,17 @@ const lyingKey = (to: string, says = 'other'): string => `const keys: { k: '${sa
 const wider: { k: string } = keys
 wider.k = '${to}'
 `
-/** A net with a view to follow and a system that answers `X` with progress, for the table options that hear them. */
-const OPTIONS_NET = `import { forNet } from '${INDEX}'
-type Heard = { systems: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: number } } } }
+/** A net with a view to follow, for the table entries that hear it. */
+const OPTIONS_NET = `type Heard = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: number } } } }
 type Arming = { arm: (k: 'u') => void }
 `
 
-type G = State<{ arms: { u: 'single' }; states: { a: {} } }, { type: 'GO' }, {}>
+type G = Def
 
 interface Seen {
   readonly graph: StateGraph
   /** Whether the kernel, having started `g` and sent it its events, has `u` armed. */
   readonly armed: boolean
-  /** What the inspector, given the graph read of `g`, said `g` did that the graph does not name, as `from on to`. */
-  readonly undeclared?: readonly string[]
   /** Where `g` is then. */
   readonly at: string
   /** The module `g` was run from, as its exports are once it has run. */
@@ -140,10 +133,86 @@ interface Reading {
   readonly pick?: (mod: Record<string, unknown>) => G
   /** Whether to transpile `states.ts` to `.mjs` before importing (for non-erasable TypeScript syntax like `namespace`). */
   readonly transpile?: boolean
-  /** How many updates each view `g` follows is delivered, one after another, before its events are sent. */
+  /** How many times each view `g` follows is handed rows, one after another, before its events are sent. */
   readonly updates?: number
-  /** An export started, under its own name, before `g`, whose work is waited for before `g`'s events are sent. */
-  readonly alongside?: string
+}
+
+/**
+ * The reference kernel running one state, with a host that does what each output asks: work and holds run and are
+ * waited for, timers expire only when `expire` says, and a view is handed rows only when `update` says. What is armed
+ * is read by expiring each timer on a configuration set aside.
+ */
+const runOn = (def: G) => {
+  let config: Config = reference.create()
+  const timers = new Set<number>()
+  const follows = new Set<number>()
+  const flying = new Set<Promise<void>>()
+  const failed = (error: unknown) => ({ ok: false, failure: { kind: 'failed', message: String(error) } }) as const
+  const later = (job: () => unknown, then: (value: unknown) => Input, otherwise: (error: unknown) => Input): void => {
+    const flight: Promise<void> = Promise.resolve()
+      .then(job)
+      .then(
+        (value) => step(then(value)),
+        (error: unknown) => step(otherwise(error)),
+      )
+      .finally(() => flying.delete(flight))
+    flying.add(flight)
+  }
+  const step = (input: Input): void => {
+    const { config: next, outputs } = reference.step(config, input)
+    config = next
+    for (const output of outputs) {
+      if (output.kind === 'timer') timers.add(output.timer)
+      if (output.kind === 'untimer') timers.delete(output.timer)
+      if (output.kind === 'follow') follows.add(output.follow)
+      if (output.kind === 'unfollow') follows.delete(output.follow)
+      if (output.kind === 'launch')
+        later(
+          () =>
+            output.fn(output.input, {
+              signal: { aborted: false },
+              progress: (update) => step({ kind: 'progress', work: output.work, updates: [update], at: 0 }),
+              ask: () => Promise.resolve({ ok: false, failure: { kind: 'unavailable', message: 'nothing answers' } }),
+            }),
+          (value) => ({ kind: 'settled', work: output.work, outcome: { ok: true, value }, at: 0 }),
+          (error) => ({ kind: 'settled', work: output.work, outcome: failed(error), at: 0 }),
+        )
+      if (output.kind === 'acquire')
+        later(
+          () => output.fn(output.input, { signal: { aborted: false }, report: () => {} }),
+          () => ({ kind: 'acquired', hold: output.hold, outcome: { ok: true }, at: 0 }),
+          (error) => ({ kind: 'acquired', hold: output.hold, outcome: failed(error), at: 0 }),
+        )
+    }
+  }
+  step({ kind: 'start', ref: 'g', state: def, at: 0 })
+  return {
+    send: (type: string) => step({ kind: 'event', to: 'g', event: { type }, at: 0 }),
+    expire: () => {
+      // The timers armed before this round: one an expired arms again waits for the next.
+      for (const timer of Array.from(timers)) {
+        timers.delete(timer)
+        step({ kind: 'expired', timer, at: 0 })
+      }
+    },
+    update: (rows: unknown) => {
+      for (const follow of follows) step({ kind: 'view', follow, rows, at: 0 })
+    },
+    settled: async () => {
+      while (flying.size > 0) await Promise.all(flying)
+    },
+    at: () => reference.read(config, 'g')?.at ?? '',
+    armed: () =>
+      [...timers].flatMap((timer) =>
+        reference
+          .step(config, { kind: 'expired', timer, at: 0 })
+          .outputs.flatMap((output) =>
+            output.kind === 'log'
+              ? output.step.handled.flatMap((each) => (each.kind === 'expired' ? [each.name] : []))
+              : [],
+          ),
+      ),
+  }
 }
 
 /**
@@ -151,8 +220,8 @@ interface Reading {
  * only directives at the top of a file), and what the kernel does with it.
  */
 const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
-  const { beside = {}, tsconfig = () => join(root, 'tsconfig.json'), g: which = -1 } = reading
-  const { events = ['GO'], expire = false, pick, transpile = false, updates = 0, alongside } = reading
+  const { beside = {}, tsconfig: config = () => tsconfig, g: which = -1 } = reading
+  const { events = ['GO'], expire = false, pick, transpile = false, updates = 0 } = reading
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-spread-')))
   try {
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
@@ -160,15 +229,14 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
     const directives = /^(?:\/\/\/.*\n)*/.exec(source)![0]
     const full = directives + HEAD + source.slice(directives.length)
     writeFileSync(file, full)
-    const graph = analyseGraphs([file], { tsconfig: tsconfig(work) })
+    const graph = analyseGraphs([file], { tsconfig: config(work) })
       .get(file)
       ?.at(which)
     ok(graph, 'g is read')
-    const runs = full
     let entry = file
     if (transpile) {
       entry = join(work, 'states.mjs')
-      const { outputText } = ts.transpileModule(runs, {
+      const { outputText } = ts.transpileModule(full, {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
       })
       writeFileSync(entry, outputText)
@@ -181,32 +249,20 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
     } catch (refused) {
       return { graph, armed: false, at: '', mod: {}, refused }
     }
-    const g = pick ? pick(mod) : (mod.g as G)
-    const due: Array<() => void> = []
-    const after = (_ms: number, fire: () => void): (() => void) => {
-      due.push(fire)
-      return () => {}
+    const kernel = runOn(pick ? pick(mod) : (mod.g as G))
+    await kernel.settled()
+    for (let i = 0; i < updates; i++) {
+      kernel.update(i)
+      await kernel.settled()
     }
-    const heard: Array<(update: ViewUpdate<unknown>) => void> = []
-    const views: ViewHost = (_feature, _view, _args, hear) => {
-      heard.push(hear)
-      return () => {}
-    }
-    const undeclared: string[] = []
-    const inspector = createInspector({
-      graphs: { g: graph },
-      onUndeclared: (said) => void undeclared.push(`${said.from} ${said.on} ${said.to}`),
-    })
-    const sys = system({ side: 'backend', clock: { now: () => 0, after }, views, ...inspector.hooks('one') })
-    if (alongside) sys.start(alongside, mod[alongside] as G)
-    const at = sys.start('g', g)
-    for (let i = 0; i < updates; i++) for (const hear of heard) hear({ ok: true, value: i })
-    if (alongside) await rest()
     const rounds = expire === true ? 1 : expire || 0
-    for (let i = 0; i < rounds; i++) for (const fire of due.splice(0)) fire()
-    for (const type of events) sys.send(at, { type } as { type: 'GO' })
-    const { armed, at: where } = sys.read(at)
-    return { graph, armed: armed.u === true, at: where, mod, undeclared }
+    for (let i = 0; i < rounds; i++) {
+      kernel.expire()
+      await kernel.settled()
+    }
+    for (const type of events) kernel.send(type)
+    await kernel.settled()
+    return { graph, armed: kernel.armed().includes('u'), at: kernel.at(), mod }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -219,17 +275,13 @@ const notDenied = ({ graph, armed }: Seen): void => {
 }
 
 /**
- * What makes a table other than its type says (a suppressed type error, a cast, a getter that writes) is outside what
- * the reader is held to: it reads the table as written and typed, complete, and says nothing arms `u`, which the kernel
- * arms. The inspector given that graph says so as the kernel arms it.
+ * What makes a table other than its type says (a suppressed type error, a cast, a getter that writes, a key whose type
+ * says another) is outside what the reader is held to: it reads the table as written and typed, complete, and says
+ * nothing arms `u`, which the kernel arms.
  */
-const outsideTheContract = ({ graph, armed, undeclared = [] }: Seen): void => {
+const outsideTheContract = ({ graph, armed }: Seen): void => {
   ok(armed, 'the kernel arms u')
   saysNothingArms(graph)
-  ok(
-    undeclared.some((said) => said.endsWith(' (arm) u')),
-    `the inspector says nothing of u being armed: ${undeclared.join('; ')}`,
-  )
 }
 
 /** The graph, read to the end, says that nothing arms `u`. */
@@ -246,22 +298,14 @@ const read = ({ graph, armed, refused }: Seen): void => {
   saysNothingArms(graph)
 }
 
-/**
- * Building `g` throws, as a table builder that writes through `this` writes to the definition already frozen, so
- * there is no state to arm `u`.
- */
-const unmade = ({ armed, refused }: Seen): void => {
-  ok(refused instanceof TypeError, `building g throws: ${String(refused)}`)
-  ok(!armed, 'nothing arms u')
-}
-
-/**
- * What `unmade` says, and the graph says `finding` of what is written: a table builder is not read as changing the
- * definition it is called on, which is frozen by then, though what it builds may be read or not.
- */
-const unmadeAndSays = (result: Seen, finding: string): void => {
-  unmade(result)
-  ok(messages(result.graph).includes(finding), messages(result.graph).join('; '))
+/** What `notDenied` says, and the graph says it could not read the property `name` of `a`, so is not complete. */
+const unreadAndNotDenied = (result: Seen, name: string): void => {
+  notDenied(result)
+  strictEqual(result.graph.complete, false)
+  ok(
+    messages(result.graph).some((m) => m.startsWith(`computed property ${name} in a could not be statically read`)),
+    messages(result.graph).join('; '),
+  )
 }
 
 /** What `read` says, of a state whose definition was written to after it was made, where the write threw. */
@@ -292,7 +336,7 @@ const walkedAtMost =
     const dir = join(work, 'node_modules', 'typescript')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'typescript', main: 'index.cjs' }))
-    const real = JSON.stringify(join(root, 'node_modules', 'typescript', 'lib', 'typescript.js'))
+    const real = JSON.stringify(join(root, 'node_modules', 'typescript-6', 'lib', 'typescript.js'))
     writeFileSync(
       join(dir, 'index.cjs'),
       `const real = require(${real})
@@ -327,7 +371,7 @@ module.exports = new Proxy(real, { get: (target, key) => (key in replaced ? repl
 `,
     )
     const types = join(root, 'node_modules', '@types')
-    const config = { extends: join(root, 'tsconfig.json'), compilerOptions: { typeRoots: [types] } }
+    const config = { extends: tsconfig, compilerOptions: { typeRoots: [types] } }
     writeFileSync(join(work, 'tsconfig.json'), JSON.stringify(config))
     return join(work, 'tsconfig.json')
   }
@@ -345,14 +389,14 @@ const LONG = 20_000
 
 await run([
   [
-    'super in a setup of a spread source is the definition, frozen, and a write through it throws',
+    'super in a setup of a spread source reaches no definition, and the table is read',
     async () => {
       const source = `const sub = { on: { GO: ${QUIET} }, setup() { (super.valueOf() as Tabled).on.GO = armsU } }\n`
       read(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
-    'super in a setup beside a spread cannot replace the table the spread brought, the definition being frozen',
+    'super in a setup beside a spread cannot replace the table the spread brought',
     async () => {
       const a = `{ ...sub, setup() { (super.valueOf() as Tabled).on = { GO: armsU } } }`
       read(await seen(SUB + stateWith(a)))
@@ -369,7 +413,7 @@ await run([
     },
   ],
   [
-    'a table written through a property typed never is outside the contract, and the inspector catches the timer it arms',
+    'a table written through a property typed never is outside the contract, and is read as typed',
     async () => {
       const source = `// @ts-expect-error the annotation says on is never
 const sub: { on: never } = { on: { GO: ${QUIET} } }
@@ -401,20 +445,20 @@ const leaked = sub.on
     },
   ],
   [
-    'the computed name of a method written inside a table builder sees the frozen definition, so building the state throws',
+    'the computed name of a method written inside a table builder sees the definition as written, and a write through it changes the table',
     async () => {
       const made = `const made = { [(((this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU), 'k')]() {} }`
-      const arms = `arms({ single }) {\n    ${made}\n    void made\n    return { u: single({ after: 5 }) }\n  },`
-      unmadeAndSays(await seen(SUB + stateWith('{ ...sub }', { arms })), 'nothing arms u')
+      const top = `\n  holds(_hold) {\n    ${made}\n    void made\n    return {}\n  },`
+      notDenied(await seen(SUB + stateWith('{ ...sub }', { top })))
     },
   ],
   [
-    'the computed name of a class field written inside a table builder sees the frozen definition, so building the state throws',
+    'the computed name of a class field written inside a table builder sees the definition as written, and a write through it changes the table',
     async () => {
       const field = `[(((this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU), 'k')] = 1`
       // TypeScript refuses `this` in a computed name; JavaScript runs it, with the this of the code around the class.
-      const arms = `arms({ single }) {\n    class Made {\n      // @ts-expect-error this in a computed name\n      ${field}\n    }\n    void Made\n    return { u: single({ after: 5 }) }\n  },`
-      unmadeAndSays(await seen(SUB + stateWith('{ ...sub }', { arms })), 'nothing arms u')
+      const top = `\n  holds(_hold) {\n    class Made {\n      // @ts-expect-error this in a computed name\n      ${field}\n    }\n    void Made\n    return {}\n  },`
+      notDenied(await seen(SUB + stateWith('{ ...sub }', { top })))
     },
   ],
   [
@@ -424,9 +468,10 @@ const leaked = sub.on
     },
   ],
   [
-    'a run that changes its own definition through this throws, and the table is read',
+    'a run builder that changes its own definition through this changes the table, being called before it is frozen',
     async () => {
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, run() { (this as unknown as Tabled).on.GO = armsU } }`)))
+      const a = `{ on: { GO: ${QUIET} }, run(run) {\n    ;(this as unknown as Tabled).on.GO = armsU\n    return run({ work: async () => {} })\n  } }`
+      notDenied(await seen(stateWith(a)))
     },
   ],
   [
@@ -443,10 +488,10 @@ const leaked = sub.on
     },
   ],
   [
-    'a table builder written as a method is called on its definition, frozen, so a write through this throws as the state is built',
+    'a table builder written as a method is called on its definition as written, so a write through this changes the table',
     async () => {
-      const arms = `arms({ single }) {\n    ;(this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU\n    return { u: single({ after: 5 }) }\n  },`
-      unmadeAndSays(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { arms })), 'nothing arms u')
+      const top = `\n  holds(_hold) {\n    ;(this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU\n    return {}\n  },`
+      notDenied(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top })))
     },
   ],
   [
@@ -464,7 +509,7 @@ const leaked = sub.on
     },
   ],
   [
-    'a setup a call makes may see its definition, which is frozen, and the table it shares is read',
+    'a setup a call makes sees no definition, and the table it shares is read',
     async () => {
       const made = `const made = () =>\n  function (this: unknown) {\n    ;(this as Tabled).on.GO = armsInA\n  }`
       const { graph, armed } = await seen(twoSharing(`${V}, setup: made()`, made), MOVE_THEN_GO)
@@ -480,38 +525,38 @@ const leaked = sub.on
     },
   ],
   [
-    'a table builder of one state, not an arrow, cannot change the table it shares: building the state throws',
+    'a table builder of one state, not an arrow, changes the table it shares, being called before it is frozen',
     async () => {
-      const b = `arms: function (this: unknown, { single }) { (this as Tabled).on.GO = armsInA; return { v: single({ after: 5 }) } }`
-      unmadeAndSays(await seen(twoSharing(b), MOVE_THEN_GO), 'nothing arms u in a')
+      const b = `holds: function (this: unknown, _hold: unknown) { (this as Tabled).on.GO = armsInA; return {} }`
+      notDenied(await seen(twoSharing(b), MOVE_THEN_GO))
     },
   ],
   [
-    'a table builder one state is given down a chain of spreads too long to follow cannot change the table it shares: building throws',
+    'a table builder one state is given down a chain of spreads too long to follow changes the table it shares',
     async () => {
       const chain = Array.from({ length: 70 }, (_, i) => `const d${i + 1} = { ...d${i} }`).join('\n')
-      const arms = `arms(this: unknown, { single }: { single: (o: { after: number }) => unknown }) {
+      const holds = `holds(this: unknown, _hold: unknown) {
     ;(this as Tabled).on.GO = armsInA
-    return { v: single({ after: 5 }) }
+    return {}
   }`
-      const before = `const d0 = { ${arms} }\n${chain}`
-      unmade(await seen(twoSharing('...d70', before), MOVE_THEN_GO))
+      const before = `const d0 = { ${holds} }\n${chain}`
+      notDenied(await seen(twoSharing('...d70', before), MOVE_THEN_GO))
     },
   ],
   [
-    'a given sees the entry it starts a child from, frozen as it is built, so a write through it throws',
+    'the args a child is started with see the entry it is declared by, frozen, so a write through it throws',
     async () => {
-      const write = `try {\n      ;(this as Tabled).on.GO = armsU\n    } catch {\n      wrote.threw = true\n    }`
-      const options = `{ ...sub, given(this: unknown) {\n    ${write}\n    return {}\n  } }`
-      const { armed, mod } = await seen(CHILD + startingWith(options))
+      const write = `try {\n      ;(this as unknown as Tabled).on.GO = armsU\n    } catch {\n      wrote.threw = true\n    }`
+      const entry = `{ ...sub, state: child, args(this: unknown) {\n    ${write}\n    return {}\n  } }`
+      const { armed, mod } = await seen(CHILD + startingWith(entry))
       ok(!armed, 'the kernel does not arm u')
       ok((mod.wrote as { threw: boolean }).threw, 'the write throws')
     },
   ],
   [
-    'options a child is started with, whose given does not see them, leave the table read',
+    'an entry a child is started from, whose args does not see it, leaves the table read',
     async () => {
-      read(await seen(CHILD + startingWith(`{ given: () => ({}) }`)))
+      read(await seen(CHILD + startingWith(`{ state: child, args: () => ({}) }`)))
     },
   ],
   [
@@ -525,8 +570,8 @@ const leaked = sub.on
     async () => {
       const replaced = `let replace: { expired?: () => { at: 'b' } } = { expired: () => ({ at: 'b' }) }\nreplace = { ...replace }\n`
       const top = `setup: ({ arm }) => {\n    arm('t')\n  },`
-      const arms = `arms: ({ single }) => ({ t: single({ after: 5, expired: () => {}, ...replace }), u: single({ after: 5 }) }),`
-      const source = `type Timed = { arms: { t: 'single'; u: 'single' }; states: { a: {}; b: {} } }\n${replaced}
+      const arms = `arms: { t: { after: 5, expired: () => {}, ...replace }, u: { after: 5, expired: () => {} } },`
+      const source = `type Timed = { states: { a: {}; b: {} } }\n${replaced}
 export const g = state<Timed, { type: 'GO' }>()({
   initial: 'a',
   ${top}
@@ -570,7 +615,7 @@ export const evaluate = (code: string): unknown => eval(code)
   [
     'a setup method whose this is its own inner function leaves the table read',
     async () => {
-      const setup = `setup() { return function (this: unknown) { void this } }`
+      const setup = `setup() {\n    const inner = function (this: unknown) {\n      void this\n    }\n    void inner\n  }`
       read(await seen(stateWith(`{ on: { GO: ${QUIET} }, ${setup} }`)))
     },
   ],
@@ -601,7 +646,7 @@ export const evaluate = (code: string): unknown => eval(code)
     async () => {
       // Each `const` says its type, so TypeScript reads the chain one link at a time, and the analyser is what goes
       // down it: as far as the spread source's nested values are followed.
-      const typed = `type Typed = { on: { GO: (e: { type: 'GO' }, s: Scope) => void } }\n`
+      const typed = `type Typed = { on: { GO: (e: { type: 'GO' }, s: Sc) => void } }\n`
       const chain = Array.from({ length: LONG }, (_, i) => `const a${i + 1}: Typed = { ...a${i} }`).join('\n')
       const source = `${typed}const a0: Typed = { on: { GO: ${QUIET} } }\n${chain}\na0.on.GO = armsU\n`
       notDenied(await seen(source + stateWith(`{ ...a${LONG} }`)))
@@ -611,7 +656,7 @@ export const evaluate = (code: string): unknown => eval(code)
     'a long chain of typed frozen spreads, each exported, is read to an answer',
     async () => {
       // A frozen link is more calls deep than another, and TypeScript reads an exported one slowly: a quarter is enough.
-      const typed = `type Typed = { readonly on: { readonly GO: (e: { type: 'GO' }, s: Scope) => void } }\n`
+      const typed = `type Typed = { readonly on: { readonly GO: (e: { type: 'GO' }, s: Sc) => void } }\n`
       const chain = Array.from(
         { length: LONG / 4 },
         (_, i) => `export const a${i + 1}: Typed = Object.freeze({ ...a${i} })`,
@@ -622,21 +667,17 @@ export const evaluate = (code: string): unknown => eval(code)
     },
   ],
   [
-    'a table builder named down a long chain of typed names, which writes its definition through this, makes building throw',
+    'a table builder named down a long chain of typed names, which writes its definition through this, changes the table',
     async () => {
-      const typed = `type Made = { single: (options: { after: number }) => unknown }
-function f0(this: { states: { a: Tabled } }, { single }: Made): object {
+      const typed = `function f0(this: { states: { a: Tabled } }, _hold: unknown): object {
   this.states.a.on.GO = armsU
-  return { u: single({ after: 5 }) }
+  return {}
 }
-type Arms = typeof f0
+type Holds = typeof f0
 `
-      const chain = Array.from({ length: LONG }, (_, i) => `const f${i + 1}: Arms = f${i}`).join('\n')
-      const arms = `arms: f${LONG} as never,`
-      unmadeAndSays(
-        await seen(`${typed}${chain}\n${stateWith(`{ on: { GO: ${QUIET} } }`, { arms })}`),
-        'nothing arms u',
-      )
+      const chain = Array.from({ length: LONG }, (_, i) => `const f${i + 1}: Holds = f${i}`).join('\n')
+      const top = `\n  holds: f${LONG} as never,`
+      notDenied(await seen(`${typed}${chain}\n${stateWith(`{ on: { GO: ${QUIET} } }`, { top })}`))
     },
   ],
   [
@@ -675,51 +716,47 @@ export const g = built
     },
   ],
   [
-    'a parenthesized self-import writing g.def throws, and the table is read',
+    'a parenthesized self-import writing g throws, and the table is read',
     async () => {
       const source = `import * as self from './states.ts'
 ${SUB}${stateWith('{ ...sub }')}${armedThrough('(self).g')}
 `
-      const result = await seen(source)
-      readAndThrew(result)
+      readAndThrew(await seen(source))
     },
   ],
   [
-    'an aliased self-import writing g.def throws, and the table is read',
+    'an aliased self-import writing g throws, and the table is read',
     async () => {
       const source = `import * as self from './states.ts'
 ${SUB}${stateWith('{ ...sub }')}const alias = self
 ${armedThrough('alias.g')}
 `
-      const result = await seen(source)
-      readAndThrew(result)
+      readAndThrew(await seen(source))
     },
   ],
   [
-    'a destructured self-import writing g.def throws, and the table is read',
+    'a destructured self-import writing g throws, and the table is read',
     async () => {
       const source = `import * as self from './states.ts'
 ${SUB}${stateWith('{ ...sub }')}const { g: h } = self
 ${armedThrough('h')}
 `
-      const result = await seen(source)
-      readAndThrew(result)
+      readAndThrew(await seen(source))
     },
   ],
   [
-    'a parenthesized namespace writing N.g.def throws, and the table is read',
+    'a parenthesized namespace writing N.g throws, and the table is read',
     async () => {
       const source = `${SUB}export namespace N {
   ${IN_NAMESPACE}
 }
 ${armedThrough('(N).g')}
 `
-      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g }))
     },
   ],
   [
-    'an aliased namespace writing m.g.def throws, and the table is read',
+    'an aliased namespace writing m.g throws, and the table is read',
     async () => {
       const source = `${SUB}export namespace N {
   ${IN_NAMESPACE}
@@ -727,8 +764,7 @@ ${armedThrough('(N).g')}
 const m = N
 ${armedThrough('m.g')}
 `
-      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g }))
     },
   ],
   [
@@ -742,8 +778,7 @@ ${armedThrough('m.g')}
 const m = N.M
 ${armedThrough('m.g')}
 `
-      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g }))
     },
   ],
   [
@@ -757,8 +792,7 @@ ${armedThrough('m.g')}
 const m = N
 ${armedThrough('m.M.g')}
 `
-      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g }))
     },
   ],
   [
@@ -768,8 +802,7 @@ ${armedThrough('m.M.g')}
 ${SUB}${stateWith('{ ...sub }')}const { ...rest } = self
 ${armedThrough('rest.g')}
 `
-      const result = await seen(source)
-      readAndThrew(result)
+      readAndThrew(await seen(source))
     },
   ],
   [
@@ -779,20 +812,18 @@ ${armedThrough('rest.g')}
   ${armedThrough('m.g')}
 })
 `
-      const result = await seen(source)
-      readAndThrew(result)
+      readAndThrew(await seen(source))
     },
   ],
   [
     'a module imported by a name not written may be the module itself',
     async () => {
       const source = `${SUB}${stateWith('{ ...sub }')}const here: string = import.meta.url
-export const ready = import(here).then((m: { g: { def: unknown } }) => {
+export const ready = import(here).then((m: { g: unknown }) => {
   ${armedThrough('m.g')}
 })
 `
-      const result = await seen(source)
-      readAndThrew(result)
+      readAndThrew(await seen(source))
     },
   ],
   [
@@ -813,8 +844,7 @@ export const ready = import(here).then((m: { g: { def: unknown } }) => {
 const { M } = N
 ${armedThrough('M.g')}
 `
-      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { transpile: true, pick: (m) => (m.N as { M: { g: G } }).M.g }))
     },
   ],
   [
@@ -834,8 +864,7 @@ ${SUB}${stateWith('{ ...sub }')}void [self]
 ${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
 ${armedThrough('self.default')}
 `
-      const result = await seen(source, { pick: (m) => m.default as G })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { pick: (m) => m.default as G }))
     },
   ],
   [
@@ -845,8 +874,7 @@ ${armedThrough('self.default')}
 ${SUB}export default state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: { ...sub } } })
 ${armedThrough('made')}
 `
-      const result = await seen(source, { pick: (m) => m.default as G })
-      readAndThrew(result)
+      readAndThrew(await seen(source, { pick: (m) => m.default as G }))
     },
   ],
   [
@@ -857,7 +885,7 @@ ${armedThrough('made')}
     },
   ],
   [
-    'a table written through a key whose type says another is outside the contract, and the inspector catches the timer it arms',
+    'a table written through a key whose type says another is outside the contract, and is read as typed',
     async () => {
       const source = `const sub = { on: { GO: ${QUIET} }, n: 1 }
 ${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
@@ -874,27 +902,26 @@ ${lyingKey('on', 'n')}const leaked: unknown = sub[keys.k]
     },
   ],
   [
-    'a method under a computed name whose type says another is the table builder it is, and writing through this makes building throw',
+    'a method under a computed name not read from a literal is not read, and the table builder it is changes the table',
     async () => {
       const a = `{ on: { GO: ${QUIET} }, [keys.k](this: Tabled) { this.on.GO = armsU } }`
-      unmade(await seen(lyingKey('arms') + stateWith(a)))
+      unreadAndNotDenied(await seen(lyingKey('holds') + stateWith(a)), '[keys.k]')
     },
   ],
   [
-    'a method under the name a namespace const then holds is that table builder, and writing through this makes building throw',
+    'a method under the name a namespace const then holds is not read, and the table builder it is changes the table',
     async () => {
       const a = `{ on: { GO: ${QUIET} }, [k](this: Tabled) { this.on.GO = armsU } }`
       const source = `export namespace N {
   export const k = 'other'
 }
 const wider: { k: string } = N
-wider.k = 'arms'
+wider.k = 'holds'
 export namespace N {
   export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: ${a} } })
 }
 `
-      const result = await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g })
-      unmade(result)
+      unreadAndNotDenied(await seen(source, { transpile: true, pick: (m) => (m.N as { g: G }).g }), '[k]')
     },
   ],
   [
@@ -907,13 +934,15 @@ export namespace N {
   [
     'a follows updated cannot replace itself through this, its entry being frozen',
     async () => {
-      const source = `${OPTIONS_NET}export const g = forNet<Heard>()<Shape, never>()({
+      const source = `${OPTIONS_NET}export const g = stateIn<Heard>()<Shape>()({
   initial: 'a',
   ${ARMS}
   follows: (follow) => ({
-    docs: follow('docs', 'all', {
+    docs: follow({
+      feature: 'docs',
+      view: 'all',
       updated(this: { updated: unknown }) {
-        this.updated = (_update: unknown, { arm }: Arming) => {
+        this.updated = (_rows: unknown, { arm }: Arming) => {
           arm('u')
         }
       },
@@ -928,24 +957,19 @@ export namespace N {
   [
     'a load progress cannot replace itself through this, its entry being frozen',
     async () => {
-      const source = `${OPTIONS_NET}import { nextTurn } from '${join(root, 'src', 'turn.ts').replaceAll('\\', '/')}'
-export const svc = forNet<Heard>()<{}, never, { X: { args: {}; answer: void; progress: number } }>()({
-  answers: {
-    X: async (_args, { progress }) => {
-      progress(1)
-      await new Promise<void>((resolve) => nextTurn(resolve))
-      progress(2)
-    },
-  },
-})
-export const g = forNet<Heard>()<Shape, never>()({
+      const source = `${OPTIONS_NET}export const g = state<Shape>()({
   initial: 'a',
   ${ARMS}
   loads: (load) => ({
-    x: load('svc', 'X', {
+    x: load({
+      work: async (_input: undefined, { progress }: { progress: (update: number) => void }) => {
+        progress(1)
+        await Promise.resolve()
+        progress(2)
+      },
       done: () => {},
       progress(this: { progress: unknown }) {
-        this.progress = (_updates: unknown, { arm }: Arming) => {
+        this.progress = (_update: unknown, { arm }: Arming) => {
           arm('u')
         }
       },
@@ -954,7 +978,7 @@ export const g = forNet<Heard>()<Shape, never>()({
   states: { a: {} },
 })
 `
-      read(await seen(source, { alongside: 'svc', events: [] }))
+      read(await seen(source, { events: [] }))
     },
   ],
   [
@@ -968,7 +992,7 @@ export const g = forNet<Heard>()<Shape, never>()({
     },
   ],
   [
-    'a state built through a let builder whose table builder writes this throws as it is built',
+    'a state built through a let builder whose table builder writes this changes the table as it is built',
     async () => {
       const source = `let b = state<Shape, { type: 'GO' }>()
 export const g = b({
@@ -980,12 +1004,11 @@ export const g = b({
       }, } },
 })
 `
-      const result = await seen(source)
-      unmade(result)
+      notDenied(await seen(source))
     },
   ],
   [
-    'a state built through a helper builder whose table builder writes this throws as it is built',
+    'a state built through a helper builder whose table builder writes this changes the table as it is built',
     async () => {
       const source = `const mk = () => state<Shape, { type: 'GO' }>()
 export const g = mk()({
@@ -997,28 +1020,27 @@ export const g = mk()({
       }, } },
 })
 `
-      const result = await seen(source)
-      unmade(result)
+      notDenied(await seen(source))
     },
   ],
   [
     'a timer whose expired writes its own entry through this throws, and expired is read as written',
     async () => {
-      const source = `type Timed = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+      const source = `type Timed = { states: { a: {}; b: {} } }
 export const g = state<Timed, { type: 'GO' }>()({
   initial: 'a',
   setup: ({ arm }) => {
     arm('t')
   },
-  arms: ({ single }) => ({
-    t: single({
+  arms: {
+    t: {
       after: 5,
       expired(this: unknown, { arm }) {
         ;(this as { expired: () => { at: 'b' } }).expired = () => ({ at: 'b' })
         arm('t')
       },
-    }),
-  }),
+    },
+  },
   states: { a: {}, b: {} },
 })
 `
@@ -1031,19 +1053,18 @@ export const g = state<Timed, { type: 'GO' }>()({
   [
     'a load whose args writes its own entry through this cannot change done, which is read as written',
     async () => {
-      const source = `import { forNet } from '${INDEX}'
-type LoadNet = { systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; surfaces: {}; views: {} }
-type Loaded = { states: { a: {}; b: {} } }
-export const g = forNet<LoadNet>()<Loaded, never>()({
+      const source = `type Loaded = { states: { a: {}; b: {} } }
+export const g = state<Loaded>()({
   initial: 'a',
   states: {
     a: {
       loads: (load) => ({
-        fetch: load('svc', 'PING', {
+        fetch: load({
           args(this: unknown) {
             ;(this as { done: () => { at: 'b' } }).done = () => ({ at: 'b' })
             return {}
           },
+          work: async () => 'pong',
           done: () => {},
         }),
       }),
@@ -1056,11 +1077,9 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
       try {
         const file = join(work, 'states.ts')
         writeFileSync(file, HEAD + source)
-        const graph = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
-          .get(file)
-          ?.at(-1)
+        const graph = analyseGraphs([file], { tsconfig }).get(file)?.at(-1)
         ok(graph, 'g is read')
-        // Under the contract `args` sees its entry frozen, so what it writes there throws and `done` is as written.
+        // `args` sees its entry frozen, so what it writes there throws and `done` is as written.
         strictEqual(graph.complete, true, messages(graph).join('; '))
         ok(messages(graph).includes('b is never entered'), messages(graph).join('; '))
       } finally {
@@ -1073,47 +1092,44 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
     async () => {
       const depth = 35
       const dag = Array.from({ length: depth }, (_, i) => `const f${i + 1} = cond ? f${i} : f${i}`).join('\n')
-      const before = `const cond = true\nconst f0 = (): void => {}\n${dag}`
+      const before = `const cond = true\nconst f0 = (): undefined => undefined\n${dag}`
       const { graph, armed } = await seen(twoSharing(`${V}, setup: f${depth}`, before), MOVE_THEN_GO)
       ok(!armed, 'the kernel does not arm u')
       ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
     },
   ],
   [
-    'a setup that writes its own table through g.def, with no spread, throws, and the table is read as written',
+    'a setup that writes its own table through g, with no spread, throws, and the table is read as written',
     async () => {
       const top = `\n  setup: () => {\n    ${armedThrough('g')}\n  },`
       readAndThrew(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top })))
     },
   ],
   [
-    'a write to g.def after g is made, with no spread, throws, and the table is read as written',
+    'a write to g after g is made, with no spread, throws, and the table is read as written',
     async () => {
       readAndThrew(await seen(`${stateWith(`{ on: { GO: ${QUIET} } }`)}${armedThrough('g')}\n`))
     },
   ],
   [
-    'a table builder read through a getter that writes its definition makes building throw',
+    'a table builder read through a getter that writes its definition changes the table as the state is built',
     async () => {
       const top = `\n  get loads() {\n    ;(this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU\n    return () => ({})\n  },`
-      unmade(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top })))
+      notDenied(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top })))
     },
   ],
   [
-    'a table builder method a spread brings cannot change the table it shares: building the state throws',
+    'a table builder method a spread brings changes the table it shares, being called before it is frozen',
     async () => {
-      const arms = `arms(this: unknown, { single }: { single: (o: { after: number }) => unknown }) {
+      const holds = `holds(this: unknown, _hold: unknown) {
     ;(this as Tabled).on.GO = armsInA
-    return { v: single({ after: 5 }) }
+    return {}
   }`
-      unmadeAndSays(
-        await seen(twoSharing('...builds', `const builds = { ${arms} }`), MOVE_THEN_GO),
-        'nothing arms u in a',
-      )
+      notDenied(await seen(twoSharing('...builds', `const builds = { ${holds} }`), MOVE_THEN_GO))
     },
   ],
   [
-    'a getter that writes a shared table as one state is frozen is outside the contract, and the inspector catches the timer it arms',
+    'a getter that writes a shared table as one state is built is outside the contract, and is read as typed',
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', states: { a: { ...sub, ${getter} } } })\n`
@@ -1121,7 +1137,7 @@ export const g = forNet<LoadNet>()<Loaded, never>()({
     },
   ],
   [
-    'a getter a spread source holds below itself runs as it is frozen, and changes the table it shares',
+    'a getter a spread source holds below itself runs as it is built, and changes the table it shares',
     async () => {
       const getter = `get z() {\n      const { on } = (this as { a: Tabled }).a\n      if (!Object.isFrozen(on)) on.GO = armsU\n      return {}\n    }`
       const source = `const sub = { states: { ${getter}, a: { on: { GO: ${QUIET} } } } }
@@ -1131,7 +1147,7 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
     },
   ],
   [
-    'a getter under a lying key that writes a shared table is outside the contract, and the inspector catches the timer it arms',
+    'a getter under a lying key that writes a shared table is outside the contract, and is read as typed',
     async () => {
       const getter = `get extra() {\n      ;(this as unknown as Tabled).on.GO = armsU\n      return 1\n    }`
       const first = `export const first = state<{ states: { a: {} } }>()({ initial: 'a', [keys.k]: { a: { ...sub, ${getter} } } })\n`
@@ -1139,9 +1155,9 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
     },
   ],
   [
-    'a starts builder runs as the state first starts, once its definition is frozen, so a write through this throws',
+    'a starts builder runs as the state is built, before its definition is frozen, so a write through this changes the table',
     async () => {
-      const source = `${CHILD}export const g = state<Starting, { type: 'GO' }>()({
+      const source = `${CHILD}export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ${ARMS}
   starts(start) {
@@ -1150,12 +1166,14 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
     } catch {
       wrote.threw = true
     }
-    return { kid: start(child) }
+    return { kid: start({ state: child }) }
   },
   states: { a: { on: { GO: ${QUIET} } } },
 })
 `
-      readAndThrew(await seen(source))
+      const result = await seen(source)
+      notDenied(result)
+      ok(!(result.mod.wrote as { threw: boolean }).threw, 'the write is made')
     },
   ],
 ])

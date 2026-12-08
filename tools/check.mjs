@@ -49,6 +49,9 @@ run('tools', ['--test', 'tools/*.test.mjs'], 'its cases pass')
 // The reference against the conformance suite
 run('conformance', ['--test', 'checks/**/*.test.mjs'], 'the reference does what every case says')
 
+// The graph analyser against what it is held to read
+run('graph', ['--test', 'checks/graph/*.test.mts'], 'the analyser reads what every case says')
+
 if (failed.length > 0) {
   console.error(`\n${failed.length} of the checks failed: ${failed.join(', ')}`)
   process.exit(1)

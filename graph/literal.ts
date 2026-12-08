@@ -362,31 +362,23 @@ const isStateObjectAt = (env: GraphEnv, cur: TS.Node, cache: SpreadCache, depth:
   return false
 }
 
-/** How much of a value the kernel freezes where it is handed it: `undefined` for all, `'in a definition'`, or `'not all'`. */
-type Frozen = 'in a definition' | 'not all' | undefined
+/** How much of a value the kernel freezes where it is handed it: `undefined` for all, or `'not all'`. */
+type Frozen = 'not all' | undefined
 
 /**
  * Whether the kernel leaves an object written out, or what is in it, as it is: one with a prototype given it is not
- * plain, and nothing is frozen under a symbol.
+ * plain. What is under any other key, a symbol's included, is frozen with it.
  */
-const isLeftUnfrozen = (env: GraphEnv, obj: TS.ObjectLiteralExpression): boolean => {
-  const { ts, checker } = env
-  return obj.properties.some((prop) => {
-    if (isNonComputedProtoProp(env, prop))
-      return unwrapTransparent(ts, (prop as TS.PropertyAssignment).initializer)!.kind !== ts.SyntaxKind.NullKeyword
-    return (
-      prop.name &&
-      ts.isComputedPropertyName(prop.name) &&
-      !real(env, checker.getTypeAtLocation(prop.name.expression)).every((m) =>
-        Boolean(m.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike)),
-      )
-    )
-  })
-}
+const isLeftUnfrozen = (env: GraphEnv, obj: TS.ObjectLiteralExpression): boolean =>
+  obj.properties.some(
+    (prop) =>
+      isNonComputedProtoProp(env, prop) &&
+      unwrapTransparent(env.ts, (prop as TS.PropertyAssignment).initializer)!.kind !== env.ts.SyntaxKind.NullKeyword,
+  )
 
 /**
- * How much the kernel freezes of what `value` makes, where it is handed it. It stops at what is frozen already, but for
- * a definition, which it freezes past that. What a helper makes is read in the helper's code.
+ * How much the kernel freezes of what `value` makes, where it is handed it. It freezes through what is frozen already,
+ * and stops at what is not plain. What a helper makes is read in the helper's code.
  */
 const frozenOf = (env: GraphEnv, value: TS.Node): Frozen => {
   const { ts, checker } = env
@@ -398,9 +390,7 @@ const frozenOf = (env: GraphEnv, value: TS.Node): Frozen => {
       found = 'not all'
       return
     }
-    if (isObjectFreeze(env, node)) {
-      if (found !== 'not all' && !isDeeplyFrozen(env, node)) found = 'in a definition'
-    } else if (ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node) && !isObjectFreeze(env, node)) {
       const made = checker.getResolvedSignature(node)!.declaration
       const body = (made as TS.FunctionLikeDeclaration | undefined)?.body
       if (body && !seen.has(body)) {
@@ -437,13 +427,17 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
   const { ts } = env
   if (of === 'not all') return false
   let cur = value
-  // Inside an `Object.freeze`, or frozen in part itself: what a handler returns is frozen on only to what is frozen
-  // already, so what is held there stays writable by whoever is handed the data. A definition is frozen past it.
-  let frozen = of === 'in a definition'
   for (;;) {
     const p = cur.parent as TS.Node | undefined
     if (!p) return false
     if (ts.isObjectLiteralExpression(cur) && isLeftUnfrozen(env, cur)) return false
+    // A state's builders are each called on the object they are written in, which holds what goes inside it.
+    if (
+      ts.isObjectLiteralExpression(cur) &&
+      isStateObject(env, cur, cache, depth) &&
+      !buildersLeaveAsWritten(env, cur, cache, depth)
+    )
+      return false
     if (
       ts.isSpreadElement(p) &&
       (!ts.isArrayLiteralExpression(p.parent) ||
@@ -468,7 +462,6 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
           (p.operatorToken.kind === ts.SyntaxKind.CommaToken && p.right === cur))) ||
       (ts.isCallExpression(p) && isObjectFreeze(env, p) && p.arguments[0] === cur)
     ) {
-      frozen ||= ts.isCallExpression(p)
       cur = p
       continue
     }
@@ -488,10 +481,7 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
     // Where it ends up.
     if (ts.isVariableDeclaration(p) && p.initializer === cur)
       return Boolean(
-        !frozen &&
-        ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const &&
-        depth < DEEPEST &&
-        isReadOnlyConst(env, p, cache, depth + 1),
+        ts.getCombinedNodeFlags(p) & ts.NodeFlags.Const && depth < DEEPEST && isReadOnlyConst(env, p, cache, depth + 1),
       )
     if (ts.isCallExpression(p) && p.arguments.includes(cur as TS.Expression))
       return (
@@ -501,9 +491,9 @@ const heldByKernel = (env: GraphEnv, value: TS.Node, cache: SpreadCache, depth: 
       )
     if (ts.isReturnStatement(p)) {
       const fn = enclosingFunction(ts, p)
-      return Boolean(fn && !frozen && returnsToKernel(env, fn, cache, depth))
+      return Boolean(fn && returnsToKernel(env, fn, cache, depth))
     }
-    if (ts.isArrowFunction(p) && p.body === cur) return !frozen && returnsToKernel(env, p, cache, depth)
+    if (ts.isArrowFunction(p) && p.body === cur) return returnsToKernel(env, p, cache, depth)
     return false
   }
 }
@@ -634,10 +624,38 @@ const ownCodeLeavesAsWritten = (
   })
 }
 
+/**
+ * Whether the builders an object written out holds leave it as written, where it is a definition or a state of one:
+ * each is called on the object, before it is frozen, so a builder that is not an arrow is handed it as `this`. A
+ * builder that may be any function, by a name or a spread, may write it.
+ */
+const buildersLeaveAsWritten = (
+  env: GraphEnv,
+  obj: TS.ObjectLiteralExpression,
+  cache: SpreadCache,
+  depth: number,
+): boolean => {
+  const { ts, checker } = env
+  return obj.properties.every((prop) => {
+    if (ts.isSpreadAssignment(prop))
+      return ![...BUILDER_TABLES].some((key) => checker.getTypeAtLocation(prop.expression).getProperty(key))
+    if (!prop.name || ts.isComputedPropertyName(prop.name) || !BUILDER_TABLES.has(propName(env, prop.name) ?? ''))
+      return true
+    if (ts.isMethodDeclaration(prop) || ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop))
+      return thisLeavesAsWritten(env, prop, cache, depth, obj)
+    if (!ts.isPropertyAssignment(prop)) return false
+    const value = unwrapTransparentOrFreeze(env, prop.initializer)
+    // A table written out, as `answers` may be, is no builder, and nothing is called on the object for it.
+    if (value && (ts.isArrowFunction(value) || ts.isObjectLiteralExpression(value))) return true
+    if (value && ts.isFunctionExpression(value)) return thisLeavesAsWritten(env, value, cache, depth, obj)
+    return false
+  })
+}
+
 /** Whether every `this` and `super` of a function written in an object (not one of a function inside it) leaves it as written. */
 const thisLeavesAsWritten = (
   env: GraphEnv,
-  fn: TS.AccessorDeclaration,
+  fn: TS.FunctionLikeDeclaration,
   cache: SpreadCache,
   depth: number,
   made: TS.Node,

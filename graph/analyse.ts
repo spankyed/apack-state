@@ -423,7 +423,7 @@ const analyseState = (
       else uncertain.delete(msg)
     }
   }
-  const nudges = createNudgeCollector(env, library)
+  const nudges = createNudgeCollector(env)
   const stateNodes = new Map<string, TS.Node>()
   const timerNodes = new Map<string, TS.Node>()
 
@@ -672,7 +672,7 @@ const analyseState = (
    * Reads a static target ref from a `tell`/`ask` target argument: a name (`'ref'`), or a peer's (`{ peer: 'ref' }`).
    * Respects `overwrittenByUnread` on object literals.
    */
-  const staticTargetOf = (node: TS.Node): { readonly target: string; readonly kind: 'system' } | undefined => {
+  const staticTargetOf = (node: TS.Node): { readonly target: string; readonly kind: 'system' | 'peer' } | undefined => {
     const str = staticString(node)
     if (str !== undefined) return { target: str, kind: 'system' }
     const unwrapped = unwrapTransparentOrFreeze(env, node)
@@ -682,13 +682,13 @@ const analyseState = (
       if (peerProp) {
         if (peerProp.overwrittenByUnread || peerProp.entry.kind !== 'prop') return undefined
         const peer = staticString(propValue(peerProp.entry.node))
-        return peer !== undefined ? { target: peer, kind: 'system' } : undefined
+        return peer !== undefined ? { target: peer, kind: 'peer' } : undefined
       }
     }
     const peerProp = checker.getTypeAtLocation(node).getProperty('peer')
     if (peerProp) {
       const peer = singleStringLiteral(typeOf(env, peerProp))
-      return peer !== undefined ? { target: peer, kind: 'system' } : undefined
+      return peer !== undefined ? { target: peer, kind: 'peer' } : undefined
     }
     return undefined
   }
@@ -957,7 +957,7 @@ const analyseState = (
           edges.push({
             kind: verb,
             ...(resolved !== undefined ? { target: resolved.target } : {}),
-            targetKind: 'system',
+            targetKind: resolved?.kind ?? (checker.getTypeAtLocation(target).getProperty('peer') ? 'peer' : 'system'),
             ...(edgeName !== undefined ? { name: edgeName } : {}),
             fromState: at.state,
             ...(fromAsk !== undefined ? { fromAsk } : {}),
@@ -1184,7 +1184,7 @@ const analyseState = (
       const kinds = real(env, typeOf(env, property))
       const type = kinds[0]
       if (!type) continue
-      const heard = HEARD[property.name]
+      const heard = Object.hasOwn(HEARD, property.name) ? HEARD[property.name] : undefined
       if (heard) {
         for (const entry of entriesOf(type))
           for (const each of heard) heardByType.push({ path, on: `${entry} (${each})`, table: property.name })
@@ -1471,62 +1471,6 @@ const analyseState = (
     const [only, ...more] = heldTypes(node)
     return only?.isNumberLiteral() && !more.length ? only.value : undefined
   }
-  const formatMs = (expr: TS.Node): string => {
-    const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
-    const ms = numberOf(inner)
-    return ms === undefined ? shown(inner) : `${ms}ms`
-  }
-  /** What a `first` that may be any of `types` does, when all of them do the same: one not given asks at once. */
-  const firstOfType = (types: readonly TS.Type[]): 'after' | 'immediately' | undefined => {
-    const does = new Set<string>()
-    for (const m of types) {
-      if (m.flags & ts.TypeFlags.Undefined) does.add('immediately')
-      else if (m.isStringLiteral() && (m.value === 'after' || m.value === 'immediately')) does.add(m.value)
-      else return undefined
-    }
-    return does.size === 1 ? (does.has('after') ? 'after' : 'immediately') : undefined
-  }
-  /** What a written `first` does, when it is certain: one read through a getter may be anything. */
-  const firstOfEntry = (entry: FlattenedEntry): 'after' | 'immediately' | undefined => {
-    if (entry.kind !== 'prop') return undefined
-    const raw = propValue(entry.node)!
-    return firstOfType(heldTypes(unwrapTransparentOrFreeze(env, raw) ?? raw))
-  }
-  /**
-   * What `every` polls as: its `ms` and `first` where each is certain, and the expression where either is not. An
-   * object is read where it is written, in place or through `const`s nothing writes to, and never off its type alone.
-   */
-  const formatEvery = (expr: TS.Node): string => {
-    const inner = unwrapTransparentOrFreeze(env, expr) ?? expr
-    const written = literalOf(env, inner, spreadCache)
-    if (written && ts.isObjectLiteralExpression(written)) {
-      const everyEntries = flattenObjectLiteral(env, written, spreadCache)
-      const msFound = findFlattenedOption(everyEntries, 'ms')
-      const firstFound = findFlattenedOption(everyEntries, 'first')
-      const msEntry = msFound && !msFound.overwrittenByUnread ? msFound.entry : undefined
-      // A `first` not written may be in what could not be read, and one written may be written over by it.
-      const first = !firstFound
-        ? everyEntries.some((item) => item.kind === 'unread')
-          ? undefined
-          : 'immediately'
-        : firstFound.overwrittenByUnread
-          ? undefined
-          : firstOfEntry(firstFound.entry)
-      if (!first) return `every ${shown(inner)}`
-      // Through a const, an `ms` is said only where it is a number: what it is written as means nothing here.
-      const msLabel = !msEntry
-        ? shown(inner)
-        : msEntry.kind === 'accessor' || (msEntry.kind === 'prop' && ts.isMethodDeclaration(msEntry.node))
-          ? written === inner
-            ? nodeText(ts, msEntry.node.name)
-            : shown(inner)
-          : written === inner || numberOf(propValue(msEntry.node)!) !== undefined
-            ? formatMs(propValue(msEntry.node)!)
-            : shown(inner)
-      return `every ${msLabel}${first === 'after' ? ', first after' : ''}`
-    }
-    return `every ${formatMs(inner)}`
-  }
   /**
    * An option of a table entry: the entry written for it, or `'?'` where one written may be written over by an entry
    * after it that could not be read (a spread, a name worked out), which a label then does not say it is.
@@ -1537,22 +1481,7 @@ const analyseState = (
   }
   /** Whether an entry of options could not be read, and may put any option there. */
   const anyUnread = (entries: readonly FlattenedEntry[]): boolean => entries.some((item) => item.kind === 'unread')
-  /**
-   * What `every` polls as, where it is read as written: not where a getter beside it in the options (`besideGetter`) runs
-   * as the entry is frozen, before the state starts, and may write what is under it.
-   */
-  const readEveryLabel = (everyFound: FlattenedEntry | '?' | undefined, besideGetter = false): string | undefined => {
-    if (!everyFound) return undefined
-    if (everyFound === '?') return 'every ?'
-    const item = everyFound
-    if (item.kind === 'accessor' || (item.kind === 'prop' && ts.isMethodDeclaration(item.node)))
-      return `every ${nodeText(ts, item.node.name)}`
-    const raw = unwrapTransparentOrFreeze(env, propValue(item.node))
-    if (!raw || isNothing(raw)) return undefined
-    return besideGetter ? `every ${shown(raw)}` : formatEvery(raw)
-  }
-
-  /** What `from` names, where it is read as written: not where a getter beside it may write it (`readEveryLabel`). */
+  /** What `from` names, where it is read as written: not where a getter beside it may write it. */
   const readFromLabel = (
     fromFound: FlattenedEntry | '?' | undefined,
     ownerLabel: string,
@@ -1825,27 +1754,15 @@ const analyseState = (
     const helper = helperOf(call.expression)
     // The fields it is asked from, where it names any: `from []` names none, which is as good as leaving it out.
     const fromOption = name === 'calls' || name === 'holds' || ownWork ? undefined : optionOf(entries, 'from')
-    const everyOption = name === 'loads' ? optionOf(entries, 'every') : undefined
     const whenPendingOption = name === 'calls' && helper !== 'many' ? optionOf(entries, 'whenPending') : undefined
     const concurrencyOption =
-      name === 'calls'
-        ? helper === 'each' || helper === 'many'
-          ? optionOf(entries, 'concurrency')
-          : undefined
-        : name === 'loads' && (eachKey || eachOption === '?' || (!eachOption && anyUnread(entries)))
-          ? optionOf(entries, 'concurrency')
-          : undefined
+      name === 'calls' && (helper === 'each' || helper === 'many') ? optionOf(entries, 'concurrency') : undefined
     const named = readFromLabel(fromOption, entryLabel, hasAccessor)
-    const interval = readEveryLabel(everyOption, hasAccessor)
     const concurrency = readConcurrencyLabel(concurrencyOption, hasAccessor)
-    const hasUnknownOption =
-      eachOption === '?' || fromOption === '?' || everyOption === '?' || concurrencyOption === '?'
-    const parts = [
-      eachOption === '?' ? 'each ?' : eachKey ? `each ${nodeText(ts, eachKey)}` : undefined,
-      named,
-      interval,
-      concurrency,
-    ].filter((part): part is string => part !== undefined)
+    const hasUnknownOption = eachOption === '?' || fromOption === '?'
+    const parts = [eachOption === '?' ? 'each ?' : eachKey ? `each ${nodeText(ts, eachKey)}` : undefined, named].filter(
+      (part): part is string => part !== undefined,
+    )
     const depends =
       name === 'calls'
         ? [
@@ -1881,7 +1798,10 @@ const analyseState = (
             : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`
     const detail = [what, depends].filter(Boolean).join(', ')
     if (name === 'follows' || !own) {
-      const edgeTarget = name === 'follows' ? feature && staticString(feature) : staticString(first)
+      const asked = name === 'follows' || !first ? undefined : staticTargetOf(first)
+      const edgeTarget = name === 'follows' ? feature && staticString(feature) : asked?.target
+      const askedKind =
+        asked?.kind ?? (first && checker.getTypeAtLocation(first).getProperty('peer') ? 'peer' : 'system')
       const edgeName = name === 'follows' ? view && staticString(view) : staticString(second)
       const doneEntry = name === 'follows' ? undefined : findFlattenedOption(entries, 'done')
       const handledRefusals =
@@ -1891,7 +1811,7 @@ const analyseState = (
       edges.push({
         kind: name === 'follows' ? 'follow' : name === 'loads' ? 'load' : 'call',
         ...(edgeTarget !== undefined ? { target: edgeTarget } : {}),
-        ...(name !== 'follows' ? { targetKind: 'system' as const } : {}),
+        ...(name !== 'follows' ? { targetKind: askedKind } : {}),
         ...(edgeName !== undefined ? { name: edgeName } : {}),
         fromState: path,
         ...(handledRefusals !== undefined ? { handledRefusals } : {}),
@@ -1966,8 +1886,10 @@ const analyseState = (
   /** A state's `arms`, a table of its timers by name, each written out as an object or named. */
   const readArmsTable = (made: TS.Node | undefined, property: TS.Node, path: string): void => {
     const unplaced = someExpiredIn(path)
+    // What could not be read may name a timer the type does not, whose expired may go anywhere while it is active.
     const unreadTimers = (): void => {
       for (const timer of declaredTimers) if (timer.within === path) unreadHandler(expiredOf(timer.key))
+      unreadHandler(unplaced, where(path, 'arms'))
     }
     if (!made || !ts.isObjectLiteralExpression(made)) {
       noteUncertain(`could not statically read ${where(path, 'arms')}`, made ?? property)
@@ -1985,6 +1907,15 @@ const analyseState = (
         continue
       }
       timerNodes.set(timerKey(path, item.name), item.node.name)
+      // A timer written where the definition's type names none (a spread of `any` beside it makes that type `any`)
+      // is declared by what is written.
+      if (!byTimerKey.has(timerKey(path, item.name))) {
+        const entry: TimerEntry = { key: timerKey(path, item.name), name: item.name, within: path }
+        // In the place of its state among the states the shape declares, as the type would have put it.
+        const later = declaredTimers.findIndex((timer) => declared.indexOf(timer.within) > declared.indexOf(path))
+        declaredTimers.splice(later < 0 ? declaredTimers.length : later, 0, entry)
+        byTimerKey.set(entry.key, entry)
+      }
       const expired = byTimerKey.has(timerKey(path, item.name)) ? expiredOf(timerKey(path, item.name)) : unplaced
       if (item.kind === 'accessor' || !ts.isPropertyAssignment(item.node)) {
         noteUncertain(`could not statically read ${where(path, `arms.${item.name}`)}`, item.node)

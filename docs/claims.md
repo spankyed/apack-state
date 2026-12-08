@@ -17,7 +17,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | 3 | Models | 24 | 24 |
 | 4 | The kernel and the simulated host | 79 | 79 |
 | 5 | The runtime | 10 | 10 |
-| 6 | apack moves | 0 | 0 |
+| 6 | apack moves | 10 | 10 |
 
 ## Kinds of evidence
 
@@ -29,6 +29,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | model | A small system on a model host, run under every order its parts can land in | `models/` |
 | differential | The host on simulated ports under every order, and the kernel held to the reference on programs drawn from a seed | `checks/differential/` |
 | real | The runtime on a real store, clock or transport | `checks/real/` |
+| graph | The graph analyser reading a definition without running it, set beside the reference running it where that says more | `checks/graph/` |
 
 ## A step
 
@@ -218,3 +219,18 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | Claim | Says | From | Evidence |
 |---|---|---|---|
 | `schedule.owes-one-run` | A schedule that is paused owes at most one run for each trigger when it resumes. | settled-writes RFC §11.4 | proposed: Decided as a rule and not scheduled. |
+
+## The graph analyser
+
+| Claim | Says | From | Evidence |
+|---|---|---|---|
+| `graph.found-by-type` | A definition is found by its type, the `State` the door’s `state` and `stateIn` give, however the call that makes it is written: through an alias, a factory or a builder held in a variable. A call is not found by its name. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-check.test.mts` |
+| `graph.complete-names-every-move` | A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-oracle.test.mts`, `checks/graph/inspect-graph.test.mts` |
+| `graph.unread-is-said` | What the analyser cannot read it says it could not, as a finding where it is, and the graph is then not complete. What that hides is what it could do from where it is, and nothing else. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-completeness.test.mts` |
+| `graph.dead-is-said` | A state nothing can enter and a timer nothing arms are each said, once, by what makes them so, and what is dead only because of it is said with it. Where a complete graph says so, the kernel running the program does not enter the state or arm the timer. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-check.test.mts`, `checks/graph/graph-oracle.test.mts` |
+| `graph.reaches` | Who a definition reaches is read from its handlers and its work: a tell to a system, to a peer or to a child, an ask that work makes, a reload, an arm and a disarm, each naming who or what it reaches. A call of something else is not one of them. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-check.test.mts` |
+| `graph.ask-cycles` | Composed, a cycle of asks between systems is a defect that names each ask in it where it is written. Asks that meet without a cycle are not one, and nor is a cycle through a state that cannot be entered. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-compose.test.mts` |
+| `graph.peers-resolve` | Composed, a tell to a peer reaches the state of that name on the other side: from a backend the window state wired as `surface:<name>`, and from a window the backend wired as `<name>`. A peer that no state is wired as is not said to be missing. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-compose.test.mts` |
+| `graph.typescript-range` | The analyser reads with the compiler API of a TypeScript from 5.7 up to 7: it passes over one that has none, refuses, naming what it found, where none it can use resolves, and refuses a program made by a TypeScript other than the one it loaded. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-cli.test.mts` |
+| `graph.exits` | The command fails under `--check` only for a defect, and under `--strict` for a defect, what is uncertain, a graph that is not complete, a definition skipped and a file with none. An advisory fails neither. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-cli.test.mts`, `checks/graph/graph-nudges.test.mts` |
+| `graph.skipped-is-said` | A definition that a `@ts-expect-error` over it or over one of its fields leaves unchecked is not read, and is said to be skipped, to `onSkipped` and on the command’s standard error. One inside a handler’s body or in prose skips nothing. | docs/design.md, The graph analyser | graph, by stage 6: `checks/graph/graph-cli.test.mts` |

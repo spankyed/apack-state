@@ -1,14 +1,14 @@
-// Fixture for `checks/graph-check.mts`: states built with non-`state` aliases (`hostState`, inline `forNet<Net>()`,
-// and bare `state()` with inferred shape) must all be discovered by their resolved `State<...>` return type.
-import { forNet, state } from '../../src/index.ts'
+// States built through aliases of the door (`hostState`, an inline `stateIn<Net>()`, and a bare `state()` whose shape
+// is inferred), each found by the type it resolves to, a `State<...>`.
+import { stateIn, state } from '../../../package/index.ts'
 
 type HostNet = {
-  systems: { 'host/settings': { events: { type: 'RELOAD' }; asks: { GET: { args: {}; answer: string } } } }
-  surfaces: {}
+  here: { 'host/settings': { events: { type: 'RELOAD' }; asks: { GET: { args: {}; answer: string } } } }
+  peers: {}
   views: {}
 }
 
-const hostState = forNet<HostNet>()
+const hostState = stateIn<HostNet>()
 
 type SettingsShape = {
   data: { theme: string }
@@ -26,7 +26,7 @@ export const settings = hostState<SettingsShape, { type: 'SAVE' }, { GET: { args
 })
 
 type InlineShape = { data: { n: number } }
-export const inlineNet = forNet<HostNet>()<InlineShape, { type: 'PING' }>()({
+export const inlineNet = stateIn<HostNet>()<InlineShape, { type: 'PING' }>()({
   data: { n: 0 },
   on: {
     PING: (_, { tell }) => {

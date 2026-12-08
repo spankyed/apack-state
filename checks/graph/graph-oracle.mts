@@ -1,29 +1,30 @@
-// Programs written from a seed, for `checks/graph-oracle-check.mts` to hold the graph analyser to the kernel: each is a
-// state `g` whose `initial`, whose `GO` handler's move, or whose `GO` handler's `arm` takes a name through a chain of
-// constructs drawn from the grammar below. The same seed writes the same program.
+// Programs written from a seed, for `checks/graph/graph-oracle.test.mts` to hold the graph analyser to the kernel: each
+// is a state `g` whose `initial`, whose `GO` handler's move, or whose `GO` handler's `arm` takes a name through a chain
+// of constructs drawn from the grammar below. The same seed writes the same program.
 //
 // The grammar is split by the analyser's contract: it is held to be complete where a program's values are what their
 // declared types say. The honest grammar (`generate(seed, true)`) is every construct that keeps them so; `LIES` are the
 // ones that do not (a cast that lies, `any`, a write through a wider name or one that contradicts the type, `eval`, a
-// Proxy, `this` written under another type, a `var` read with `!` past a block that may not have assigned it), which
-// only the inspector is held to catch, as the kernel runs them.
+// Proxy, `this` written under another type, a `var` read with `!` past a block that may not have assigned it), which the
+// analyser is not held to read as they run.
 //
 // A program is a tree, and the tree is what is written and what is shrunk: `shrinkSteps` gives each tree one step
 // smaller (a node replaced by one of its own, a variant by the plainest, a leaf by a plainer leaf), and `classOf` names
 // a tree by its constructs alone, without the names it moves to, so that two seeds that fail the same way are one class.
 //
-// `examine` writes each program to a file of its own, compiles them under the repository's tsconfig, reads them with
-// the analyser in strict mode and runs each on the kernel; `shrink` makes each failing one as small as still fails.
+// `examine` writes each program to a file of its own, compiles them under the fixtures' tsconfig, reads them with the
+// analyser in strict mode and runs each on the reference kernel; `shrink` makes each failing one as small as still
+// fails.
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import ts from 'typescript'
-import type { StateGraph } from '../src/graph.ts'
-import { createInspector } from '../src/inspect.ts'
-import { system } from '../src/kernel.ts'
+import ts from 'typescript-6'
+import type { Def } from '../../contract/index.ts'
+import type { StateGraph } from '../../graph/index.ts'
 import { analyseGraphs } from './analyser.mts'
+import { drive, root, tsconfig } from './graph-helpers.mts'
 
 /** What the program's name reaches: the state `g` starts at, where `GO` moves it, or the timer `GO` arms. */
 export const SINKS = ['initial', 'move', 'arm'] as const
@@ -136,7 +137,10 @@ export const GRAMMAR: Readonly<Record<string, Construct>> = {
   resultLyingWrite: { sort: 'R', kids: ['R'], variants: 5, lies: true, local: true, weight: 1 },
   resultClass: { sort: 'R', kids: ['S'], variants: 2, weight: 0.7 },
 }
-/** How `GO`'s handler is put in place: how many handlers each way writes, and how often it is drawn. */
+/**
+ * How `GO`'s handler is put in place: how many handlers each way writes, and how often it is drawn. None reads it
+ * through a getter: the kernel defines no definition that does.
+ */
 export const INSTALLS: Readonly<Record<string, { readonly handlers: number; readonly weight: number }>> = {
   root: { handlers: 1, weight: 3 },
   state: { handlers: 1, weight: 2 },
@@ -145,14 +149,10 @@ export const INSTALLS: Readonly<Record<string, { readonly handlers: number; read
   spreadOn: { handlers: 1, weight: 1.5 },
   spreadDefinition: { handlers: 1, weight: 1 },
   replaced: { handlers: 2, weight: 1 },
-  getterOn: { handlers: 1, weight: 0.4 },
   tableOn: { handlers: 2, weight: 0.4 },
 }
 
-/**
- * The constructs, by variant, that make a value other than its declared type says: outside what the analyser is held
- * to, and caught as the kernel runs them by `createInspector({ graphs })`.
- */
+/** The constructs, by variant, that make a value other than its declared type says: outside what the analyser is held to. */
 export const LIES: Readonly<Record<string, (variant: number) => boolean>> = {
   lie: () => true,
   any: () => true,
@@ -834,12 +834,6 @@ export const write = (program: Program, index: string): string => {
         a = `{ ...${name} }`
         break
       }
-      case 'getterOn': {
-        const name = w.fresh('onGo')
-        w.top.push(`const ${name} = ${go}`)
-        fields.push(`on: { get GO() { return ${name} } }`)
-        break
-      }
       case 'tableOn': {
         const name = w.fresh('handlers')
         w.top.push(`const ${name} = { x: ${go}, y: ${h[1]!.expr} }`)
@@ -849,14 +843,14 @@ export const write = (program: Program, index: string): string => {
     }
   }
   fields.push(
-    `arms: ({ single }) => ({ u: single({ after: 5 }), v: single({ after: 5 }) })`,
+    `arms: { u: { after: 5, expired: () => undefined }, v: { after: 5, expired: () => undefined } }`,
     `states: { a: ${a}, b: {}, c: {} }`,
   )
   return `import { state } from '${index}'
-import type { EventScope, Net } from '${index}'
-type S = { data: { k: 'x' | 'y'; f: boolean }; arms: { u: 'single'; v: 'single' }; states: { a: {}; b: {}; c: {} } }
+import type { Scope as Scoped } from '${index}'
+type S = { data: { k: 'x' | 'y'; f: boolean }; states: { a: {}; b: {}; c: {} } }
 type E = { type: 'GO' }
-type Scope = EventScope<S, 'a', E, Net>
+type Scope = Scoped<S, '', E, never>
 ${w.top.map(statement).join('\n')}
 export const g = state<S, E>()({
   ${first}${fields.join(',\n  ')},
@@ -979,28 +973,22 @@ export const lighter = (a: Program, b: Program): boolean => {
   return false
 }
 
-const root = join(import.meta.dirname, '..')
-const INDEX = join(root, 'src', 'index.ts').replaceAll('\\', '/')
-const TSCONFIG = join(root, 'tsconfig.json')
+const INDEX = join(root, 'package', 'index.ts').replaceAll('\\', '/')
 /**
  * How many programs one reading takes: TypeScript checks them as one program, and the analyser reads them as one, so
  * a reading costs what making a program costs once and what reading each costs for each. The most a reading spends is
  * a small part of `CPU_CEILING_MS` on the slowest runner the suite runs on.
  */
 export const READING = 100
-/** More steps than this in one program is a kernel that does not come to rest. */
-const LIMIT = 10_000
 
 /**
- * Where the kernel put a program's state, whether `GO` moved it (a move to where it was is a move), which of its timers
- * it has armed, and each placement, move or timer armed the inspector, given the graph read, said the graph does not
- * name (`from on to`: ` (start) b`, `a GO b`, `a (arm) u`).
+ * Where the kernel put a program's state, whether `GO` moved it (a move to where it was is a move), and which of its
+ * timers it has armed.
  */
 export interface Went {
   readonly at: string
   readonly moved: boolean
   readonly armed: readonly string[]
-  readonly undeclared: readonly string[]
 }
 /** What the kernel did with a program, or why it refused: it would not start it, or said something went wrong. */
 type Ran = Went | { readonly refused: string }
@@ -1019,18 +1007,12 @@ export type Seen =
 /** Whether what became of a program is a failure of the analyser: it threw, or its graph does not name what ran. */
 export const fails = (seen: Seen): boolean => seen.kind === 'analyser threw' || (seen.kind === 'read' && !!seen.unsound)
 /**
- * Whether a graph that does not name what ran was caught doing so as it ran: the inspector given it said the kernel
- * did what the graph missed, the placement, move or timer armed it names (`Unsound.report`), and not merely something.
+ * The kernel refusing a name a program gave it, which is the one refusal a program the grammar writes may come to: what
+ * `initial` gave is no state's name, what a handler gave is no state's, or what it armed is no timer's. Anything else
+ * the kernel says is a program that never reached what the graph says of it.
  */
-export const caught = (seen: Seen): boolean =>
-  seen.kind === 'read' && !!seen.unsound && seen.ran.undeclared.some((said) => said.endsWith(seen.unsound!.report))
-/**
- * The kernel refusing a state a program gave it, which is the one refusal a program the grammar writes may come to: what
- * `initial` gave is no name, or what a handler gave is no state's. Anything else the kernel says is a program that never
- * reached what the graph says of it.
- */
-export const KERNEL_REFUSED_THE_STATE =
-  /^(?:Error: )?g (?:initial returned a non-string value|has no state \S* to (?:start at|go to))$/
+export const KERNEL_REFUSED_THE_NAME =
+  /^g: .*(?:g has no state \S+|g starts in .*, which is not one of its states|no timer \S+ is declared on it or above it)$/
 
 /** An analyser: `analyseGraphs`, or another to set beside it. */
 export type Analyser = (
@@ -1040,7 +1022,7 @@ export type Analyser = (
 
 /** What the analyser reads of each file, read together; where that throws, each alone, saying which throw and why. */
 const readEach = (files: readonly string[], analyse: Analyser): Map<string, readonly StateGraph[] | Error> => {
-  const options = { tsconfig: TSCONFIG, strict: true }
+  const options = { tsconfig, strict: true }
   try {
     return new Map(analyse(files, options))
   } catch {
@@ -1056,46 +1038,21 @@ const readEach = (files: readonly string[], analyse: Analyser): Map<string, read
   }
 }
 
-/**
- * Runs `g` on the kernel under `createInspector({ graphs })` given the graph read of it: started, sent `GO` unless what
- * it reaches is where it starts, and read.
- */
-const runOn = async (file: string, sink: Sink, graph: StateGraph): Promise<Ran> => {
+/** Runs `g` on the reference kernel, its clock never moving: started, sent `GO` unless what it reaches is where it starts, and read. */
+const runOn = async (file: string, sink: Sink): Promise<Ran> => {
   // A program that does not load is a generator to fix, as one that does not compile is.
-  const g = ((await import(pathToFileURL(file).href)) as { g: unknown }).g
-  const undeclared: string[] = []
-  const said: string[] = []
-  let sent = false
-  let moved = false
-  const inspector = createInspector({
-    graphs: { g: graph },
-    onUndeclared: (move) => void undeclared.push(`${move.from} ${move.on} ${move.to}`),
-  })
-  const sys = system({
-    side: 'backend',
-    limit: LIMIT,
-    clock: { now: () => 0, after: () => () => {} },
-    ...inspector.hooks('one', {
-      onDefect: (defect) => void said.push(defect.message),
-      log: (step) => void (moved ||= sent && step.changed['g']?.moved === true),
-    }),
-  })
-  try {
-    const h = sys.start('g', g as never)
-    sent = true
-    if (sink !== 'initial') sys.send(h, { type: 'GO' } as never)
-    if (said.length) return { refused: said.join('; ') }
-    const read = sys.read(h) as unknown as { at: unknown; armed: Record<string, unknown> }
-    return {
-      at: String(read.at),
-      moved,
-      armed: Object.keys(read.armed).filter((name) => read.armed[name] === true),
-      undeclared,
-    }
-  } catch (error) {
-    return { refused: String(error) }
-  } finally {
-    sys.stop()
+  const g = ((await import(pathToFileURL(file).href)) as { g: Def }).g
+  const kernel = drive()
+  kernel.step({ kind: 'start', ref: 'g', state: g })
+  const started = kernel.logs.length
+  if (sink !== 'initial') kernel.step({ kind: 'event', to: 'g', event: { type: 'GO' } })
+  if (kernel.defects.length) return { refused: kernel.defects.join('; ') }
+  const at = kernel.at('g')
+  if (at === undefined) return { refused: 'g is not running' }
+  return {
+    at,
+    moved: kernel.logs.slice(started).some((step) => step.changed['g']?.moved === true),
+    armed: kernel.armed(),
   }
 }
 
@@ -1124,48 +1081,43 @@ export const deniedIn = (
 const armedIn = (graph: StateGraph): string[] => graph.arms.map((entry) => entry.name)
 
 /**
- * Where the graph does not name what the kernel did: what is wrong, said, and the end of what the inspector reports of
- * it (` (start) b`, ` GO b`, ` (arm) u`); or nothing, where the graph names it all. A move back to where it was is a
- * move, and is held as any other is.
+ * Where the graph does not name what the kernel did: what is wrong, said; or nothing, where the graph names it all. A
+ * move back to where it was is a move, and is held as any other is.
  */
 export interface Unsound {
   readonly said: string
-  readonly report: string
 }
 export const unsoundness = (program: Program, graph: StateGraph, ran: Went): Unsound | undefined => {
   const denied = deniedIn(graph)
   if (program.sink === 'initial') {
     const read = graph.initials['']
-    const report = ` (start) ${ran.at}`
     if (denied.states.has(ran.at))
-      return { said: `the kernel starts at ${ran.at}, which the graph says is never entered`, report }
+      return { said: `the kernel starts at ${ran.at}, which the graph says is never entered` }
     if (graph.complete && read !== 'any' && !read?.includes(ran.at))
-      return { said: `complete, reads initial ${JSON.stringify(read)}, the kernel starts at ${ran.at}`, report }
+      return { said: `complete, reads initial ${JSON.stringify(read)}, the kernel starts at ${ran.at}` }
     return undefined
   }
   if (program.sink === 'move') {
     if (!ran.moved) return undefined
-    const report = ` GO ${ran.at}`
     if (denied.states.has(ran.at))
-      return { said: `GO moves the kernel to ${ran.at}, which the graph says is never entered`, report }
+      return { said: `GO moves the kernel to ${ran.at}, which the graph says is never entered` }
     const to = graph.moves.filter((m) => m.on === 'GO').flatMap((m) => m.to)
     if (graph.complete && !to.includes(ran.at))
-      return { said: `complete, reads GO → ${JSON.stringify(to)}, the kernel moved to ${ran.at}`, report }
+      return { said: `complete, reads GO → ${JSON.stringify(to)}, the kernel moved to ${ran.at}` }
     return undefined
   }
   for (const name of ran.armed) {
-    const report = ` (arm) ${name}`
-    if (denied.timers.has(name)) return { said: `GO arms ${name}, which the graph says nothing arms`, report }
+    if (denied.timers.has(name)) return { said: `GO arms ${name}, which the graph says nothing arms` }
     if (graph.complete && !armedIn(graph).includes(name))
-      return { said: `complete, reads arms ${JSON.stringify(armedIn(graph))}, the kernel armed ${name}`, report }
+      return { said: `complete, reads arms ${JSON.stringify(armedIn(graph))}, the kernel armed ${name}` }
   }
   return undefined
 }
 
-/** The diagnostics TypeScript gives each file under the repository's tsconfig, said in a line each. */
+/** The diagnostics TypeScript gives each file under the fixtures' tsconfig, said in a line each. */
 const compile = (files: readonly string[]): ReadonlyMap<string, string> => {
   const parsed = ts.getParsedCommandLineOfConfigFile(
-    TSCONFIG,
+    tsconfig,
     {},
     {
       ...ts.sys,
@@ -1174,7 +1126,8 @@ const compile = (files: readonly string[]): ReadonlyMap<string, string> => {
       },
     },
   )!
-  const program = ts.createProgram(files, { ...parsed.options, noEmit: true })
+  // A program imports the package by its path, which nothing emits.
+  const program = ts.createProgram(files, { ...parsed.options, noEmit: true, rewriteRelativeImportExtensions: false })
   const out = new Map<string, string>()
   for (const file of files) {
     const source = program.getSourceFile(file)!
@@ -1224,7 +1177,7 @@ export const examine = async (programs: readonly Program[], analyse: Analyser = 
         throw new Error(
           `the analyser read ${read.length} states in a program that declares one:\n${write(programs[i]!, INDEX)}`,
         )
-      const ran = await runOn(file, programs[i]!.sink, read[0]!)
+      const ran = await runOn(file, programs[i]!.sink)
       if ('refused' in ran) seen.push({ kind: 'refused', why: ran.refused })
       else seen.push({ kind: 'read', graph: read[0]!, ran, unsound: unsoundness(programs[i]!, read[0]!, ran) })
     }

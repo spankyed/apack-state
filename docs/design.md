@@ -37,6 +37,8 @@ must or must not compile through it (`type-tests/`), exemplars (`exemplars/`), w
 the reference, the host (`host/`), the simulated ports (`sim/`), and the models (`models/`), which `checks/models/`
 runs on the two. [What the contract has so far](#what-the-contract-has-so-far) is what the first three cover,
 [the door and the exemplars](#the-door-and-the-exemplars) the next three, and [the models](#the-models) the rest.
+The graph analyser (`graph/`), which `checks/graph/` runs, is a layer that sees none of them:
+[the graph analyser](#the-graph-analyser).
 
 ## The configuration
 
@@ -515,6 +517,84 @@ and at rest, and a failure names the order that broke it.
 - **Every order is run, with no reduction**: nothing in a model is marked as tracked, so the search is the plain one.
   A model is kept small enough for that, and one that ran a single order is refused by its check.
 
+## The graph analyser
+
+`@apackdev/state/graph` (`graph/`, and the `apack-state-graph` command) reads a definition off its source with the
+TypeScript checker and never runs it. For each definition it says where it starts, every move each of its handlers
+can make and what began it, the timers it declares and who arms them, the children it starts, who it reaches, what is
+dead, and what it could not read. Composed, the graphs of several files say the cycles of asks between systems, an
+event or ask taken only in a state that cannot be entered, a refusal an asker does not handle, and, when asked, a
+system told or asked that is not in the set and an event or ask no state in it sends. apack's pack validators are
+built on it.
+
+It is a layer that sees none of the others: it imports Node and `typescript`, and reads the door only as the types a
+program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7, a peer
+dependency, since TypeScript 7 has none. It loads the one beside the files it reads, then the one the working
+directory resolves, then its own, and passes over one with no compiler API; a program handed to it has to be one the
+TypeScript it loaded made.
+
+What it reads:
+
+- **A definition is found by its type**: a `State` of the door, whose brand is declared in the door's library file,
+  whichever call made it, `state`, `stateIn<Net>()`, an alias, a factory or a builder held in a variable.
+- **The shape's states and `initial`**, written out or as a function of data.
+- **Every handler's moves, from what it returns, read by its declared type**: `{ at }`, `answered(answer, next)` and
+  `prepared(input, next)`. A handler of `on` and `internal` is named by its event; an answer's by its ask,
+  `GET (answering)`; and a builder's by the name of its entry and the handler, `slow (progress)`, `slow (done)`,
+  `lock (acquired)`, `lock (failed)`, `docs (updated)`, a timer's `patience (expired)`. These are the names a step's
+  log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference.
+- **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
+  and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each an arrow whose body is the table or, for `write`
+  and `run`, the call. `arms` is a plain table, and an entry with `each: true` is keyed.
+- **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a `reload`,
+  an `arm` and a `disarm`. Each is an edge that names its target, and whether that is a state of this system or a
+  peer of it (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a backend, and the backend
+  wired as `<name>` from a window.
+
+**What it says is complete is sound.** A graph that says it is complete names every move the kernel can make of its
+definition, as long as the program's values are what their types say. What it cannot read it says, as an `uncertain`
+finding where it is, and the graph is then not complete; what that hides is what it could do from where it is. Two
+checks hold it to the reference: `inspect-graph.test.mts` runs states that move for every reason a state can and
+sets each move beside the graph, and `graph-oracle.test.mts` writes programs from seeds, reads each strictly and runs
+it, and fails where a complete graph of a program that does not lie misses where the kernel went. A value whose type
+is wrong at run time is outside it, and nothing catches it where it runs.
+
+The API is the one apack calls: `analyseGraphs`, `composeGraphs`, `formatGraphs`, `runGraphCli`, and the types
+`StateGraph`, `GraphFinding`, `GraphEdge`, `SystemGraph`, `GraphOptions` and `ComposeOptions`. Where a field no longer
+means what it did:
+
+- **`GraphEdge.kind` has no `broadcast`**: a broadcast is a tell of a peer.
+- **`GraphEdge.targetKind` is `'system'` or `'peer'`**, where it was `'system'` or `'surface'`. A peer is resolved
+  through the wiring, and `closed` does not say a peer no state is wired as is missing.
+- **`StateGraph.calls` is empty**: the door has no `calls` yet.
+
+What it no longer reads, because the rewrite has no such form: `broadcast`, surfaces as a kind of their own, a
+`failed` handler, `run` as a method of the definition, async handlers and what they wait on, `every` on a load,
+`sleep`, `outside` and `onExit`. What is not brought across: the inspector (`createInspector`), which caught at run
+time a move a graph did not name, the mutants workflow, and the recorded graphs of examples.
+
+What it does not read yet, each where it would go:
+
+- **A builder written as a method, or as an arrow with a block body**, is not read, and is said as uncertain.
+- **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
+  `HEARS` and `CALL_HELPERS`, with their `concurrency` and `whenPending`); keyed timers are read already, by `each`;
+  `effect`, `entered`, `awaits`, `exit` and `read`, each an entry of the switch in `declarations()` and of `HEARS`;
+  `forward`, a branch of the pass-through nudge (`passThroughSlot`); and the ask form of a load,
+  `load(to, ASK, options)`, which is read already.
+
+apack's two validators run on it from a copy, outside this repository, of `validate-graphs.ts` and
+`validate-machine-handlers.ts`, over fixtures in the rewrite's forms that mirror the validators' own cases:
+
+- **`validate-graphs.ts`** relies on `analyseGraphs` with `tsconfig` and `onSkipped`, a graph's `title`, `location`,
+  `events`, `startedChildren` and findings with their file, line and column, and `composeGraphs` wired by feature id
+  and `surface:<id>`. All of it holds.
+- **`validate-machine-handlers.ts` finds no machine.** Its `stateTypeDeclFile` looks for a type named `State` with the
+  properties `def` and `_`, which the rewrite's `State` does not have; finding it by the door's brand instead is a
+  change to the validator. With that change, its walk does not know the rewrite's tables: `holds` and `write` are not
+  walked, `run` is taken as a handler and its work is held to a handler's rules, an `answers` builder is scanned
+  whole, work included, `prepare` and `acquired` are not handlers it knows, and its message says `scope.broadcast`,
+  which the rewrite has not got.
+
 ## Open
 
 Decided by nobody yet. The exemplars are where each is settled: an exemplar that is awkward to write is a finding
@@ -638,5 +718,5 @@ evidence until somebody decides it is built:
 - a state that holds the launches under its parent while it is active (section 11.3);
 - a paused schedule that owes one run for each trigger (section 11.4).
 
-What is brought across from `legacy` and not rewritten, the graph analyser, the inspector, the Vue binding and the
-testing kit, brings its own claims when it arrives.
+What is brought across from `legacy` and not rewritten, the inspector, the Vue binding and the testing kit, brings its
+own claims when it arrives.

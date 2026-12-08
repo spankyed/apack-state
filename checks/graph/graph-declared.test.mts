@@ -2,16 +2,19 @@
 // analyser and run by the kernel. Where TypeScript's static types are right at run time, the graph names where the
 // kernel went or says it cannot read where it goes; it is never wrong. And where the types say enough, it reads it.
 //
-//   npx vitest run checks/graph-declared-check.mts
+//   node --test checks/graph/graph-declared.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
-import ts from 'typescript'
-import type { StateGraph } from '../src/graph.ts'
+import ts from 'typescript-6'
+import type { Def } from '../../contract/index.ts'
+import type { StateGraph } from '../../graph/index.ts'
 import { analyseGraphs } from './analyser.mts'
-import { run } from './checks.mts'
-import { messages, ranUnder, root, typeErrorsIn, type RanUnder } from './graph-helpers.mts'
+import { run } from './cases.mts'
+import { drive, messages, PRELUDE, ranUnder, root, tsconfig, typeErrorsIn, type RanUnder } from './graph-helpers.mts'
 
 const SHAPE = `type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }\ntype Changes = { data: { n: number } }\n`
 /** A state `s` that starts at `a` and goes where `handler` says on `GO`, with `before` written above it. */
@@ -24,10 +27,10 @@ const onGet = (answer: string, handler: string, before = ''): string =>
 const startsAt = (initial: string, before = ''): string =>
   `${SHAPE}${before}\nexport const s = state<S>()({ data: { n: 0 }, initial: ${initial}, states: { a: {}, b: {}, c: {} } })`
 
-const ARMS = `type S = { data: { n: number }; arms: { keep: 'single'; drop: 'single' }; states: { a: {}; b: {}; c: {} } }\ntype Timer = 'keep' | 'drop'\n`
+const ARMS = `type S = { data: { n: number }; states: { a: {}; b: {}; c: {} } }\ntype Timer = 'keep' | 'drop'\n`
 /** A state `name` that arms what `target` names on `GO`. */
 const arming = (target: string, name = 's'): string =>
-  `export const ${name} = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', arms: ({ single }) => ({ keep: single({ after: 1000 }), drop: single({ after: 1000 }) }), on: { GO: (_, { arm }) => { arm(${target}) } }, states: { a: {}, b: {}, c: {} } })`
+  `export const ${name} = state<S, { type: 'GO' }>()({ data: { n: 0 }, initial: 'a', arms: { keep: { after: 1000, expired: () => {} }, drop: { after: 1000, expired: () => {} } }, on: { GO: (_, { arm }) => { arm(${target}) } }, states: { a: {}, b: {}, c: {} } })`
 /** The timers a graph says can be armed. */
 const armed = (graph: StateGraph): string[] => graph.arms.map((each) => each.name)
 
@@ -72,6 +75,30 @@ const answersNotWrong = async (source: string, went: string): Promise<RanUnder> 
 const findingOf = (graph: StateGraph, on: string): string =>
   messages(graph).find((m) => m.includes(` of ${on}`) || m.includes(` ${on}:`)) ?? messages(graph).join('; ')
 
+/** `s` read, started, and its work done: where its work's `done` put it. */
+const workDone = async (source: string): Promise<RanUnder> => {
+  const work = mkdtempSync(join(tmpdir(), 'apack-graph-declared-'))
+  try {
+    const file = join(work, 'states.ts')
+    writeFileSync(file, `${PRELUDE}${source}`)
+    const graph = (analyseGraphs([file], { tsconfig }).get(file) ?? [])[0]!
+    const mod = (await import(pathToFileURL(file).href)) as Record<string, Def>
+    const kernel = drive()
+    const launched = kernel.step({ kind: 'start', ref: 's', state: mod['s']! }).filter((each) => each.kind === 'launch')
+    const started = kernel.at('s') ?? '(refused)'
+    for (const each of launched) {
+      const value: unknown = await each.fn(each.input, {
+        signal: { aborted: false },
+        progress: () => {},
+        ask: () => Promise.reject(new Error('nothing is asked')),
+      } as never)
+      kernel.step({ kind: 'settled', work: each.work, outcome: { ok: true, value } })
+    }
+    return { graph, started, went: kernel.at('s') ?? '(stopped)', undeclared: [], failures: kernel.defects }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
 /** The kernel's own reading of each run: the graph of `s`, and where the kernel put it. */
 const strictly = (source: string, beside: Record<string, string>): Promise<RanUnder> =>
   ranUnder(source, { strict: true, beside })
@@ -101,7 +128,7 @@ const askedAtMost =
     const dir = join(work, 'node_modules', 'typescript')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'typescript', main: 'index.cjs' }))
-    const real = JSON.stringify(join(root, 'node_modules', 'typescript', 'lib', 'typescript.js'))
+    const real = JSON.stringify(createRequire(import.meta.url).resolve('typescript-6'))
     writeFileSync(
       join(dir, 'index.cjs'),
       `const real = require(${real})
@@ -133,7 +160,7 @@ module.exports = new Proxy(real, { get: (target, key) => (key in mine ? mine[key
     const types = join(root, 'node_modules', '@types')
     writeFileSync(
       join(work, 'tsconfig.json'),
-      JSON.stringify({ extends: join(root, 'tsconfig.json'), compilerOptions: { typeRoots: [types] } }),
+      JSON.stringify({ extends: tsconfig, compilerOptions: { typeRoots: [types] } }),
     )
     return join(work, 'tsconfig.json')
   }
@@ -154,10 +181,10 @@ const readInWork = (source: string): readonly StateGraph[] => {
   const work = mkdtempSync(join(tmpdir(), 'apack-graph-declared-'))
   try {
     const file = join(work, 'states.ts')
-    const text = `import { state } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'\n${source}`
+    const text = `${PRELUDE}${source}`
     writeFileSync(file, text)
-    const tsconfig = askedAtMost(ASKS_PER_NODE * nodesIn(text))(work)
-    return analyseGraphs([file], { tsconfig, strict: true }).get(file) ?? []
+    const counting = askedAtMost(ASKS_PER_NODE * nodesIn(text))(work)
+    return analyseGraphs([file], { tsconfig: counting, strict: true }).get(file) ?? []
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -330,13 +357,8 @@ function merge<A extends object, B extends object>(a: A, b: B): A & B { return {
     },
   ],
   [
-    'what a value can only be is read: an awaited promise, a guard of something falsy, an overloaded handler, a symbol key',
+    'what a value can only be is read: a guard of something falsy, an overloaded handler, a symbol key',
     async () => {
-      readAs(
-        (await ranUnder(onGo(`async () => ({ at: await p })`, `let p: Promise<'b'> = Promise.resolve('b')`))).graph,
-        'GO',
-        ['b'],
-      )
       const guard = `${SHAPE}export const s = state<S, { type: 'GO'; name: string }>()({ data: { n: 0 }, initial: 'a', on: { GO: (e) => ({ at: (e.name && 'b') || 'a' }) }, states: { a: {}, b: {}, c: {} } })`
       readAs((await ranUnder(guard, { send: [] })).graph, 'GO', ['a', 'b'])
       const overloaded = `function go(): { at: 'b' }\nfunction go(n?: number): { at: 'b' } { void n; return { at: 'b' } }`
@@ -446,7 +468,7 @@ export const s = state<S, { type: 'GO' }>()({ data: { k: 'b' }, initial: 'a', st
     },
   ],
   [
-    'a const put where the kernel does not freeze it is not read as written: in what is frozen already, under a symbol',
+    'a const put in what is frozen already, or under a symbol, is frozen by the kernel all the same, and read as written',
     async () => {
       const held = (box: string, put: string, read: string): string => `const K: unique symbol = Symbol()
 type Nx = { data: { sub: null } }
@@ -465,9 +487,15 @@ export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>(
   },
 })`
       const send = ['PUT', 'WRITE', 'GO']
+      // The kernel freezes through what is frozen at its top and under every own key, so the write throws.
       for (const source of [
+        held(`{ inner: Nx }`, `{ inner: next }`, `data.sub.inner`),
         held(`{ inner: Nx }`, `Object.freeze({ inner: next })`, `data.sub.inner`),
         held(`{ [K]: Nx }`, `{ [K]: next }`, `data.sub[K]`),
+        held(`{ inner?: Nx; [K]?: Nx }`, `{ [key]: next }`, `data.sub[K]!`).replace(
+          'type Box',
+          "const pick = (): 'inner' | typeof K => K\nconst key = pick()\ntype Box",
+        ),
         held(`{ inner: Nx }`, `kept`, `data.sub.inner`).replace(
           'type Box',
           'const kept = Object.freeze({ inner: next })\ntype Box',
@@ -476,15 +504,12 @@ export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>(
           .replace('PUT: () => ({', 'PUT: () => { return {')
           .replace('}) } }),', '}) } } },'),
       ]) {
-        deepStrictEqual(typeErrorsIn(source), [])
+        deepStrictEqual(typeErrorsIn(source), [], source)
         const ran = await ranUnder(source, { send })
-        strictEqual(ran.went, 'c')
-        notWrong(ran, 'GO')
+        strictEqual(ran.went, 'a', source)
+        strictEqual(ran.graph.complete, true, `${source}\n${messages(ran.graph).join('; ')}`)
+        readAs(ran.graph, 'GO', [])
       }
-      // The kernel freezes what it is handed otherwise, so the write throws, and the const is read as written.
-      const plain = await ranUnder(held(`{ inner: Nx }`, `{ inner: next }`, `data.sub.inner`), { send })
-      strictEqual(plain.went, 'a')
-      readAs(plain.graph, 'GO', [])
     },
   ],
   [
@@ -535,26 +560,9 @@ export const s = state<S, { type: 'PUT' } | { type: 'WRITE' } | { type: 'GO' }>(
           `box.inner`,
         ),
         held(
-          `const box = Object.freeze({ own: null, inner: { data: { sub: null } } })`,
-          `box`,
-          `data.sub?.inner`,
-          `box.inner`,
-        ),
-        held(
-          `const make = () => Object.freeze({ own: null, inner: { data: { sub: null } } })\nconst box = make()`,
-          `box`,
-          `data.sub?.inner`,
-          `box.inner`,
-        ),
-        held(
           `const make = () => ({ data: { sub: null }, __proto__: {} })\nconst next = make()`,
           `{ own: null, inner: next }`,
           `data.sub?.inner`,
-        ),
-        held(
-          `${NEXT}\nconst pick = (): 'inner' | typeof K => K\nconst key = pick()`,
-          `{ own: null, [key]: next }`,
-          `data.sub?.[K]`,
         ),
       ]) {
         deepStrictEqual(typeErrorsIn(source), [], source)
@@ -579,8 +587,15 @@ export const s = state<S, { type: 'GO' }>()({ ...next, states: { a: {}, b: {} } 
         strictEqual(ran.went, 'b', defSource)
         strictEqual(ran.graph.complete, false, defSource)
       }
-      // One with no prototype is plain, and frozen; so is what is spread out of one that has another.
+      // One with no prototype is plain, and frozen; so is what is spread out of one that has another, and what is
+      // under what is frozen at its top only.
       for (const source of [
+        held(
+          `const box = Object.freeze({ own: null, inner: { data: { sub: null } } })`,
+          `box`,
+          `data.sub?.inner`,
+          `box.inner`,
+        ),
         held(NEXT, `{ own: null, inner: next, __proto__: null }`, `data.sub?.inner`),
         held(`${NEXT}\n${PROTO}\nconst part = { inner: next }`, `{ own: null, ...part }`, `data.sub?.inner`),
         held(
@@ -629,6 +644,16 @@ export const s = state<S, { type: 'GO' }>()({ ...next, states: { a: {}, b: {} } 
         strictEqual(ran.went, 'a', source)
         readAs(ran.graph, 'GO', [])
       }
+      // What a helper makes is read in its code, which a property read off what it gives is not: not wrong, all the same.
+      const made = held(
+        `const make = () => Object.freeze({ own: null, inner: { data: { sub: null } } })\nconst box = make()`,
+        `box`,
+        `data.sub?.inner`,
+        `box.inner`,
+      )
+      const ran = await ranUnder(made, { send })
+      strictEqual(ran.went, 'a')
+      notWrong(ran, 'GO')
     },
   ],
   [
@@ -784,10 +809,10 @@ const union: Changes | undefined = Math.random() > 2 ? undefined : going`
         'over',
       ])
         await goesNotWrong(onGo(handler === 'over' ? `() => over(1)` : handler, before), 'b')
-      const working = `${SHAPE}${before}\nexport const s = state<S>()({ data: { n: 0 }, initial: 'a', states: { a: { run: declared }, b: {}, c: {} } })`
-      const worked = await ranUnder(working, { send: [] })
+      const working = `${SHAPE}${before}\nexport const s = state<S>()({ data: { n: 0 }, initial: 'a', states: { a: { run: (run) => run({ work: async () => 1, done: declared }) }, b: {}, c: {} } })`
+      const worked = await workDone(working)
       strictEqual(worked.went, 'b')
-      notWrong(worked, '(its work ends)')
+      notWrong(worked, 'run (done)')
     },
   ],
   [
@@ -838,8 +863,8 @@ export const s = state<S, { type: 'GO' }>()(def)`
         strictEqual(ran.graph.complete, false)
       }
       // What a timer's expiry does there is not read either.
-      const timed = `type T = { data: { n: number }; arms: { keep: 'single' }; states: { a: {}; b: {} } }
-const def = { data: { n: 0 }, initial: 'a' as const, arms: ({ single }: any) => ({ keep: single({ after: 1, expired: () => ({ at: 'b' as const }) }) }), states: { a: {}, b: {} } }
+      const timed = `type T = { data: { n: number }; states: { a: {}; b: {} } }
+const def = { data: { n: 0 }, initial: 'a' as const, arms: { keep: { after: 1, expired: () => ({ at: 'b' as const }) } }, states: { a: {}, b: {} } }
 export const s = state<T>()(def)`
       const read = (await ranUnder(timed, { send: [] })).graph
       ok(

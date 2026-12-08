@@ -1,72 +1,107 @@
 // Whole-app cross-system static graph composition (`composeGraphs` and CLI `--compose`, `--closed`, `--unused`).
 //
-//   npx vitest run checks/graph-compose-check.mts
+// A load written in the ask form, `load(to, ASK, { done })`, is how a source here declares a read whose refusals its
+// `done` handles: the analyser reads that form, and the door's builder is typed for it once the form is in the door,
+// so until then a source hands its `loads` table an untyped `load`.
+//
+//   node --test checks/graph/graph-compose.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
-import { join } from 'node:path'
-import { composeGraphs } from '../src/graph.ts'
-import { run } from './checks.mts'
-import { graphsIn, root, runCli, written } from './graph-helpers.mts'
+import { readFileSync } from 'node:fs'
+import { analyseGraphs, composeGraphs } from '../../graph/index.ts'
+import { run } from './cases.mts'
+import { graphsIn, runCli, tsconfig, written } from './graph-helpers.mts'
 
 await run([
+  // holds: graph.ask-cycles
   [
     'detects 2-hop and 3-hop cross-system ask cycles with exact locations while accepting non-cyclic diamonds',
     () => {
       // 1. 2-hop cycle: alpha.SYNC -> beta.REFRESH -> alpha.SYNC
-      const twoHop = graphsIn(`
+      const twoHopSource = `
         type Net = {
-          systems: {
+          here: {
             alpha: { events: never; asks: { SYNC: { args: {}; answer: string } } }
             beta: { events: never; asks: { REFRESH: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const alpha = net<{}, never, Net['systems']['alpha']['asks']>()({
-          answers: {
-            SYNC: async (_, { ask }) => {
-              const r = await ask('beta', 'REFRESH', {})
-              return r.ok ? r.value : 'err'
-            },
-          },
+        const net = stateIn<Net>()
+        export const alpha = net<{}, never, Net['here']['alpha']['asks']>()({
+          answers: (answer) => ({
+            SYNC: answer('SYNC', {
+              work: async (_: {}, { ask }) => {
+                const r = await ask('beta', 'REFRESH', {})
+                return r.ok ? r.value : 'err'
+              },
+              done: (outcome) => (outcome.ok ? outcome.value : 'err'),
+            }),
+          }),
         })
-        export const beta = net<{}, never, Net['systems']['beta']['asks']>()({
-          answers: {
-            REFRESH: async (_, { ask }) => {
-              const r = await ask('alpha', 'SYNC', {})
-              return r.ok ? r.value : 'err'
-            },
-          },
+        export const beta = net<{}, never, Net['here']['beta']['asks']>()({
+          answers: (answer) => ({
+            REFRESH: answer('REFRESH', {
+              work: async (_: {}, { ask }) => {
+                const r = await ask('alpha', 'SYNC', {})
+                return r.ok ? r.value : 'err'
+              },
+              done: (outcome) => (outcome.ok ? outcome.value : 'err'),
+            }),
+          }),
         })
-      `)
+      `
+      const twoHop = graphsIn(twoHopSource)
       const composed2 = composeGraphs(twoHop)
       strictEqual(composed2.findings.length, 1)
       strictEqual(composed2.findings[0]!.kind, 'defect')
       strictEqual(composed2.findings[0]!.message, 'ask cycle: alpha.SYNC -> beta.REFRESH -> alpha.SYNC')
-      ok(composed2.findings[0]!.line > 1)
+      // Where the cycle is said is the ask it names first, alpha's of beta, whichever state the search began at.
+      written(twoHopSource, {}, (file) => {
+        const read = analyseGraphs([file], { tsconfig }).get(file)!
+        for (const order of [read, [...read].reverse()]) {
+          const [finding] = composeGraphs(order).findings
+          const line = readFileSync(finding!.file, 'utf8').split('\n')[finding!.line - 1]!
+          strictEqual(line.slice(finding!.column - 1).startsWith("ask('beta', 'REFRESH', {})"), true, line)
+        }
+      })
       ok(composed2.text.includes('alpha -> beta (ask REFRESH)'))
       ok(composed2.text.includes('beta -> alpha (ask SYNC)'))
 
       // 2. 3-hop cycle: a.X -> b.Y -> c.Z -> a.X
       const threeHop = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             a: { events: never; asks: { X: { args: {}; answer: string } } }
             b: { events: never; asks: { Y: { args: {}; answer: string } } }
             c: { events: never; asks: { Z: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const a = net<{}, never, Net['systems']['a']['asks']>()({
-          answers: { X: async (_, { ask }) => ((await ask('b', 'Y', {})).ok ? 'ok' : 'no') },
+        const net = stateIn<Net>()
+        export const a = net<{}, never, Net['here']['a']['asks']>()({
+          answers: (answer) => ({
+            X: answer('X', {
+              work: async (_: {}, { ask }) => ((await ask('b', 'Y', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const b = net<{}, never, Net['systems']['b']['asks']>()({
-          answers: { Y: async (_, { ask }) => ((await ask('c', 'Z', {})).ok ? 'ok' : 'no') },
+        export const b = net<{}, never, Net['here']['b']['asks']>()({
+          answers: (answer) => ({
+            Y: answer('Y', {
+              work: async (_: {}, { ask }) => ((await ask('c', 'Z', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const c = net<{}, never, Net['systems']['c']['asks']>()({
-          answers: { Z: async (_, { ask }) => ((await ask('a', 'X', {})).ok ? 'ok' : 'no') },
+        export const c = net<{}, never, Net['here']['c']['asks']>()({
+          answers: (answer) => ({
+            Z: answer('Z', {
+              work: async (_: {}, { ask }) => ((await ask('a', 'X', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
       `)
       const composed3 = composeGraphs(threeHop)
@@ -76,32 +111,45 @@ await run([
       // 3. Non-cyclic diamond: a -> b -> d, a -> c -> d produces zero findings.
       const diamond = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             a: { events: never; asks: { TOP: { args: {}; answer: string } } }
             b: { events: never; asks: { LEFT: { args: {}; answer: string } } }
             c: { events: never; asks: { RIGHT: { args: {}; answer: string } } }
             d: { events: never; asks: { LEAF: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const a = net<{}, never, Net['systems']['a']['asks']>()({
-          answers: {
-            TOP: async (_, { ask }) => {
-              await ask('b', 'LEFT', {})
-              await ask('c', 'RIGHT', {})
-              return 'ok'
-            },
-          },
+        const net = stateIn<Net>()
+        export const a = net<{}, never, Net['here']['a']['asks']>()({
+          answers: (answer) => ({
+            TOP: answer('TOP', {
+              work: async (_: {}, { ask }) => {
+                await ask('b', 'LEFT', {})
+                await ask('c', 'RIGHT', {})
+                return 'ok'
+              },
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const b = net<{}, never, Net['systems']['b']['asks']>()({
-          answers: { LEFT: async (_, { ask }) => ((await ask('d', 'LEAF', {})).ok ? 'ok' : 'no') },
+        export const b = net<{}, never, Net['here']['b']['asks']>()({
+          answers: (answer) => ({
+            LEFT: answer('LEFT', {
+              work: async (_: {}, { ask }) => ((await ask('d', 'LEAF', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const c = net<{}, never, Net['systems']['c']['asks']>()({
-          answers: { RIGHT: async (_, { ask }) => ((await ask('d', 'LEAF', {})).ok ? 'ok' : 'no') },
+        export const c = net<{}, never, Net['here']['c']['asks']>()({
+          answers: (answer) => ({
+            RIGHT: answer('RIGHT', {
+              work: async (_: {}, { ask }) => ((await ask('d', 'LEAF', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const d = net<{}, never, Net['systems']['d']['asks']>()({
+        export const d = net<{}, never, Net['here']['d']['asks']>()({
           answers: { LEAF: () => 'leaf' },
         })
       `)
@@ -115,14 +163,14 @@ await run([
     () => {
       const graphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             notes: { events: { type: 'PING' } | { type: 'GHOST' }; asks: { READ: { args: {}; answer: string } } }
             missing: { events: { type: 'HELLO' }; asks: {} }
           }
-          surfaces: { panel: { events: { type: 'GO' } } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         type NotesShape = { data: { count: number } }
         export const notesImpl = net<NotesShape, { type: 'PING' }, { READ: { args: {}; answer: string } }>()({
           data: { count: 0 },
@@ -152,13 +200,13 @@ await run([
     () => {
       const graphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             notes: { events: { type: 'SAVE' }; asks: { EDIT: { args: {}; answer: string } } }
           }
-          surfaces: { panel: { events: { type: 'CLICK' } } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const notes = net<
           { states: { viewing: {}; deadEdit: {} } },
           { type: 'SAVE' },
@@ -173,14 +221,13 @@ await run([
             },
           },
         })
-        export const panel = net<{ calls: { edit: 'single' } }, { type: 'CLICK' }>()({
-          calls: ({ single }) => ({
-            edit: single('notes', 'EDIT', { done: () => {} }),
+        export const panel = net<{}, { type: 'CLICK' }>()({
+          loads: (load: any) => ({
+            edit: load('notes', 'EDIT', { done: () => {} }),
           }),
           on: {
-            CLICK: (_, { tell, call }) => {
+            CLICK: (_, { tell }) => {
               tell('notes', { type: 'SAVE' })
-              call('edit')
             },
           },
         })
@@ -200,18 +247,18 @@ await run([
           WRITE: { args: {}; answer: string; refuses: 'empty' | 'conflict' }
         }
         type Net = {
-          systems: { notes: { events: never; asks: NotesAsks } }
-          surfaces: {}
+          here: { notes: { events: never; asks: NotesAsks } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const notes = net<{}, never, NotesAsks>()({
           answers: { WRITE: () => 'ok' },
         })
-        export const partialSwitch = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const partialSwitch = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
                   switch (outcome.failure.kind) {
@@ -223,10 +270,10 @@ await run([
             }),
           }),
         })
-        export const partialIf = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const partialIf = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
                   if (outcome.failure.kind === 'conflict') {
@@ -237,18 +284,18 @@ await run([
             }),
           }),
         })
-        export const genericOk = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const genericOk = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => (outcome.ok ? undefined : { data: { err: outcome.failure.message } }),
             }),
           }),
         })
-        export const exhaustiveSwitch = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const exhaustiveSwitch = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
                   switch (outcome.failure.kind) {
@@ -262,10 +309,10 @@ await run([
             }),
           }),
         })
-        export const earlyReturnAllKinds = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const earlyReturnAllKinds = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (outcome.ok) return
                 if (outcome.failure.kind === 'empty') return { data: { err: 'empty' } }
@@ -274,10 +321,10 @@ await run([
             }),
           }),
         })
-        export const earlyReturnWithFallback = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const earlyReturnWithFallback = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (outcome.ok) return
                 if (outcome.failure.kind === 'empty') return { data: { err: 'empty' } }
@@ -286,10 +333,10 @@ await run([
             }),
           }),
         })
-        export const earlyReturnMissing = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const earlyReturnMissing = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (outcome.ok) return
                 if (outcome.failure.kind === 'empty') return { data: { err: 'empty' } }
@@ -297,10 +344,10 @@ await run([
             }),
           }),
         })
-        export const outerTrailingFallback = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const outerTrailingFallback = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
                   if (outcome.failure.kind === 'empty') return { data: { err: 'empty' } }
@@ -310,10 +357,10 @@ await run([
             }),
           }),
         })
-        export const preBranchGeneric = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const preBranchGeneric = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome, { tell }) => {
                 if (!outcome.ok) {
                   tell('notes', { type: 'PING' } as never)
@@ -323,10 +370,10 @@ await run([
             }),
           }),
         })
-        export const orKindsAndReversed = net<{ data: { err: string }; calls: { write: 'single' } }>()({
+        export const orKindsAndReversed = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            write: single('notes', 'WRITE', {
+          loads: (load: any) => ({
+            write: load('notes', 'WRITE', {
               done: (outcome) => {
                 if (!outcome.ok) {
                   if ('empty' === outcome.failure.kind || outcome.failure.kind === 'conflict') {
@@ -343,9 +390,9 @@ await run([
       deepStrictEqual(
         composed.findings.map((f) => [f.kind, f.message]),
         [
-          ['uncertain', "call 'notes' WRITE does not handle declared refusal(s): conflict"],
-          ['uncertain', "call 'notes' WRITE does not handle declared refusal(s): empty"],
-          ['uncertain', "call 'notes' WRITE does not handle declared refusal(s): conflict"],
+          ['uncertain', "load 'notes' WRITE does not handle declared refusal(s): conflict"],
+          ['uncertain', "load 'notes' WRITE does not handle declared refusal(s): empty"],
+          ['uncertain', "load 'notes' WRITE does not handle declared refusal(s): conflict"],
         ],
       )
     },
@@ -355,31 +402,30 @@ await run([
     () => {
       const staticGraphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             svc: {
               events: { type: 'USED_EV' } | { type: 'DEAD_EV' }
               asks: { USED_ASK: { args: {}; answer: string }; DEAD_ASK: { args: {}; answer: string } }
             }
           }
-          surfaces: { panel: { events: { type: 'GO' } } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         const worker = state<{}, { type: 'TICK' }>()({
           on: { TICK: () => {} },
         })
-        export const svc = net<{}, Net['systems']['svc']['events'], Net['systems']['svc']['asks']>()({
+        export const svc = net<{}, Net['here']['svc']['events'], Net['here']['svc']['asks']>()({
           on: { USED_EV: () => {}, DEAD_EV: () => {} },
           answers: { USED_ASK: () => 'ok', DEAD_ASK: () => 'dead' },
         })
-        export const panel = net<{ calls: { go: 'single' }; starts: { worker: typeof worker } }, { type: 'GO' }>()({
-          starts: () => ({ worker }),
-          calls: ({ single }) => ({ go: single('svc', 'USED_ASK', { done: () => {} }) }),
+        export const panel = net<{}, { type: 'GO' }>()({
+          starts: (start) => ({ worker: start({ state: worker }) }),
+          loads: (load) => ({ go: load({ work: async (_, { ask }) => ask('svc', 'USED_ASK', {}), done: () => {} }) }),
           on: {
-            GO: (_, { tell, call, child }) => {
+            GO: (_, { tell, child }) => {
               tell(child('worker'), { type: 'TICK' })
               tell('svc', { type: 'USED_EV' })
-              call('go')
             },
           },
         })
@@ -397,11 +443,11 @@ await run([
       // Dynamic tell target and open union event type ('A' | (string & {})) suppress unused event findings (zero false positives).
       const dynGraphs = graphsIn(`
         type Net = {
-          systems: { svc: { events: { type: 'MAYBE' } | { type: string }; asks: {} } }
-          surfaces: { panel: { events: { type: 'GO'; evType: 'MAYBE' | (string & {}) } } }
+          here: { svc: { events: { type: 'MAYBE' } | { type: string }; asks: {} } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const svc = net<{}, { type: 'MAYBE' }>()({
           on: { MAYBE: () => {} },
         })
@@ -423,25 +469,35 @@ await run([
       // 1. Unreachable substate ask cycle is NOT reported; reachable self-loop IS reported; accepts StateGraph[] directly.
       const cycleGraphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             dead: { events: never; asks: { LOOP: { args: {}; answer: string } } }
             live: { events: never; asks: { SELF: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const dead = net<{ states: { ok: {}; neverEntered: {} } }, never, Net['systems']['dead']['asks']>()({
+        const net = stateIn<Net>()
+        export const dead = net<{ states: { ok: {}; neverEntered: {} } }, never, Net['here']['dead']['asks']>()({
           initial: 'ok',
           states: {
             ok: {},
             neverEntered: {
-              answers: { LOOP: async (_, { ask }) => ((await ask('dead', 'LOOP', {})).ok ? 'a' : 'b') },
+              answers: (answer) => ({
+                LOOP: answer('LOOP', {
+                  work: async (_: {}, { ask }) => ((await ask('dead', 'LOOP', {})).ok ? 'a' : 'b'),
+                  done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+                }),
+              }),
             },
           },
         })
-        export const live = net<{}, never, Net['systems']['live']['asks']>()({
-          answers: { SELF: async (_, { ask }) => ((await ask('live', 'SELF', {})).ok ? 'a' : 'b') },
+        export const live = net<{}, never, Net['here']['live']['asks']>()({
+          answers: (answer) => ({
+            SELF: answer('SELF', {
+              work: async (_: {}, { ask }) => ((await ask('live', 'SELF', {})).ok ? 'a' : 'b'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
       `)
       const composed = composeGraphs([...cycleGraphs])
@@ -450,19 +506,18 @@ await run([
         ['ask cycle: live.SELF -> live.SELF'],
       )
 
-      // 2. Scoped suffix wiring ('pack:git/svc'), closed missing event/answer on registered target, broadcast/load/surface/peer edges, object-form refuses.
+      // 2. Scoped suffix wiring ('pack:git/svc'), closed missing event/answer on registered target, load/ask/peer edges, object-form refuses.
       const fullGraphs = graphsIn(`
         type SvcAsks = {
           FETCH: { args: {}; answer: string; refuses: { locked: {}; stale: {} } }
           GHOST_ASK: { args: {}; answer: string }
         }
         type Net = {
-          systems: { svc: { events: { type: 'GHOST_EV' }; asks: SvcAsks } }
-          surfaces: { panel: { events: { type: 'PING' } } }
-          views: {}
+          here: { svc: { events: { type: 'GHOST_EV' }; asks: SvcAsks } }
           peers: { ext: { events: { type: 'EXT' } } }
+          views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         type SvcShape = { data: { n: number } }
         export const svc = net<SvcShape, never, { FETCH: SvcAsks['FETCH'] }>()({
           data: { n: 0 },
@@ -471,7 +526,7 @@ await run([
         })
         export const panel = net<{ data: { err: string } }, { type: 'PING' }>()({
           data: { err: '' },
-          loads: (load) => ({
+          loads: (load: any) => ({
             item: load('svc', 'FETCH', {
               from: [],
               done: (outcome) => {
@@ -480,13 +535,16 @@ await run([
               },
             }),
           }),
+          run: (run) =>
+            run({
+              work: async (_, { ask }) => {
+                await ask('svc', 'GHOST_ASK', {})
+              },
+            }),
           on: {
-            PING: (_, { tell, ask, broadcast }) => {
+            PING: (_, { tell }) => {
               tell('svc', { type: 'GHOST_EV' })
               tell({ peer: 'ext' }, { type: 'EXT' })
-              tell({ surface: 'panel' }, { type: 'PING' })
-              broadcast('panel', { type: 'PING' })
-              void ask('svc', 'GHOST_ASK', {})
             },
           },
         })
@@ -502,32 +560,79 @@ await run([
       )
     },
   ],
+  // holds: graph.peers-resolve
+  [
+    'a peer is the state of its name on the other side: a window state wired surface:<name> for a backend, the backend for it',
+    () => {
+      const graphs = graphsIn(`
+        type BackendNet = { here: {}; peers: { notes: { events: { type: 'NOTIFIED' } }; gone: { events: { type: 'X' } } }; views: {} }
+        type WindowNet = { here: {}; peers: { notes: { events: { type: 'SAVE' } } }; views: {} }
+        export const backend = stateIn<BackendNet>()<{ data: { n: number } }, { type: 'SAVE' } | { type: 'GO' }>()({
+          data: { n: 0 },
+          on: {
+            SAVE: (_, { data }) => ({ data: { n: data.n + 1 } }),
+            GO: (_, { tell }) => {
+              tell({ peer: 'notes' }, { type: 'NOTIFIED' })
+              tell({ peer: 'gone' }, { type: 'X' })
+            },
+          },
+        })
+        export const window = stateIn<WindowNet>()<{ states: { idle: {}; orphan: {} } }, { type: 'NOTIFIED' } | { type: 'CLICK' }>()({
+          initial: 'idle',
+          on: { CLICK: (_, { tell }) => { tell({ peer: 'notes' }, { type: 'SAVE' }) } },
+          states: { idle: {}, orphan: { on: { NOTIFIED: () => {} } } },
+        })
+      `)
+      const composed = composeGraphs(graphs, { wiring: { notes: 'backend', 'surface:notes': 'window' }, closed: true })
+      deepStrictEqual(
+        composed.links.map((link) => [link.from, link.to, link.edge.name]),
+        [
+          ['notes', 'surface:notes', 'NOTIFIED'],
+          ['surface:notes', 'notes', 'SAVE'],
+        ],
+      )
+      // The peer no state here is wired as is another system's, and closed does not say it is missing.
+      deepStrictEqual(
+        composed.findings.map((f) => f.message),
+        ["'surface:notes' only handles event 'NOTIFIED' in unreachable state(s): orphan"],
+      )
+    },
+  ],
   [
     'CLI --compose, --closed, --unused, and --json emit deterministic output and non-zero exit codes on defects',
     () => {
       written(
         `
         type Net = {
-          systems: {
+          here: {
             alpha: { events: never; asks: { SYNC: { args: {}; answer: string } } }
             beta: { events: never; asks: { REFRESH: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const alpha = net<{ states: { on: {}; dead: {} } }, never, Net['systems']['alpha']['asks']>()({
+        const net = stateIn<Net>()
+        export const alpha = net<{ states: { on: {}; dead: {} } }, never, Net['here']['alpha']['asks']>()({
           initial: 'on',
           states: { on: {}, dead: {} },
-          answers: { SYNC: async (_, { ask }) => ((await ask('beta', 'REFRESH', {})).ok ? 'ok' : 'no') },
+          answers: (answer) => ({
+            SYNC: answer('SYNC', {
+              work: async (_: {}, { ask }) => ((await ask('beta', 'REFRESH', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const beta = net<{}, never, Net['systems']['beta']['asks']>()({
-          answers: { REFRESH: async (_, { ask }) => ((await ask('alpha', 'SYNC', {})).ok ? 'ok' : 'no') },
+        export const beta = net<{}, never, Net['here']['beta']['asks']>()({
+          answers: (answer) => ({
+            REFRESH: answer('REFRESH', {
+              work: async (_: {}, { ask }) => ((await ask('alpha', 'SYNC', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
       `,
         {},
         (file) => {
-          const tsconfig = join(root, 'tsconfig.json')
           const textRes = runCli('--tsconfig', tsconfig, '--compose', file)
           strictEqual(textRes.status, 1)
           ok(textRes.out.includes('ask cycle: alpha.SYNC -> beta.REFRESH -> alpha.SYNC'), textRes.out)
@@ -557,21 +662,21 @@ await run([
           ORPHAN: { args: {}; answer: string }
         }
         type Net = {
-          systems: {
+          here: {
             svc: { events: never; asks: SvcAsks }
             missing: { events: { type: 'PING' }; asks: {} }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const svc = net<{}, never, SvcAsks>()({
           answers: { SAVE: () => 'ok', ORPHAN: () => 'never' },
         })
-        export const caller = net<{ data: { err: string }; calls: { save: 'single' } }>()({
+        export const caller = net<{ data: { err: string } }>()({
           data: { err: '' },
-          calls: ({ single }) => ({
-            save: single('svc', 'SAVE', {
+          loads: (load: any) => ({
+            save: load('svc', 'SAVE', {
               done: (outcome) => {
                 if (outcome.ok) return
                 if (outcome.failure.kind === 'empty') return { data: { err: 'empty' } }
@@ -582,14 +687,13 @@ await run([
       `,
         {},
         (file) => {
-          const tsconfig = join(root, 'tsconfig.json')
           const nonStrict = runCli('--tsconfig', tsconfig, '--compose', file)
           strictEqual(nonStrict.status, 0, nonStrict.err)
           ok(nonStrict.out.includes('findings:'), nonStrict.out)
 
           const strictRes = runCli('--tsconfig', tsconfig, '--compose', '--strict', file)
           strictEqual(strictRes.status, 1)
-          ok(strictRes.out.includes("call 'svc' SAVE does not handle declared refusal(s): conflict"), strictRes.out)
+          ok(strictRes.out.includes("load 'svc' SAVE does not handle declared refusal(s): conflict"), strictRes.out)
 
           const strictJsonRes = runCli('--tsconfig', tsconfig, '--compose', '--strict', '--json', file)
           strictEqual(strictJsonRes.status, 1)
@@ -614,11 +718,11 @@ await run([
       written(
         `
         type Net = {
-          systems: { missing: { events: { type: 'PING' }; asks: {} } }
-          surfaces: { panel: { events: { type: 'GO' } } }
+          here: { missing: { events: { type: 'PING' }; asks: {} } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const panel = net<{}, { type: 'GO' }>()({
           on: {
             GO: (_, { tell }) => {
@@ -629,7 +733,6 @@ await run([
       `,
         {},
         (file) => {
-          const tsconfig = join(root, 'tsconfig.json')
           const openRes = runCli('--tsconfig', tsconfig, '--compose', file)
           strictEqual(openRes.status, 0, openRes.err)
 
@@ -646,19 +749,29 @@ await run([
       // 1. Cycle starting lexically higher rotates canonically to smallest node (z.A -> a.B -> z.A => a.B -> z.A -> a.B).
       const rotGraphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             z: { events: never; asks: { A: { args: {}; answer: string } } }
             a: { events: never; asks: { B: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const z = net<{}, never, Net['systems']['z']['asks']>()({
-          answers: { A: async (_, { ask }) => ((await ask('a', 'B', {})).ok ? 'ok' : 'no') },
+        const net = stateIn<Net>()
+        export const z = net<{}, never, Net['here']['z']['asks']>()({
+          answers: (answer) => ({
+            A: answer('A', {
+              work: async (_: {}, { ask }) => ((await ask('a', 'B', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const a = net<{}, never, Net['systems']['a']['asks']>()({
-          answers: { B: async (_, { ask }) => ((await ask('z', 'A', {})).ok ? 'ok' : 'no') },
+        export const a = net<{}, never, Net['here']['a']['asks']>()({
+          answers: (answer) => ({
+            B: answer('B', {
+              work: async (_: {}, { ask }) => ((await ask('z', 'A', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
       `)
       const rot = composeGraphs(rotGraphs)
@@ -670,11 +783,11 @@ await run([
       // 2. Duplicate state titles receive deterministic `(2)` suffixes and map cleanly via `wiring`.
       const dupGraphs = graphsIn(`
         type Net = {
-          systems: { first: { events: never; asks: {} }; second: { events: never; asks: {} } }
-          surfaces: {}
+          here: { first: { events: never; asks: {} }; second: { events: never; asks: {} } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const one = net<{ data: { n: number } }>()({ data: { n: 0 } })
       `)
       const sameTitleGraphs = [dupGraphs[0]!, dupGraphs[0]!]
@@ -686,23 +799,25 @@ await run([
       // 3. `unused: true` suppresses orphan-answer reports when any state has a dynamic ask (or incomplete graph).
       const dynGraphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             svc: { events: never; asks: { PING: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const svc = net<{}, never, Net['systems']['svc']['asks']>()({
+        const net = stateIn<Net>()
+        export const svc = net<{}, never, Net['here']['svc']['asks']>()({
           answers: { PING: () => 'pong' },
         })
-        export const dyn = net<{ data: { target: string } }, { type: 'GO' }>()({
+        export const dyn = net<{ data: { target: string } }>()({
           data: { target: 'svc' },
-          on: {
-            GO: (_, { data, ask }) => {
-              void ask(data.target as 'svc', 'PING', {})
-            },
-          },
+          loads: (load) => ({
+            ping: load({
+              args: (data) => data.target,
+              work: async (target: string, { ask }) => ask(target as 'svc', 'PING', {}),
+              done: () => {},
+            }),
+          }),
         })
       `)
       const dynComposed = composeGraphs(dynGraphs, { unused: true })
@@ -717,16 +832,16 @@ await run([
           DO: { args: {}; answer: string; refuses: 'a' | 'b' | 'c' }
         }
         type Net = {
-          systems: { svc: { events: never; asks: Asks } }
-          surfaces: {}
+          here: { svc: { events: never; asks: Asks } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const svc = net<{}, never, Asks>()({ answers: { DO: () => 'ok' } })
-        export const partial = net<{ data: { msg: string }; calls: { go: 'single' } }>()({
+        export const partial = net<{ data: { msg: string } }>()({
           data: { msg: '' },
-          calls: ({ single }) => ({
-            go: single('svc', 'DO', {
+          loads: (load: any) => ({
+            go: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
                 if (outcome.failure.kind === 'a') return { data: { msg: 'a' } }
@@ -735,10 +850,10 @@ await run([
             }),
           }),
         })
-        export const exhaustive = net<{ data: { msg: string }; calls: { go: 'single' } }>()({
+        export const exhaustive = net<{ data: { msg: string } }>()({
           data: { msg: '' },
-          calls: ({ single }) => ({
-            go: single('svc', 'DO', {
+          loads: (load: any) => ({
+            go: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
                 if (outcome.failure.kind === 'a') return { data: { msg: 'a' } }
@@ -752,71 +867,17 @@ await run([
       const chainComposed = composeGraphs(chainGraphs)
       deepStrictEqual(
         chainComposed.findings.map((f) => [f.kind, f.message]),
-        [['uncertain', "call 'svc' DO does not handle declared refusal(s): c"]],
+        [['uncertain', "load 'svc' DO does not handle declared refusal(s): c"]],
       )
     },
   ],
   [
-    'disambiguates same-name system vs surface, tracks starts children / report / raise under unused, fixes refusal FPs/FNs, respects overwrittenByUnread, and filters unreachable edges',
+    'tracks starts children / report / raise under unused, fixes refusal FPs/FNs, respects overwrittenByUnread, and filters unreachable edges',
     () => {
-      // 1. Same-name backend system 'notes' + window surface 'notes': broadcast/tell({ surface }) targets surface without false defects.
-      const backendNotes = graphsIn(`
-        type Net = {
-          systems: { notes: { events: { type: 'RELOAD' }; asks: { LIST: { args: {}; answer: string[] } } } }
-          surfaces: { notes: { events: { type: 'SYNCED' } } }
-          views: {}
-        }
-        const net = forNet<Net>()
-        export const notes = net<{}, { type: 'RELOAD' }, Net['systems']['notes']['asks']>()({
-          answers: { LIST: () => [] },
-          on: {
-            RELOAD: (_, { broadcast }) => {
-              broadcast('notes', { type: 'SYNCED' })
-            },
-          },
-        })
-      `)[0]!
-      const surfaceNotes = graphsIn(`
-        type Net = {
-          systems: { notes: { events: { type: 'RELOAD' }; asks: { LIST: { args: {}; answer: string[] } } } }
-          surfaces: { notes: { events: { type: 'SYNCED' } } }
-          views: {}
-        }
-        const net = forNet<Net>()
-        export const notes = net<{}, { type: 'SYNCED' }>()({
-          on: {
-            SYNCED: (_, { tell }) => {
-              tell('notes', { type: 'RELOAD' })
-            },
-          },
-        })
-      `)[0]!
-      const paired = composeGraphs([backendNotes, surfaceNotes], { closed: true })
-      deepStrictEqual(paired.findings, [])
-      deepStrictEqual(
-        paired.links.map((l) => `${l.from} -> ${l.to} (${l.edge.kind} ${l.edge.name})`),
-        ['notes -> notes (2) (broadcast SYNCED)', 'notes (2) -> notes (tell RELOAD)'],
-      )
-      // Explicit `surface:notes` wiring works cleanly too.
-      const wiredPaired = composeGraphs([backendNotes, surfaceNotes], {
-        wiring: { notes: 'notes', 'surface:notes': 'notes (2)' },
-        closed: true,
-      })
-      deepStrictEqual(wiredPaired.findings, [])
-      // Backend-only composition does NOT falsely resolve `broadcast('notes', ...)` to backend `notes` itself.
-      const backendOnlyOpen = composeGraphs([backendNotes])
-      deepStrictEqual(backendOnlyOpen.findings, [])
-      deepStrictEqual(backendOnlyOpen.links, [])
-      const backendOnlyClosed = composeGraphs([backendNotes], { closed: true })
-      deepStrictEqual(
-        backendOnlyClosed.findings.map((f) => f.message),
-        ["target 'notes' for broadcast SYNCED is not registered in this system"],
-      )
-
-      // 2. `--unused`: skips started child by actual title (not slot key), marks parent `on` via child `report()`, and self `on` via `raise()`.
+      // 1. `--unused`: skips started child by actual title (not slot key), marks parent `on` via child `report()`, and self `on` via `raise()`.
       const unusedFixGraphs = graphsIn(`
-        type Net = { systems: {}; surfaces: {}; views: {} }
-        const net = forNet<Net>()
+        type Net = { here: {}; peers: {}; views: {} }
+        const net = stateIn<Net>()
         export const draftEditor = net<
           { data: { n: number }; reports: { type: 'CHILD_DONE' } },
           { type: 'EDIT' }
@@ -828,11 +889,9 @@ await run([
             },
           },
         })
-        export const parent = net<
-          { starts: { currentDraft: typeof draftEditor } },
-          { type: 'CHILD_DONE' } | { type: 'SELF_RETRY' }
-        >()({
-          starts: () => ({ currentDraft: draftEditor }),
+        type Retry = { type: 'CHILD_DONE' } | { type: 'SELF_RETRY' }
+        export const parent = net<{}, Retry, {}, Retry>()({
+          starts: (start) => ({ currentDraft: start({ state: draftEditor }) }),
           on: {
             CHILD_DONE: (_, { raise }) => {
               raise({ type: 'SELF_RETRY' })
@@ -851,23 +910,23 @@ await run([
         ["event 'ORPHAN_EV' on 'currentDraft' is never sent by any state in this system"],
       )
 
-      // 3. `readHandledRefusals` FP & FN fixes: pre-nested generic handling, side-effect var init, trailing ok-if, ok === true, destructured kind, asymmetric then/else.
+      // 2. `readHandledRefusals` FP & FN fixes: pre-nested generic handling, side-effect var init, trailing ok-if, ok === true, destructured kind, asymmetric then/else.
       const refusalFixGraphs = graphsIn(`
         declare function handleFailure(f: unknown): void
         type Asks = {
           DO: { args: {}; answer: string; refuses: 'a' | 'b' }
         }
         type Net = {
-          systems: { svc: { events: never; asks: Asks } }
-          surfaces: {}
+          here: { svc: { events: never; asks: Asks } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const svc = net<{}, never, Asks>()({ answers: { DO: () => 'ok' } })
-        export const fpPreNested = net<{ data: { flag: boolean }; calls: { c: 'single' } }>()({
+        export const fpPreNested = net<{ data: { flag: boolean } }>()({
           data: { flag: true },
-          calls: ({ single }) => ({
-            c: single('svc', 'DO', {
+          loads: (load: any) => ({
+            c: load('svc', 'DO', {
               done: (outcome, { data }) => {
                 if (outcome.ok) return
                 handleFailure(outcome.failure)
@@ -878,10 +937,10 @@ await run([
             }),
           }),
         })
-        export const fpVarCall = net<{ data: { n: number }; calls: { c: 'single' } }>()({
+        export const fpVarCall = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          calls: ({ single }) => ({
-            c: single('svc', 'DO', {
+          loads: (load: any) => ({
+            c: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
                 const _ignored = handleFailure(outcome.failure)
@@ -891,10 +950,10 @@ await run([
             }),
           }),
         })
-        export const fnTrailingOk = net<{ data: { n: number }; calls: { c: 'single' } }>()({
+        export const fnTrailingOk = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          calls: ({ single }) => ({
-            c: single('svc', 'DO', {
+          loads: (load: any) => ({
+            c: load('svc', 'DO', {
               done: (outcome) => {
                 if (!outcome.ok) {
                   if (outcome.failure.kind === 'a') return { data: { n: 1 } }
@@ -904,10 +963,10 @@ await run([
             }),
           }),
         })
-        export const fnOkTrue = net<{ data: { n: number }; calls: { c: 'single' } }>()({
+        export const fnOkTrue = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          calls: ({ single }) => ({
-            c: single('svc', 'DO', {
+          loads: (load: any) => ({
+            c: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok === true) return
                 if (outcome.failure.kind === 'a') return { data: { n: 1 } }
@@ -915,10 +974,10 @@ await run([
             }),
           }),
         })
-        export const fnDestructured = net<{ data: { n: number }; calls: { c: 'single' } }>()({
+        export const fnDestructured = net<{ data: { n: number } }>()({
           data: { n: 0 },
-          calls: ({ single }) => ({
-            c: single('svc', 'DO', {
+          loads: (load: any) => ({
+            c: load('svc', 'DO', {
               done: (outcome) => {
                 if (outcome.ok) return
                 const { kind } = outcome.failure
@@ -927,10 +986,10 @@ await run([
             }),
           }),
         })
-        export const fnAsymmetricElse = net<{ data: { flag: boolean; n: number }; calls: { c: 'single' } }>()({
+        export const fnAsymmetricElse = net<{ data: { flag: boolean; n: number } }>()({
           data: { flag: true, n: 0 },
-          calls: ({ single }) => ({
-            c: single('svc', 'DO', {
+          loads: (load: any) => ({
+            c: load('svc', 'DO', {
               done: (outcome, { data }) => {
                 if (outcome.ok) return
                 if (data.flag) {
@@ -950,18 +1009,18 @@ await run([
       strictEqual(refFix.findings.length, 4)
       for (const f of refFix.findings) {
         strictEqual(f.kind, 'uncertain')
-        strictEqual(f.message, "call 'svc' DO does not handle declared refusal(s): b")
+        strictEqual(f.message, "load 'svc' DO does not handle declared refusal(s): b")
       }
 
-      // 4. `overwrittenByUnread`: spreading a dynamic event over `{ type: 'OLD' }` does not emit a false `'OLD'` defect.
+      // 3. `overwrittenByUnread`: spreading a dynamic event over `{ type: 'OLD' }` does not emit a false `'OLD'` defect.
       const spreadGraphs = graphsIn(`
         declare const dynEvent: { type: 'A' } | { type: 'B' }
         type Net = {
-          systems: { target: { events: { type: 'A' } | { type: 'B' }; asks: {} } }
-          surfaces: {}
+          here: { target: { events: { type: 'A' } | { type: 'B' }; asks: {} } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const target = net<{}, { type: 'A' } | { type: 'B' }>()({
           on: { A: () => {}, B: () => {} },
         })
@@ -976,14 +1035,14 @@ await run([
       const spreadComposed = composeGraphs(spreadGraphs, { closed: true })
       deepStrictEqual(spreadComposed.findings, [])
 
-      // 5. Unreachable non-`answers` substates do not emit links or `--closed` defects.
+      // 4. Unreachable non-`answers` substates do not emit links or `--closed` defects.
       const deadSubGraphs = graphsIn(`
         type Net = {
-          systems: { ghost: { events: { type: 'PING' }; asks: {} } }
-          surfaces: {}
+          here: { ghost: { events: { type: 'PING' }; asks: {} } }
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
+        const net = stateIn<Net>()
         export const host = net<{ states: { live: {}; dead: {} } }, { type: 'PING' }>()({
           initial: 'live',
           states: {
@@ -1002,22 +1061,32 @@ await run([
       deepStrictEqual(deadComposed.links, [])
       deepStrictEqual(deadComposed.findings, [])
 
-      // 6. Ask-cycle reported `line` is canonical regardless of graph input order.
+      // 5. Ask-cycle reported `line` is canonical regardless of graph input order.
       const cycleOrderGraphs = graphsIn(`
         type Net = {
-          systems: {
+          here: {
             z: { events: never; asks: { A: { args: {}; answer: string } } }
             a: { events: never; asks: { B: { args: {}; answer: string } } }
           }
-          surfaces: {}
+          peers: {}
           views: {}
         }
-        const net = forNet<Net>()
-        export const z = net<{}, never, Net['systems']['z']['asks']>()({
-          answers: { A: async (_, { ask }) => ((await ask('a', 'B', {})).ok ? 'ok' : 'no') },
+        const net = stateIn<Net>()
+        export const z = net<{}, never, Net['here']['z']['asks']>()({
+          answers: (answer) => ({
+            A: answer('A', {
+              work: async (_: {}, { ask }) => ((await ask('a', 'B', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
-        export const a = net<{}, never, Net['systems']['a']['asks']>()({
-          answers: { B: async (_, { ask }) => ((await ask('z', 'A', {})).ok ? 'ok' : 'no') },
+        export const a = net<{}, never, Net['here']['a']['asks']>()({
+          answers: (answer) => ({
+            B: answer('B', {
+              work: async (_: {}, { ask }) => ((await ask('z', 'A', {})).ok ? 'ok' : 'no'),
+              done: (outcome) => (outcome.ok ? outcome.value : 'no'),
+            }),
+          }),
         })
       `)
       const c1 = composeGraphs(cycleOrderGraphs)

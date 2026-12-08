@@ -43,8 +43,10 @@ the ledger has no need for apack's move: that is the pull request left for the o
   over `node_modules/@apackdev/state/dist` by hand; it is pinned to the release that holds 210 once that merges.
   Order: the SDK and the pack generator; then the host, server, renderer and test kit beside the built-in pack's
   features, templates and fixture packs; then the cross-feature specs and one chain run.
-- The graph analyser (`@apackdev/state/graph`) is not in the rewrite. apack's two pack validators built on it are
-  switched off by the move and say so; porting the analyser is after the move.
+- The graph analyser (`@apackdev/state/graph`) reads the rewrite's definitions. apack's two pack validators built on
+  it are switched off by the move and say so. `validate-graphs.ts` runs on it as it is; `validate-machine-handlers.ts`
+  finds no machine of the rewrite until it finds `State` by the door's brand, and then needs the rewrite's tables
+  ([design](design.md#the-graph-analyser)).
 
 ## Decided for the owner
 

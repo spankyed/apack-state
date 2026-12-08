@@ -13,8 +13,8 @@
 //
 // A value whose static type is wrong at run time is outside what is read here, whether a lie made it so (a cast that
 // lies, `any`, `eval`, a Proxy, a write through a wider name) or one of TypeScript's own holes (a narrowing kept past
-// a call that undoes it, a spread typed as if what it spreads had nothing more): it is caught where it runs
-// (`createInspector({ graphs })`). Under `strict`, a value made, where it is written, from one declared without a value
+// a call that undoes it, a spread typed as if what it spreads had nothing more), and nothing catches it where it runs.
+// Under `strict`, a value made, where it is written, from one declared without a value
 // TypeScript checked (`declare`, a declaration file outside the default library and this package) is not read by its
 // type (`uncheckedIn`).
 import type * as TS from 'typescript'
@@ -779,7 +779,11 @@ const movesOfType = (
       // A value of a type an answer is assignable to may be answered(...), with whatever move it comes with: its
       // `next`. One whose type requires what an answer lacks is the answer it is typed as.
       if (cannotBeAnswered(r, m)) continue
-      for (const part of merged && m.isIntersection() ? m.types : [m]) {
+      // The answer a merge holds is read whole, by the change the door typed it with: its brand and its type are
+      // parts of one intersection. Each other part may set `next` over it.
+      const parts = merged && m.isIntersection() ? m.types : [m]
+      const ofAnswer = (part: TS.Type): boolean => isBrandedAnswered(r, part) || isTypedAnswer(r, part)
+      for (const part of parts.some(ofAnswer) ? [m, ...parts.filter((part) => !ofAnswer(part))] : parts) {
         moves = union(moves, answerNextOf(r, part, text, expr))
       }
       if (isUnread(moves)) return moves
@@ -818,6 +822,14 @@ const movesOfType = (
     if (isUnread(moves)) return moves
   }
   return moves
+}
+
+/** Whether a type carries the change the door typed an answer with (`AnsweredWith<T, N>`). */
+const isTypedAnswer = (r: Reading, m: TS.Type): boolean => {
+  const library = libraryOf(r.env, r.library)
+  return m
+    .getProperties()
+    .some((prop) => prop.name.startsWith('__@TYPED@') && inLibrary(prop.valueDeclaration?.getSourceFile(), library))
 }
 
 const isBrandedAnswered = (r: Reading, m: TS.Type): boolean => {

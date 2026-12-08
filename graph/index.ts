@@ -45,7 +45,7 @@ export interface GraphOptions {
 
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
-  /** `'defect'` for proven dead states/timers, unhandled events/asks, or `run` defects; `'uncertain'` for constructs the analyser could not read statically; `'advisory'` for non-blocking structural nudges. */
+  /** `'defect'` for proven dead states/timers and events or asks nothing takes; `'uncertain'` for constructs the analyser could not read statically; `'advisory'` for non-blocking structural nudges. */
   readonly kind: 'defect' | 'uncertain' | 'advisory'
   /** Absolute resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
@@ -60,12 +60,15 @@ export interface GraphFinding {
 /** One structured outbound reference from a state definition, with its 1-based source location. */
 export interface GraphEdge {
   /** Outbound verb or declaration kind. */
-  readonly kind: 'tell' | 'ask' | 'broadcast' | 'follow' | 'load' | 'call'
-  /** Static target system/surface ref, or `undefined` when dynamic or unresolvable (e.g. a handle or variable). */
+  readonly kind: 'tell' | 'ask' | 'follow' | 'load' | 'call'
+  /** Static target ref, or `undefined` when dynamic or unresolvable (e.g. a handle or variable). */
   readonly target?: string
-  /** Whether `target` names a system or a window surface (omitted for `follow` or when inferred from `kind`). */
-  readonly targetKind?: 'system' | 'surface'
-  /** Event type (`tell`/`broadcast`), ask name (`ask`/`load`/`call`), or view name (`follow`), when statically known. */
+  /**
+   * Whether `target` names a state of this system (`'system'`) or a peer of it (`'peer'`, written `{ peer }`), which
+   * is a state of another system; omitted for `follow`.
+   */
+  readonly targetKind?: 'system' | 'peer'
+  /** Event type (`tell`), ask name (`ask`/`load`/`call`), or view name (`follow`), when statically known. */
   readonly name?: string
   /** State path (`''` for root) where this call or declaration appears. */
   readonly fromState: string
@@ -95,9 +98,13 @@ export interface SystemLink {
 
 /** Options for `composeGraphs`. */
 export interface ComposeOptions {
-  /** Optional ref-to-graph-title mapping (e.g. `{ notes: 'Notes' }` or `{ 'app/notes': 'Notes' }`). */
+  /**
+   * Optional ref-to-graph-title mapping (e.g. `{ notes: 'Notes' }` or `{ 'app/notes': 'Notes' }`). A window's state
+   * is wired as `surface:<name>`: a peer edge from a state wired so resolves to the state wired `<name>`, and one from
+   * any other state to the state wired `surface:<name>`.
+   */
   readonly wiring?: Readonly<Record<string, string>>
-  /** When `true`, flag `tell`/`ask`/`broadcast`/`load`/`call` targets not registered in the composed graph set. */
+  /** When `true`, flag `tell`/`ask`/`load`/`call` targets of this system not registered in the composed graph set. */
   readonly closed?: boolean
   /** When `true`, flag reachable `answers` and `on` events never targeted by any state in the set (suppressed if any dynamic target exists). */
   readonly unused?: boolean
@@ -131,6 +138,7 @@ export interface StateGraph {
   readonly starts: readonly string[]
   readonly follows: readonly string[]
   readonly loads: readonly string[]
+  /** The `calls` entries it declares: none until the door has `calls`, which is the one place they are read. */
   readonly calls: readonly string[]
   /**
    * The timers it may arm whose entry in an `arms` table was read, each naming the timer (`name`), the state path that
@@ -149,9 +157,8 @@ export interface StateGraph {
   }>
   /**
    * The timers it may arm whose entry in an `arms` table could not be read, each `{ name, in }` (`in: ''` for the root
-   * state): the table is not an arrow function returning an object literal, the entry is spread in or is not a call of
-   * `single` or `each`, or the definition is not an inline object literal. An `uncertain` finding says what was not
-   * read. `createInspector({ graphs })` holds an arm of one to the state that declares it, as it does one in `arms`.
+   * state): the table is not an object literal, the entry is spread in, held in a name or computed, or the definition
+   * is not an inline object literal. An `uncertain` finding says what was not read.
    */
   readonly unreadArms: ReadonlyArray<{ readonly name: string; readonly in: string }>
   readonly reaches: readonly string[]
@@ -187,8 +194,8 @@ export interface StateGraph {
    * a getter that writes, `__proto__`) or one of TypeScript's own holes: a narrowing kept past a call that undoes it
    * (and what is made from the narrowed name), `in` on a union, a spread or a merge of type parameters typed as if
    * what is spread held nothing more, an `answered(...)` merged with fields a type requires and, under `strict`, a
-   * function called through a function type it is not written against. `createInspector({ graphs })` catches the
-   * move, placement or armed timer such a value makes that the graph does not name, where a run goes through it.
+   * function called through a function type it is not written against. Nothing at run time catches what such a value
+   * does that the graph does not name.
    */
   readonly complete: boolean
   readonly text: string

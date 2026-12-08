@@ -72,5 +72,6 @@ npm run gate -- 1
 
 says what a stage's gate still needs.
 
-What is not rewritten, the graph analyser, the inspector, the Vue binding and the testing kit, is brought across
-from `legacy` once the contract it sits on exists, each in a commit that names the commit it came from.
+What is not rewritten, the inspector, the Vue binding and the testing kit, is brought across from `legacy` once the
+contract it sits on exists, each in a commit that names the commit it came from. The graph analyser,
+`@apackdev/state/graph`, reads the rewrite's definitions ([design](docs/design.md#the-graph-analyser)).

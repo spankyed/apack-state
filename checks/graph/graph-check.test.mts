@@ -1,22 +1,24 @@
-// Core static graph extraction, states, moves, tables, reachability, timers, work waits, aliases, and bounds.
+// Core static graph extraction: states, moves, tables, reachability, timers, aliases, titles, the outline the text
+// is, and the bounds a reading is held to.
 //
-//   npx vitest run checks/graph-check.mts
+//   node --test checks/graph/graph-check.test.mts
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { formatGraphs } from '../src/graph.ts'
-import { graphText } from '../src/graph/text.ts'
+import { formatGraphs } from '../../graph/index.ts'
+import { graphText } from '../../graph/text.ts'
 import { analyseGraphs, readWithoutEnd } from './analyser.mts'
-import { run } from './checks.mts'
-import { dead, findingsIn, graphsIn, messages, root, runCli } from './graph-helpers.mts'
+import { run } from './cases.mts'
+import { dead, door, findingsIn, graphsIn, messages, root, runCli, tsconfig } from './graph-helpers.mts'
 
 await run([
+  // holds: graph.found-by-type
   [
-    'detects states built with hostState, inline forNet<Net>(), and bare state() by resolved State return type',
+    'detects states built with hostState, inline stateIn<Net>(), and bare state() by resolved State return type',
     () => {
-      const file = join(root, 'checks', 'graphs', 'custom-alias.mts')
-      const all = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+      const file = join(root, 'checks', 'graph', 'graphs', 'custom-alias.mts')
+      const all = analyseGraphs([file], { tsconfig })
       const graphs = all.get(file) ?? []
       strictEqual(graphs.length, 3, formatGraphs(graphs))
       deepStrictEqual(
@@ -56,7 +58,7 @@ await run([
         () => analyseGraphs([join(root, 'does-not-exist.ts')]),
         (error: Error) => {
           ok(error.message.includes('No such file'), error.message)
-          ok(error.stack?.includes('graph.ts'), error.stack)
+          ok(error.stack?.includes('graph/index.ts'), error.stack)
           return true
         },
       )
@@ -72,10 +74,9 @@ await run([
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-tsconfig-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         writeFileSync(
           join(work, 'net.ts'),
-          `import { forNet } from '${stateIndex}'\nexport const hostState = forNet<{ systems: { 'host/a': { events: { type: 'PING' }; asks: {} } }; surfaces: {}; views: {} }>()\n`,
+          `import { stateIn } from '${door}'\nexport const hostState = stateIn<{ here: { 'host/a': { events: { type: 'PING' } } }; peers: {}; views: {} }>()\n`,
         )
         writeFileSync(
           join(work, 'machine.ts'),
@@ -111,56 +112,54 @@ await run([
       }
     },
   ],
+  // holds: graph.reaches
   [
     'recognizes scope.<verb>(...) and scope.child(...) without false positives on Function.prototype.call',
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-scope-verbs-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'scope-verbs.ts')
         writeFileSync(
           file,
           `
-import { forNet } from '${stateIndex}'
+import { stateIn } from '${door}'
 type Net = {
-  systems: { svc: { events: { type: 'PING' }; asks: { GET: { args: {}; answer: string }; SAVE: { args: {}; answer: void } } } }
-  surfaces: { panel: { events: { type: 'UPDATED' } } }
+  here: { svc: { events: { type: 'PING' }; asks: { GET: { args: {}; answer: string } } } }
+  peers: { audit: { events: { type: 'LOG' } } }
   views: {}
 }
-const state = forNet<Net>()
+const state = stateIn<Net>()
 const kid = state<{}, { type: 'HI' }>()({ on: { HI: () => {} } })
-type PanelShape = {
-  data: { flag: boolean }
-  starts: { kid: typeof kid }
-  calls: { save: 'single' }
-}
+type PanelShape = { data: { flag: boolean } }
 export const panel = state<PanelShape, { type: 'GO' } | { type: 'STOP' }>()({
   data: { flag: false },
-  starts: () => ({ kid }),
-  calls: ({ single }) => ({
-    save: single('svc', 'SAVE', { done: () => undefined }),
-  }),
-  async run(scope) {
-    await scope.ask('svc', 'GET', {})
-  },
-  failed: () => {},
+  starts: (start) => ({ kid: start({ state: kid }) }),
+  loads: (load) => ({ got: load({ work: async () => 1, done: () => {} }) }),
+  arms: { t: { after: 5, expired: () => {} } },
+  run: (run) =>
+    run({
+      work: async (_, { ask }) => {
+        await ask('svc', 'GET', {})
+      },
+    }),
   on: {
     GO: (_ev, scope) => {
       void Object.prototype.hasOwnProperty.call(scope.data, 'flag')
       const kidHandle = scope.child('kid')
       scope.tell('svc', { type: 'PING' })
       scope.tell(kidHandle, { type: 'HI' })
-      scope.broadcast('panel', { type: 'UPDATED' })
-      scope.call('save')
+      scope.tell({ peer: 'audit' }, { type: 'LOG' })
+      scope.reload('got')
+      scope.arm('t')
     },
     STOP: (_ev, scope) => {
-      scope.cancel('save')
+      scope.disarm('t')
     },
   },
 })
 `,
         )
-        const all = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+        const all = analyseGraphs([file], { tsconfig })
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 2, formatGraphs(graphs))
         const panelGraph = graphs[1]!
@@ -168,9 +167,10 @@ export const panel = state<PanelShape, { type: 'GO' } | { type: 'STOP' }>()({
           "ask 'svc'",
           "tell 'svc'",
           "tell its 'kid'",
-          "broadcast 'panel'",
-          "call 'save'",
-          "cancel 'save'",
+          "tell { peer: 'audit' }",
+          "reload 'got'",
+          "arm 't'",
+          "disarm 't'",
         ])
         deepStrictEqual(panelGraph.findings, [])
       } finally {
@@ -183,30 +183,26 @@ export const panel = state<PanelShape, { type: 'GO' } | { type: 'STOP' }>()({
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-setup-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'setup.ts')
         writeFileSync(
           file,
           `
-import { forNet } from '${stateIndex}'
+import { stateIn } from '${door}'
 type Net = {
-  systems: { svc: { events: { type: 'PING' }; asks: { SAVE: { args: {}; answer: void } } } }
-  surfaces: { panel: { events: { type: 'UPDATED' } } }
-  views: {}
+  here: { svc: { events: { type: 'PING' } } }
   peers: { audit: { events: { type: 'LOG' } } }
+  views: {}
 }
-const state = forNet<Net>()
+const state = stateIn<Net>()
 type WatcherShape = {
-  calls: { save: 'single' }
   states: { active: {}; paused: {} }
 }
 export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' }>()({
   initial: 'active',
-  calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: () => undefined }) }),
-  setup({ tell, broadcast }) {
+  arms: { idle: { after: 10, expired: () => {} } },
+  setup({ tell }) {
     tell('svc', { type: 'PING' })
-    broadcast('panel', { type: 'UPDATED' })
-    return () => {}
+    return undefined
   },
   on: {
     PAUSE: () => ({ at: 'paused' }),
@@ -216,8 +212,8 @@ export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' 
     active: {
       setup: (scope) => {
         scope.tell({ peer: 'audit' }, { type: 'LOG' })
-        scope.call('save')
-        return () => { scope.cancel('save') }
+        scope.arm('idle')
+        return undefined
       },
     },
     paused: {},
@@ -225,17 +221,11 @@ export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' 
 })
 `,
         )
-        const all = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+        const all = analyseGraphs([file], { tsconfig })
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         const g = graphs[0]!
-        deepStrictEqual(g.reaches, [
-          "tell 'svc'",
-          "broadcast 'panel'",
-          "tell { peer: 'audit' }",
-          "call 'save'",
-          "cancel 'save'",
-        ])
+        deepStrictEqual(g.reaches, ["tell 'svc'", "tell { peer: 'audit' }", "arm 'idle'"])
         deepStrictEqual(g.findings, [])
         ok(g.text.includes('findings: none'), g.text)
       } finally {
@@ -244,43 +234,35 @@ export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' 
     },
   ],
   [
-    "inspects timers (with and without expired, pure TTL, whenArmed: 'ignore', transitions) and flags unused timers",
+    "inspects timers (with and without a move, whenArmed: 'ignore', keyed, transitions) and flags unused timers",
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-arms-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'arms.ts')
         writeFileSync(
           file,
           `
-import { state } from '${stateIndex}'
+import { state } from '${door}'
 type Shape = {
   data: { count: number }
-  arms: {
-    pulse: 'single'
-    timeout: 'single'
-    backoff: { single: 'at arm' }
-    flash: 'each'
-    unused: 'single'
-  }
   states: { active: {}; timedOut: {} }
 }
 export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
   data: { count: 0 },
   initial: 'active',
-  arms: ({ single, each }) => ({
-    pulse: single({ after: 300 }),
-    timeout: single({ after: 5000, expired: () => ({ at: 'timedOut' }) }),
-    backoff: single({ whenArmed: 'ignore', expired: ({ data }) => ({ data: { count: data.count + 1 } }) }),
-    flash: each({ after: 200, expired: ({ data }) => ({ data: { count: data.count + 1 } }) }),
-    unused: single({ after: 100 }),
-  }),
+  arms: {
+    pulse: { after: 300, expired: () => {} },
+    timeout: { after: 5000, expired: () => ({ at: 'timedOut' }) },
+    backoff: { whenArmed: 'ignore', expired: ({ data }) => ({ data: { count: data.count + 1 } }) },
+    flash: { after: 200, each: true, expired: ({ data }) => ({ data: { count: data.count + 1 } }) },
+    unused: { after: 100, expired: () => {} },
+  },
   on: {
     GO: (_, { arm }) => {
       arm('pulse')
       arm('timeout')
       arm('backoff', 250)
-      arm('flash', 'k')
+      arm('flash')
     },
     STOP: (_, { disarm }) => {
       disarm('pulse')
@@ -294,7 +276,7 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
 })
 `,
         )
-        const all = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+        const all = analyseGraphs([file], { tsconfig })
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         const g = graphs[0]!
@@ -327,27 +309,31 @@ export const timed = state<Shape, { type: 'GO' } | { type: 'STOP' }>()({
     },
   ],
   [
-    'reads a timer whose options are an explicit undefined or in parentheses as it reads one written plainly, so a timer nothing arms is still found',
+    'reads a timer whose options are in parentheses or under satisfies as it reads one written plainly, so a timer nothing arms is still found',
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-arms-written-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'arms.ts')
         writeFileSync(
           file,
           `
-import { state } from '${stateIndex}'
-export const none = state<{ arms: { bare: { single: 'at arm' }; dead: 'single' } }, { type: 'GO' }>()({
-  arms: ({ single }) => ({ bare: single(undefined), dead: single({ after: 100 }) }),
+import { state } from '${door}'
+type Arm = { after?: number; whenArmed?: 'restart' | 'ignore'; expired: () => void }
+export const none = state<{}, { type: 'GO' }>()({
+  arms: { bare: { expired: () => {} }, dead: { after: 100, expired: () => {} } },
   on: { GO: (_, { arm }) => { arm('bare', 10) } },
 })
-export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at arm' }; dead: 'single' } }, { type: 'GO' }>()({
-  arms: ({ single, each }) => ({ inParens: single(({ after: 100 })), twice: each((({ whenArmed: 'ignore' }))), dead: single({ after: 100 }) }),
-  on: { GO: (_, { arm }) => { arm('inParens'); arm('twice', 'k', 10) } },
+export const wrapped = state<{}, { type: 'GO' }>()({
+  arms: {
+    inParens: ({ after: 100, expired: () => {} }),
+    twice: ((({ whenArmed: 'ignore', expired: () => {} }) satisfies Arm)),
+    dead: { after: 100, expired: () => {} },
+  },
+  on: { GO: (_, { arm }) => { arm('inParens'); arm('twice', 10) } },
 })
 `,
         )
-        const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
+        const graphs = analyseGraphs([file], { tsconfig }).get(file) ?? []
         strictEqual(graphs.length, 2, formatGraphs(graphs))
         // A timer nothing arms is not among what the state arms: its finding says so.
         deepStrictEqual(graphs[0]!.arms, [
@@ -356,7 +342,7 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
         deepStrictEqual(messages(graphs[0]!), ['nothing arms dead'])
         deepStrictEqual(graphs[1]!.arms, [
           { name: 'inParens', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
-          { name: 'twice', in: '', kind: 'each', after: 'ms at arm', whenArmed: 'ignore' },
+          { name: 'twice', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'ignore' },
         ])
         deepStrictEqual(messages(graphs[1]!), ['nothing arms dead'])
       } finally {
@@ -365,31 +351,30 @@ export const wrapped = state<{ arms: { inParens: 'single'; twice: { each: 'at ar
     },
   ],
   [
-    'reads the moves of an expired that may be undefined, or one of two functions',
+    'reads the moves of an expired that is one of two functions, one of which may return nothing',
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-arms-maybe-expired-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'arms.ts')
         writeFileSync(
           file,
           `
-import { state } from '${stateIndex}'
+import { state } from '${door}'
 declare const flag: boolean
-type Shape = { arms: { retry: 'single'; flash: 'each'; either: 'single' }; states: { idle: {}; next: {}; last: {}; left: {}; right: {} } }
+type Shape = { states: { idle: {}; next: {}; last: {}; left: {}; right: {} } }
 export const maybe = state<Shape, { type: 'GO' }>()({
   initial: 'idle',
-  arms: ({ single, each }) => ({
-    retry: single({ after: 100, expired: flag ? () => ({ at: 'next' }) : undefined }),
-    flash: each({ after: 100, expired: flag ? undefined : () => ({ at: 'last' }) }),
-    either: single({ after: 100, expired: flag ? () => ({ at: 'left' }) : () => ({ at: 'right' }) }),
-  }),
-  on: { GO: (_, { arm }) => { arm('retry'); arm('flash', 'k'); arm('either') } },
+  arms: {
+    retry: { after: 100, expired: flag ? () => ({ at: 'next' }) : () => undefined },
+    flash: { after: 100, expired: flag ? () => undefined : () => ({ at: 'last' }) },
+    either: { after: 100, expired: flag ? () => ({ at: 'left' }) : () => ({ at: 'right' }) },
+  },
+  on: { GO: (_, { arm }) => { arm('retry'); arm('flash'); arm('either') } },
   states: { idle: {}, next: {}, last: {}, left: {}, right: {} },
 })
 `,
         )
-        const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
+        const graphs = analyseGraphs([file], { tsconfig }).get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         deepStrictEqual(graphs[0]!.moves, [
           { from: 'anywhere', on: 'retry (expired)', to: ['next'] },
@@ -408,30 +393,30 @@ export const maybe = state<Shape, { type: 'GO' }>()({
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-arms-short-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'arms.ts')
         writeFileSync(
           file,
           `
-import { state } from '${stateIndex}'
+import { state } from '${door}'
 const whenArmed = 'ignore'
 const after = undefined
 declare const flag: boolean
 const restarting = { whenArmed: 'restart' as const }
-export const short = state<{ arms: { quiet: 'single'; loud: 'single'; maybeQuiet: 'single'; later: { single: 'at arm' }; laterShort: { each: 'at arm' }; laterVoid: { single: 'at arm' } } }, { type: 'GO' }>()({
-  arms: ({ single, each }) => ({
-    quiet: single({ after: 100, whenArmed }),
-    loud: single({ after: 100, whenArmed: restarting.whenArmed }),
-    maybeQuiet: single({ after: 100, whenArmed: flag ? 'ignore' : undefined }),
-    later: single({ after: undefined }),
-    laterShort: each({ after }),
-    laterVoid: single({ after: void 0 }),
-  }),
-  on: { GO: (_, { arm }) => { arm('quiet'); arm('loud'); arm('maybeQuiet'); arm('later', 10); arm('laterShort', 'k', 10); arm('laterVoid', 10) } },
+const expired = () => {}
+export const short = state<{}, { type: 'GO' }>()({
+  arms: {
+    quiet: { after: 100, whenArmed, expired },
+    loud: { after: 100, whenArmed: restarting.whenArmed, expired },
+    maybeQuiet: { after: 100, whenArmed: flag ? 'ignore' : undefined, expired },
+    later: { after: undefined, expired },
+    laterShort: { after, each: true, expired },
+    laterVoid: { after: void 0, expired },
+  },
+  on: { GO: (_, { arm }) => { arm('quiet'); arm('loud'); arm('maybeQuiet'); arm('later', 10); arm('laterShort', 10); arm('laterVoid', 10) } },
 })
 `,
         )
-        const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
+        const graphs = analyseGraphs([file], { tsconfig }).get(file) ?? []
         strictEqual(graphs.length, 1, formatGraphs(graphs))
         deepStrictEqual(graphs[0]!.arms, [
           { name: 'quiet', in: '', kind: 'single', after: '100ms', whenArmed: 'ignore' },
@@ -446,16 +431,16 @@ export const short = state<{ arms: { quiet: 'single'; loud: 'single'; maybeQuiet
         writeFileSync(
           held,
           `
-import { state } from '${stateIndex}'
+import { state } from '${door}'
 const after = 250
-export const heldShort = state<{ arms: { held: 'single' } }, { type: 'GO' }>()({
-  arms: ({ single }) => ({ held: single({ after }) }),
+export const heldShort = state<{}, { type: 'GO' }>()({
+  arms: { held: { after, expired: () => {} } },
   on: { GO: (_, { arm }) => { arm('held') } },
 })
 `,
         )
         deepStrictEqual(
-          (analyseGraphs([held], { tsconfig: join(root, 'tsconfig.json') }).get(held) ?? []).map((g) => [...g.arms]),
+          (analyseGraphs([held], { tsconfig }).get(held) ?? []).map((g) => [...g.arms]),
           [[{ name: 'held', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }]],
         )
       } finally {
@@ -468,52 +453,46 @@ export const heldShort = state<{ arms: { held: 'single' } }, { type: 'GO' }>()({
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-arms-helpers-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'helpers.ts')
         writeFileSync(
           file,
           `
-import { state, type EventScope, type Net } from '${stateIndex}'
+import { state, type Scope } from '${door}'
 
-type AliasShape = {
-  arms: { viaAlias: 'single'; dead: 'single' }
-}
-export const withAlias = state<AliasShape, { type: 'GO' }>()({
-  arms: ({ single }) => ({ viaAlias: single({ after: 100 }), dead: single({ after: 200 }) }),
+export const withAlias = state<{}, { type: 'GO' }>()({
+  arms: { viaAlias: { after: 100, expired: () => {} }, dead: { after: 200, expired: () => {} } },
   on: {
     GO: (_, { arm: startTimer }) => { startTimer('viaAlias') },
   },
 })
 
 function armViaHelper(schedule: (name: 'viaArm') => void) { schedule('viaArm') }
-export const withArmEscape = state<{ arms: { viaArm: 'single' } }, { type: 'GO' }>()({
-  arms: ({ single }) => ({ viaArm: single({ after: 50 }) }),
+export const withArmEscape = state<{}, { type: 'GO' }>()({
+  arms: { viaArm: { after: 50, expired: () => {} } },
   on: { GO: (_, { arm }) => { armViaHelper(arm) } },
 })
 
-type ScopeShape = { arms: { viaScope: 'single' } }
 type ScopeEv = { type: 'GO' }
-const armViaScope = (s: Pick<EventScope<ScopeShape, '', ScopeEv, Net>, 'arm'>) => { s.arm('viaScope') }
-export const withScopeEscape = state<ScopeShape, ScopeEv>()({
-  arms: ({ single }) => ({ viaScope: single({ after: 50 }) }),
+const armViaScope = (s: Pick<Scope<{}, '', ScopeEv, never>, 'arm'>) => { s.arm('viaScope') }
+export const withScopeEscape = state<{}, ScopeEv>()({
+  arms: { viaScope: { after: 50, expired: () => {} } },
   on: { GO: (_, scope) => { armViaScope(scope) } },
 })
 
-type HandlerShape = { arms: { t: 'single' } }
-const onGo = (_: { type: 'GO' }, { arm }: EventScope<HandlerShape, '', { type: 'GO' }, Net>) => { arm('t') }
-export const withExternalHandler = state<HandlerShape, { type: 'GO' }>()({
-  arms: ({ single }) => ({ t: single({ after: 50 }) }),
+const onGo = (_: { type: 'GO' }, { arm }: Scope<{}, '', { type: 'GO' }, never>) => { arm('t') }
+export const withExternalHandler = state<{}, { type: 'GO' }>()({
+  arms: { t: { after: 50, expired: () => {} } },
   on: { GO: onGo },
 })
 
 const onTable = { GO: onGo }
-export const withExternalOnTable = state<HandlerShape, { type: 'GO' }>()({
-  arms: ({ single }) => ({ t: single({ after: 50 }) }),
+export const withExternalOnTable = state<{}, { type: 'GO' }>()({
+  arms: { t: { after: 50, expired: () => {} } },
   on: onTable,
 })
 `,
         )
-        const all = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+        const all = analyseGraphs([file], { tsconfig })
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 5, formatGraphs(graphs))
 
@@ -543,70 +522,65 @@ export const withExternalOnTable = state<HandlerShape, { type: 'GO' }>()({
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-arms-reachability-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'reachability.ts')
         writeFileSync(
           file,
           `
-import { state } from '${stateIndex}'
+import { state } from '${door}'
 
-type SelfLoopShape = { arms: { loop: 'single' } }
-export const selfLoop = state<SelfLoopShape, never>()({
-  arms: ({ single }) => ({
-    loop: single({ after: 100, expired: ({ arm }) => { arm('loop') } }),
-  }),
+export const selfLoop = state<{}, never>()({
+  arms: {
+    loop: { after: 100, expired: ({ arm }) => { arm('loop') } },
+  },
 })
 
-type DeadChainShape = { arms: { first: 'single'; second: 'single'; ping: 'single'; pong: 'single' } }
-export const deadChain = state<DeadChainShape, never>()({
-  arms: ({ single }) => ({
-    first: single({ after: 100, expired: ({ arm }) => { arm('second') } }),
-    second: single({ after: 100, expired: ({ arm }) => { arm('second') } }),
-    ping: single({ after: 100, expired: ({ arm }) => { arm('pong') } }),
-    pong: single({ after: 100, expired: ({ arm }) => { arm('ping') } }),
-  }),
+export const deadChain = state<{}, never>()({
+  arms: {
+    first: { after: 100, expired: ({ arm }) => { arm('second') } },
+    second: { after: 100, expired: ({ arm }) => { arm('second') } },
+    ping: { after: 100, expired: ({ arm }) => { arm('pong') } },
+    pong: { after: 100, expired: ({ arm }) => { arm('ping') } },
+  },
 })
 
-type LiveChainShape = { arms: { step2: 'single'; step1: 'single'; step3: 'single' } }
-export const liveChain = state<LiveChainShape, { type: 'GO' }>()({
-  arms: ({ single }) => ({
+export const liveChain = state<{}, { type: 'GO' }>()({
+  arms: {
     // Declared out of topological order so reachability must propagate across multiple hops (step1 -> step2 -> step3).
-    step2: single({ after: 100, expired: ({ arm }) => { arm('step3') } }),
-    step1: single({ after: 100, expired: ({ arm }) => { arm('step2') } }),
-    step3: single({ after: 100, expired: ({ arm }) => { arm('step3') } }),
-  }),
+    step2: { after: 100, expired: ({ arm }) => { arm('step3') } },
+    step1: { after: 100, expired: ({ arm }) => { arm('step2') } },
+    step3: { after: 100, expired: ({ arm }) => { arm('step3') } },
+  },
   on: { GO: (_, { arm }) => { arm('step1') } },
 })
 
 type SiblingsShape = {
   states: {
-    a: { arms: { t: 'single' } }
-    b: { arms: { t: 'single' } }
+    a: {}
+    b: {}
   }
 }
 export const siblingTimers = state<SiblingsShape, { type: 'GO' } | { type: 'NEXT' }>()({
   initial: 'a',
   states: {
     a: {
-      arms: ({ single }) => ({ t: single({ after: 100 }) }),
+      arms: { t: { after: 100, expired: () => {} } },
       on: {
         GO: (_, { arm }) => { arm('t') },
         NEXT: () => ({ at: 'b' }),
       },
     },
     b: {
-      arms: ({ single }) => ({ t: single({ after: 100 }) }),
+      arms: { t: { after: 100, expired: () => {} } },
     },
   },
 })
 
 type ParentArmedFromChildShape = {
-  arms: { keepalive: 'single' }
   states: { active: {}; idle: {} }
 }
 export const parentArmedFromChild = state<ParentArmedFromChildShape, { type: 'GO' } | { type: 'STOP' }>()({
   initial: 'active',
-  arms: ({ single }) => ({ keepalive: single({ after: 100 }) }),
+  arms: { keepalive: { after: 100, expired: () => {} } },
   states: {
     active: {
       on: {
@@ -618,21 +592,13 @@ export const parentArmedFromChild = state<ParentArmedFromChildShape, { type: 'GO
   },
 })
 
-type QuotedTimersShape = {
+export const quotedTimers = state<{}, { type: 'GO' }>()({
   arms: {
-    'live-first': 'single'
-    'live-next': 'single'
-    'dead-first': 'single'
-    'dead-next': 'single'
-  }
-}
-export const quotedTimers = state<QuotedTimersShape, { type: 'GO' }>()({
-  arms: ({ single }) => ({
-    'live-first': single({ after: 100, expired: ({ arm }) => { arm('live-next') } }),
-    'live-next': single({ after: 100 }),
-    'dead-first': single({ after: 100, expired: ({ arm }) => { arm('dead-next') } }),
-    'dead-next': single({ after: 100 }),
-  }),
+    'live-first': { after: 100, expired: ({ arm }) => { arm('live-next') } },
+    'live-next': { after: 100, expired: () => {} },
+    'dead-first': { after: 100, expired: ({ arm }) => { arm('dead-next') } },
+    'dead-next': { after: 100, expired: () => {} },
+  },
   on: { GO: (_, { arm }) => { arm('live-first') } },
 })
 
@@ -640,7 +606,7 @@ const SUB = 'active' as const
 const W = 'pulse' as const
 type ComputedNamesShape = {
   states: {
-    [SUB]: { arms: { [W]: 'single' } }
+    [SUB]: {}
     idle: {}
   }
 }
@@ -648,7 +614,7 @@ export const computedNames = state<ComputedNamesShape, { type: 'GO' } | { type: 
   initial: SUB,
   states: {
     [SUB]: {
-      arms: ({ single }) => ({ [W]: single({ after: 100 }) }),
+      arms: { [W]: { after: 100, expired: () => {} } },
       on: {
         GO: (_, { arm }) => { arm(W) },
         STOP: () => ({ at: 'idle' }),
@@ -659,16 +625,15 @@ export const computedNames = state<ComputedNamesShape, { type: 'GO' } | { type: 
 })
 
 type UnenteredArmShape = {
-  arms: { keepalive: 'single' }
-  states: { live: {}; dead: { arms: { inner: 'single' } } }
+  states: { live: {}; dead: {} }
 }
 export const unenteredArm = state<UnenteredArmShape, { type: 'GO' }>()({
   initial: 'live',
-  arms: ({ single }) => ({ keepalive: single({ after: 100 }) }),
+  arms: { keepalive: { after: 100, expired: () => {} } },
   states: {
     live: ({ on: { GO: () => {} } }),
     dead: ({
-      arms: ({ single }) => ({ inner: single({ after: 50 }) }),
+      arms: { inner: { after: 50, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('keepalive'); arm('inner') } },
     }),
   },
@@ -676,26 +641,25 @@ export const unenteredArm = state<UnenteredArmShape, { type: 'GO' }>()({
 
 type LocalArmVarShape = {
   data: { arm: number }
-  arms: { dead: 'single' }
 }
 export const localArmVar = state<LocalArmVarShape, { type: 'SET'; arm: number }>()({
   data: { arm: 0 },
-  arms: ({ single }) => ({ dead: single({ after: 100 }) }),
+  arms: { dead: { after: 100, expired: () => {} } },
   on: {
     SET: ({ arm }) => ({ data: { arm } }),
   },
 })
 
 function armFromBox(box: { arm: (name: 'viaBox') => void }) { box.arm('viaBox') }
-export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { type: 'GO' }>()({
-  arms: ({ single }) => ({ viaBox: single({ after: 100 }) }),
+export const shorthandScopeArmEscape = state<{}, { type: 'GO' }>()({
+  arms: { viaBox: { after: 100, expired: () => {} } },
   on: {
     GO: (_, { arm }) => { armFromBox({ arm }) },
   },
 })
 `,
         )
-        const all = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') })
+        const all = analyseGraphs([file], { tsconfig })
         const graphs = all.get(file) ?? []
         strictEqual(graphs.length, 10, formatGraphs(graphs))
 
@@ -729,38 +693,37 @@ export const shorthandScopeArmEscape = state<{ arms: { viaBox: 'single' } }, { t
     'an arm counts only in a state that can be entered, and a timer armed only where none can is said by that state',
     () => {
       const [deadOnly, alsoLive, fromDeadExpired, mixed] = findingsIn(`
-type Shape = { arms: { t: 'single' }; states: { live: {}; dead: {} } }
+type Shape = { states: { live: {}; dead: {} } }
 export const deadOnly = state<Shape, { type: 'GO' }>()({
   initial: 'live',
-  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  arms: { t: { after: 100, expired: () => {} } },
   states: { live: {}, dead: { on: { GO: (_, { arm }) => { arm('t') } } } },
 })
 export const alsoLive = state<Shape, { type: 'GO' }>()({
   initial: 'live',
-  arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  arms: { t: { after: 100, expired: () => {} } },
   states: {
     live: { on: { GO: (_, { arm }) => { arm('t') } } },
     dead: { on: { GO: (_, { arm }) => { arm('t') } } },
   },
 })
 
-type ExpiredShape = { arms: { keep: 'single' }; states: { live: {}; dead: { arms: { b: 'single' } } } }
-export const fromDeadExpired = state<ExpiredShape, never>()({
+export const fromDeadExpired = state<Shape, never>()({
   initial: 'live',
-  arms: ({ single }) => ({ keep: single({ after: 100 }) }),
+  arms: { keep: { after: 100, expired: () => {} } },
   states: {
     live: {},
-    dead: { arms: ({ single }) => ({ b: single({ after: 100, expired: ({ arm }) => { arm('keep') } }) }) },
+    dead: { arms: { b: { after: 100, expired: ({ arm }) => { arm('keep') } } } },
   },
 })
 
-type MixedShape = { arms: { t: 'single'; u: 'single' }; states: { live: {}; dead: {}; gone: {} } }
+type MixedShape = { states: { live: {}; dead: {}; gone: {} } }
 export const mixed = state<MixedShape, { type: 'GO' }>()({
   initial: 'live',
-  arms: ({ single }) => ({
-    t: single({ after: 100, expired: ({ arm }) => { arm('t'); arm('u') } }),
-    u: single({ after: 100 }),
-  }),
+  arms: {
+    t: { after: 100, expired: ({ arm }) => { arm('t'); arm('u') } },
+    u: { after: 100, expired: () => {} },
+  },
   states: {
     live: {},
     dead: { on: { GO: (_, { arm }) => { arm('t'); arm('u') } } },
@@ -779,61 +742,72 @@ export const mixed = state<MixedShape, { type: 'GO' }>()({
     'what only a handler that cannot run enters or arms is dead, and is said by what stops the handler',
     () => {
       const found = findingsIn(`
-type Net = { systems: { svc: { events: never; asks: { SAVE: { args: {}; answer: void } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: string } } } }
-const net = forNet<Net>()
-type Three = { arms: { t: 'single' }; states: { live: {}; dead: {}; beyond: {} } }
+type Net = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+const net = stateIn<Net>()
+type Three = { states: { live: {}; dead: {}; beyond: {} } }
 type Event = { type: 'GO' }
 export const byHandler = state<Three, Event>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
   states: { live: { on: { GO: () => {} } }, dead: { on: { GO: () => ({ at: 'beyond' }) } }, beyond: { on: { GO: (_, { arm }) => { arm('t') } } } },
 })
-export const byInternal = state<Three & { internal: Event }, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
+export const byInternal = state<Three, never, {}, Event>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
   states: { live: {}, dead: { internal: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } } }, beyond: {} },
 })
 export const byAnswer = state<Three, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
   states: { live: { answers: { GET: () => 1 } }, dead: { answers: { GET: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } } }, beyond: {} },
 })
-type Late = { arms: { never: 'single'; then: 'single' }; states: { live: {}; late: {} } }
+export const byPrepare = state<Three, never, { GET: { args: {}; answer: number } }>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { answers: (answer) => ({ GET: answer('GET', { prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
+})
+export const byAnswerDone = state<Three, never, { GET: { args: {}; answer: number } }>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
+})
+type Late = { states: { live: {}; late: {} } }
 export const byExpired = state<Late, never>()({
   initial: 'live',
-  arms: ({ single }) => ({ never: single({ after: 100, expired({ arm }) { arm('then'); return { at: 'late' } } }), then: single({ after: 100 }) }),
+  arms: { never: { after: 100, expired({ arm }) { arm('then'); return { at: 'late' } } }, then: { after: 100, expired: () => {} } },
   states: { live: {}, late: {} },
 })
 export const byExpiredOption = state<Late, never>()({
   initial: 'live',
-  arms: ({ single }) => ({ never: single({ after: 100, expired: ({ arm }) => { arm('then'); return { at: 'late' } } }), then: single({ after: 100 }) }),
+  arms: { never: { after: 100, expired: ({ arm }) => { arm('then'); return { at: 'late' } } }, then: { after: 100, expired: () => {} } },
   states: { live: {}, late: {} },
 })
 export const byRun = state<Three, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { run: ({ arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { run: (run) => run({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
-export const byFailed = state<Three, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { run: () => {}, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
+export const byProgress = state<Three & { progress: number }, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { run: (run) => run({ work: async () => 1, progress: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
+})
+export const byWrite = state<Three, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { write: (write) => write({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
 export const bySetup = state<Three, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { setup: ({ arm }) => { arm('t') } }, beyond: {} },
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { setup: ({ arm }) => { arm('t'); return undefined } }, beyond: {} },
 })
-type Calling = { arms: { t: 'single' }; states: { live: {}; dead: { calls: { save: 'single' } }; beyond: {} } }
-export const byCall = net<Calling, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+export const byAcquired = state<Three, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, acquired: ({ arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
-export const byProgress = net<Calling, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: () => {}, progress: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+export const byHoldFailed = state<Three, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
-export const byLoad = net<Three, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { loads: (load) => ({ got: load('svc', 'SAVE', { done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+export const byLoad = state<Three, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { loads: (load) => ({ got: load({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byFollow = net<Three, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: {}, dead: { follows: (follow) => ({ docs: follow('docs', 'all', { updated: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: {}, dead: { follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 `)
       const all = 'dead is never entered, so nothing arms t; nothing enters beyond'
@@ -841,8 +815,11 @@ export const byFollow = net<Three, never>()({
         [all],
         [all],
         [all],
+        [all],
+        [all],
         ['nothing arms never, so nothing arms then; nothing enters late'],
         ['nothing arms never, so nothing arms then; nothing enters late'],
+        [all],
         [all],
         [all],
         ['dead is never entered, so nothing arms t', 'beyond is never entered'],
@@ -857,67 +834,74 @@ export const byFollow = net<Three, never>()({
     'each kind of handler, in a state that can be the case, enters what it moves to and arms what it arms',
     () => {
       const found = findingsIn(`
-type Net = { systems: { svc: { events: never; asks: { SAVE: { args: {}; answer: void } } } }; surfaces: {}; views: { docs: { all: { args: {}; result: string } } } }
-const net = forNet<Net>()
-type Two = { arms: { t: 'single' }; states: { live: {}; beyond: {} } }
+type Net = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+const net = stateIn<Net>()
+type Two = { states: { live: {}; beyond: {} } }
 type Event = { type: 'GO' }
 export const byHandler = state<Two, Event>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
   states: { live: { on: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } } }, beyond: {} },
 })
-export const byInternal = state<Two & { internal: Event }, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
+export const byInternal = state<Two, never, {}, Event>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
   states: { live: { internal: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } } }, beyond: {} },
 })
 export const byAnswer = state<Two, never, { GET: { args: {}; answer: number } }>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
   states: { live: { answers: { GET: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } } }, beyond: {} },
 })
-type Then = { arms: { first: 'single'; then: 'single' }; states: { live: {}; beyond: {} } }
+export const byPrepare = state<Two, never, { GET: { args: {}; answer: number } }>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { answers: (answer) => ({ GET: answer('GET', { prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
+})
+export const byAnswerDone = state<Two, never, { GET: { args: {}; answer: number } }>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
+})
+type Then = { states: { live: {}; beyond: {} } }
 export const byExpired = state<Then, Event>()({
   initial: 'live',
-  arms: ({ single }) => ({ first: single({ after: 100, expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }), then: single({ after: 100 }) }),
+  arms: { first: { after: 100, expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }, then: { after: 100, expired: () => {} } },
   states: { live: { on: { GO: (_, { arm }) => { arm('first') } } }, beyond: {} },
 })
-export const byExpiredOption = state<{ arms: { first: { single: 'at arm' }; then: 'single' }; states: { live: {}; beyond: {} } }, Event>()({
+export const byExpiredOption = state<Then, Event>()({
   initial: 'live',
-  arms: ({ single }) => ({ first: single({ expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }), then: single({ after: 100 }) }),
+  arms: { first: { expired: ({ arm }) => { arm('then'); return { at: 'beyond' } } }, then: { after: 100, expired: () => {} } },
   states: { live: { on: { GO: (_, { arm }) => { arm('first', 10) } } }, beyond: {} },
 })
 export const byRun = state<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { run: ({ arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { run: (run) => run({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
-export const byFailed = state<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { run: () => {}, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
+export const byProgress = state<Two & { progress: number }, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { run: (run) => run({ work: async () => 1, progress: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
-export const byFailedListening = state<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { setup: () => {}, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
+export const byWrite = state<Two, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { write: (write) => write({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
-export const bySetup = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100 }) }), setup: ({ arm }) => { arm('t') } })
-type Calling = { arms: { t: 'single' }; states: { live: { calls: { save: 'single' } }; beyond: {} } }
-export const byCall = net<Calling, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+export const bySetup = state<{}, never>()({ arms: { t: { after: 100, expired: () => {} } }, setup: ({ arm }) => { arm('t'); return undefined } })
+export const byAcquired = state<Two, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, acquired: ({ arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
-export const byProgress = net<Calling, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { calls: ({ single }) => ({ save: single('svc', 'SAVE', { done: () => {}, progress: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+export const byHoldFailed = state<Two, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
-export const byLoad = net<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { loads: (load) => ({ got: load('svc', 'SAVE', { done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+export const byLoad = state<Two, never>()({
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { loads: (load) => ({ got: load({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 export const byFollow = net<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { follows: (follow) => ({ docs: follow('docs', 'all', { updated: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
+  initial: 'live', arms: { t: { after: 100, expired: () => {} } },
+  states: { live: { follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
 })
 // A state inside one that can be the case is under the handlers of that one.
-type Under = { arms: { t: 'single' }; states: { box: { states: { in: {} } }; beyond: {} } }
+type Under = { states: { box: { states: { in: {} } }; beyond: {} } }
 export const byAround = state<Under, Event>()({
-  initial: 'box', arms: ({ single }) => ({ t: single({ after: 100 }) }),
+  initial: 'box', arms: { t: { after: 100, expired: () => {} } },
   states: { box: { initial: 'in', on: { GO: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, states: { in: {} } }, beyond: {} },
 })
 `)
@@ -925,53 +909,22 @@ export const byAround = state<Under, Event>()({
         found.map(dead),
         found.map(() => []),
       )
-      strictEqual(found.length, 14)
-    },
-  ],
-  [
-    'a failed runs only where there is work to fail',
-    () => {
-      deepStrictEqual(
-        findingsIn(`
-type Two = { arms: { t: 'single' }; states: { live: {}; beyond: {} } }
-export const noWork = state<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { failed: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }, beyond: {} },
-})
-const quiet = (): void => {}
-export const noWorkUnread = state<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { failed: Math.random() > 0.5 ? quiet : quiet }, beyond: {} },
-})
-export const workUnread = state<Two, never>()({
-  initial: 'live', arms: ({ single }) => ({ t: single({ after: 100 }) }),
-  states: { live: { run: () => {}, failed: Math.random() > 0.5 ? quiet : quiet }, beyond: {} },
-})
-`),
-        [
-          ['beyond is never entered', 'nothing arms t'],
-          ['beyond is never entered', 'nothing arms t', 'could not statically read (its work fails) in live'],
-          [
-            'could not statically read (its work fails) in live',
-            'beyond may be entered by (its work fails) in live, which could not be read',
-          ],
-        ],
-      )
+      strictEqual(found.length, 16)
     },
   ],
   [
     'a chain of states and timers, each reached from the one before, can all happen, and none of it without its first link',
     () => {
       const chain = (first: string): string => `
-type Chain = { arms: { first: 'single' }; states: { a: {}; b: { arms: { second: 'single' } }; c: { arms: { third: 'single' } }; d: {} } }
+type Chain = { states: { a: {}; b: {}; c: {}; d: {} } }
 export const chain = state<Chain, { type: 'GO' }>()({
   initial: 'a',
   // Declared against the order they happen in, so each is found from the one before whatever is read first.
-  arms: ({ single }) => ({ first: single({ after: 100, expired: () => ({ at: 'b' }) }) }),
+  arms: { first: { after: 100, expired: () => ({ at: 'b' }) } },
   states: {
     d: {},
-    c: { arms: ({ single }) => ({ third: single({ after: 100, expired: () => ({ at: 'd' }) }) }), run: ({ arm }) => { arm('third') } },
-    b: { arms: ({ single }) => ({ second: single({ after: 100, expired: () => ({ at: 'c' }) }) }), on: { GO: (_, { arm }) => { arm('second') } } },
+    c: { arms: { third: { after: 100, expired: () => ({ at: 'd' }) } }, setup: ({ arm }) => { arm('third'); return undefined } },
+    b: { arms: { second: { after: 100, expired: () => ({ at: 'c' }) } }, on: { GO: (_, { arm }) => { arm('second') } } },
     a: { on: { GO: ${first} } },
   },
 })
@@ -980,29 +933,30 @@ export const chain = state<Chain, { type: 'GO' }>()({
       deepStrictEqual(findingsIn(chain(`() => {}`)), [['nothing arms first, so nothing enters b, c, d']])
     },
   ],
+  // holds: graph.dead-is-said
   [
     'what is dead is said once, by its cause, with what is dead because of it',
     () => {
       const [whole, apart, circle, between, ownAndOther, inside, shared, into] = findingsIn(`
 type Event = { type: 'GO' }
-type Whole = { arms: { keepalive: 'single'; unused: 'single' }; states: { live: {}; dead: { arms: { inner: 'single' }; states: { sub: { arms: { own: 'single' } }; side: {} } } } }
+type Whole = { states: { live: {}; dead: { states: { sub: {}; side: {} } } } }
 export const whole = state<Whole, Event>()({
   initial: 'live',
-  arms: ({ single }) => ({ keepalive: single({ after: 100 }), unused: single({ after: 100 }) }),
+  arms: { keepalive: { after: 100, expired: () => {} }, unused: { after: 100, expired: () => {} } },
   states: {
     live: { on: { GO: () => {} } },
     dead: {
       initial: 'sub',
-      arms: ({ single }) => ({ inner: single({ after: 100 }) }),
+      arms: { inner: { after: 100, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('keepalive'); arm('inner') } },
-      states: { sub: { arms: ({ single }) => ({ own: single({ after: 100 }) }) }, side: {} },
+      states: { sub: { arms: { own: { after: 100, expired: () => {} } } }, side: {} },
     },
   },
 })
-type Apart = { arms: { wy: 'single'; wx: 'single' }; states: { live: {}; x: {}; y: {} } }
+type Apart = { states: { live: {}; x: {}; y: {} } }
 export const apart = state<Apart, Event>()({
   initial: 'live',
-  arms: ({ single }) => ({ wy: single({ after: 100 }), wx: single({ after: 100 }) }),
+  arms: { wy: { after: 100, expired: () => {} }, wx: { after: 100, expired: () => {} } },
   states: { live: { on: { GO: () => {} } }, x: { on: { GO: (_, { arm }) => { arm('wx') } } }, y: { on: { GO: (_, { arm }) => { arm('wy') } } } },
 })
 type Circle = { states: { live: {}; a: {}; b: {}; c: {} } }
@@ -1010,19 +964,18 @@ export const circle = state<Circle, Event>()({
   initial: 'live',
   states: { live: { on: { GO: () => {} } }, a: { on: { GO: () => ({ at: 'b' }) } }, b: { on: { GO: () => ({ at: 'c' }) } }, c: { on: { GO: () => ({ at: 'a' }) } } },
 })
-type Between = { arms: { w: 'single' }; states: { live: {}; s: {} } }
+type Between = { states: { live: {}; s: {} } }
 export const between = state<Between, Event>()({
   initial: 'live',
-  arms: ({ single }) => ({ w: single({ after: 100, expired: () => ({ at: 's' }) }) }),
+  arms: { w: { after: 100, expired: () => ({ at: 's' }) } },
   states: { live: { on: { GO: () => {} } }, s: { on: { GO: (_, { arm }) => { arm('w') } } } },
 })
-type OwnAndOther = { arms: { p: 'single'; q: 'single'; r: 'single' } }
-export const ownAndOther = state<OwnAndOther, never>()({
-  arms: ({ single }) => ({
-    p: single({ after: 100, expired: ({ arm }) => { arm('p'); arm('q') } }),
-    q: single({ after: 100, expired: ({ arm }) => { arm('p'); arm('r') } }),
-    r: single({ after: 100 }),
-  }),
+export const ownAndOther = state<{}, never>()({
+  arms: {
+    p: { after: 100, expired: ({ arm }) => { arm('p'); arm('q') } },
+    q: { after: 100, expired: ({ arm }) => { arm('p'); arm('r') } },
+    r: { after: 100, expired: () => {} },
+  },
 })
 // A move from inside a state to it, or to another inside it, is no way into it.
 type Inside = { states: { live: {}; dead: { states: { x: {}; y: {} } } } }
@@ -1034,13 +987,13 @@ export const inside = state<Inside, Event>()({
   },
 })
 // What the expired of a timer in a state never entered leads to is said by that state, as the timer is.
-type Shared = { arms: { keep: 'single' }; states: { live: {}; dead: { arms: { b: 'single' } }; late: {}; gone: {} } }
+type Shared = { states: { live: {}; dead: {}; late: {}; gone: {} } }
 export const shared = state<Shared, Event>()({
   initial: 'live',
-  arms: ({ single }) => ({ keep: single({ after: 100 }) }),
+  arms: { keep: { after: 100, expired: () => {} } },
   states: {
     live: { on: { GO: () => {} } },
-    dead: { arms: ({ single }) => ({ b: single({ after: 100, expired: ({ arm }) => { arm('keep'); return { at: 'late' } } }) }) },
+    dead: { arms: { b: { after: 100, expired: ({ arm }) => { arm('keep'); return { at: 'late' } } } } },
     late: {},
     gone: { on: { GO: () => ({ at: 'late' }) } },
   },
@@ -1110,14 +1063,17 @@ export const begins = state<Shape, { type: 'GO' }>()({
     () => {
       const [graph] = graphsIn(`
 declare const read: (id: string) => Promise<string>
-export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'single' } }>()({
+export const s = state<{ data: { id: string; ids: string[] } }>()({
   data: { id: '', ids: [] },
-  loads: (load) => ({ one: load({ from: ['id'], args: ({ id }) => id, work: read, done: () => {} }), each: load({ each: 'ids', args: (key) => key, work: read, done: () => {} }) }),
-  calls: ({ single }) => ({ save: single({ work: () => 1, done: () => {} }) }),
+  loads: (load) => ({
+    one: load({ from: ['id'], args: ({ id }) => id, work: read, done: () => {} }),
+    each: load({ from: ['ids'], each: ({ ids }) => ids, args: (_, key) => key, work: read, done: () => {} }),
+  }),
+  write: (write) => write({ work: async () => 1, done: () => {} }),
 })`)
       deepStrictEqual(
         [graph!.loads, graph!.calls, graph!.findings],
-        [['one: work, from id', 'each: work, each ids'], ['save: work, single'], []],
+        [['one: work, from id', 'each: work, each ({ ids }) => ids, from ids'], [], []],
       )
     },
   ],
@@ -1126,23 +1082,22 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-locations-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const file = join(work, 'located.ts')
         writeFileSync(
           file,
           [
-            `import { state } from '${stateIndex}'`,
+            `import { state } from '${door}'`,
             `declare const dynTarget: string`,
             `declare const anyAt: any`,
             `declare const extra: Record<string, never>`,
             `export const located = state<`,
-            `  { arms: { unused: 'single' }; states: { live: {}; orphan: {} } },`,
+            `  { states: { live: {}; orphan: {} } },`,
             `  { type: 'GO' } | { type: 'UNHANDLED' }`,
             `>()({`,
             `  initial: 'live',`,
-            `  arms: ({ single }) => ({`,
-            `    unused: single({ after: 100 }),`,
-            `  }),`,
+            `  arms: {`,
+            `    unused: { after: 100, expired: () => {} },`,
+            `  },`,
             `  on: {`,
             `    GO: (_, { tell }) => { tell(dynTarget, { type: 'X' }) },`,
             `  },`,
@@ -1159,29 +1114,11 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
             `  },`,
             `  states: { live: {}, orphan: {} },`,
             `})`,
-            `declare const client: { all(): Promise<string[]> }`,
-            `declare const stream: AsyncIterable<string>`,
-            `const note = (_: string): void => {}`,
-            `export const waits = state<{ states: { a: {} } }>()({`,
-            `  initial: 'a',`,
-            `  states: {`,
-            `    a: {`,
-            `      async run({ outside }) {`,
-            `        await client.all()`,
-            `        note('after-await')`,
-            `        for await (const item of stream) { note(item) }`,
-            `        try { await outside(() => client.all()) }`,
-            `        catch { note('swallowed') }`,
-            `      },`,
-            `      failed: () => {},`,
-            `    },`,
-            `  },`,
-            `})`,
           ].join('\n'),
         )
-        const graphs = analyseGraphs([file], { tsconfig: join(root, 'tsconfig.json') }).get(file) ?? []
-        strictEqual(graphs.length, 3, formatGraphs(graphs))
-        const [first, second, third] = graphs
+        const graphs = analyseGraphs([file], { tsconfig }).get(file) ?? []
+        strictEqual(graphs.length, 2, formatGraphs(graphs))
+        const [first, second] = graphs
         deepStrictEqual(first!.findings, [
           { kind: 'defect', message: 'nothing takes UNHANDLED', file, line: 5, column: 24 },
           { kind: 'defect', message: 'orphan is never entered', file, line: 18, column: 5 },
@@ -1213,358 +1150,18 @@ export const s = state<{ data: { id: string; ids: string[] }; calls: { save: 'si
             column: 23,
           },
         ])
-        deepStrictEqual(third!.findings, [
-          {
-            kind: 'defect',
-            message: `work in a awaits client.all() outside its scope, and goes on to note('after-await'): wait for it with outside((signal) => ...)`,
-            file,
-            line: 37,
-            column: 9,
-          },
-          {
-            kind: 'defect',
-            message: `work in a awaits stream outside its scope, and goes on to note(item): wait for it with outside((signal) => ...)`,
-            file,
-            line: 39,
-            column: 9,
-          },
-          {
-            kind: 'defect',
-            message: `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to note('swallowed'): rethrow a Cancelled`,
-            file,
-            line: 41,
-            column: 9,
-          },
-        ])
       } finally {
         rmSync(work, { recursive: true, force: true })
       }
     },
   ],
+  // holds: graph.found-by-type
   [
-    'scope-owned waits (outside, sleep, combinators, and non-swallowing chains) report no unguarded-wait finding',
+    'curried builders (including compiled .d.ts facades and stored variables) are detected without double-counting non-Def factories',
     () => {
-      for (const owned of [
-        `await outside((s) => client.find('x', s))`,
-        `await outside((s) => client.find('x', s), { defer: () => {} })`,
-        `await outside((s) => client.find('x', s), { onExit: () => {} })`,
-        `await outside((s) => client.find('x', s), { onCancel: () => {} })`,
-        `await scope.outside(() => client.find('x'))`,
-        `await sleep(10)`,
-        `await (outside(() => client.all()) as Promise<string[]>)`,
-        `const found = outside(() => client.find('x')); await found`,
-        `await Promise.all([outside(() => client.find('x')), sleep(10)])`,
-        `await Promise.race([outside(() => client.find('x')), outside(() => client.find('y'))])`,
-        `await (signal.aborted ? sleep(1) : outside(() => client.find('x')))`,
-        `await outside(() => client.find('x')).then((found) => { void found })`,
-        `await outside(() => client.find('x')).finally(() => {})`,
-        `const { outside: wait } = scope; await wait(() => client.find('x'))`,
-        `await outside(() => client.find('x')).then(String)`,
-        `await outside(() => client.find('x')).then(String, undefined)`,
-        `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
-        `await outside(() => client.find('x')).then(String, (e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
-        `await outside(() => client.find('x')).then(() => sleep(10))`,
-        `await outside(() => client.find('x')).then((id) => outside(() => client.find(id)))`,
-        `await outside(() => client.find('x')).finally(() => sleep(10))`,
-        `await outside(() => client.find('x')).catch((e) => Promise.reject(e))`,
-        `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) return Promise.reject(e); return 'none' })`,
-        `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return outside(() => client.find('y')) })`,
-        `await Promise.any([outside(() => client.find('x')), sleep(10)])`,
-        `await Promise.any([outside(() => client.find('x')), sleep(10)]).catch((e) => { if (signal.aborted) throw e; return 'none' })`,
-        `const p = outside(() => client.find('x')); await Promise.all([p, p.then(String)])`,
-        `await (async (by: typeof scope): Promise<void> => { await by.sleep(1) })(scope)`,
-        `await ((wait: typeof outside): Promise<string> => wait(() => client.find('x')))(outside)`,
-      ])
-        deepStrictEqual(inWork(`${owned}; note('after')`), [], owned)
-    },
-  ],
-  [
-    'combinators or handlers swallowing Cancelled on a scope wait report rethrow-Cancelled, while external combinators suggest outside()',
-    () => {
-      for (const swallowed of [
-        `outside(() => client.find('x')).catch(() => 'none')`,
-        `outside(() => client.find('x')).catch((e) => { if (seen) return 'none'; throw e })`,
-        `outside(() => client.find('x')).then(undefined, String)`,
-        `Promise.allSettled([outside(() => client.find('x'))])`,
-        `Promise.any([outside(() => client.find('x')), sleep(10)]).catch((e) => { if (e instanceof Cancelled) throw e; return 'none' })`,
-      ])
-        deepStrictEqual(inWork(`await ${swallowed}; note('after')`), [caught(`note('after')`)], swallowed)
-      for (const external of [`Promise.all([])`, `Promise.race([client.find('x'), sleep(10)])`])
-        deepStrictEqual(inWork(`await ${external}; note('after')`), [goesOn(external, `note('after')`)], external)
-      deepStrictEqual(
-        inWork(
-          `await outside(() => client.find('x')).catch((e) => { if (e instanceof Cancelled) throw e; return client.find('y') }); note('after')`,
-        ),
-        [goesOn(`outside(() => client.find('x')).catch((e) => { if (e instan…`, `note('after')`)],
-      )
-    },
-  ],
-  [
-    'external awaits followed by irreversible effects report the awaited expression and first effect, including loops and long lines',
-    () => {
-      const expected: Array<[string, string[]]> = [
-        [`await client.find('x', signal); note('found')`, [goesOn(`client.find('x', signal)`, `note('found')`)]],
-        [`note(await client.find('x'))`, [goesOn(`client.find('x')`, `note(await client.find('x'))`)]],
-        [`seen = await client.find('x')`, [goesOn(`client.find('x')`, `seen = await client.find('x')`)]],
-        [`await client.all(); void note('a'); note('b')`, [goesOn('client.all()', `note('a')`)]],
-        [`await Promise.resolve(); if (seen) { note('later') }`, [goesOn('Promise.resolve()', `note('later')`)]],
-        [`if (await client.find('x')) return; note('y')`, [goesOn(`client.find('x')`, `note('y')`)]],
-        [`const found = client.find('x'); await found; note('y')`, [goesOn('found', `note('y')`)]],
-        [`let found = outside(() => client.find('x')); await found; note('y')`, [goesOn('found', `note('y')`)]],
-        [
-          `await Promise.all([outside(() => client.find('x')), client.all()]); note('y')`,
-          [goesOn(`Promise.all([outside(() => client.find('x')), client.all()])`, `note('y')`)],
-        ],
-        [
-          `await outside(() => client.find('x')).then((x) => client.find(x)); note('y')`,
-          [goesOn(`outside(() => client.find('x')).then((x) => client.find(x))`, `note('y')`)],
-        ],
-        [
-          `await outside(() => client.find('x')).then(async (x) => { void x }); note('y')`,
-          [goesOn(`outside(() => client.find('x')).then(async (x) => { void x …`, `note('y')`)],
-        ],
-        [
-          `const again = (x: string): Promise<string> => client.find(x); await outside(() => client.find('x')).then(again); note('y')`,
-          [goesOn(`outside(() => client.find('x')).then(again)`, `note('y')`)],
-        ],
-        [
-          `const loose: any = String; await outside(() => client.find('x')).then(loose); note('y')`,
-          [goesOn(`outside(() => client.find('x')).then(loose)`, `note('y')`)],
-        ],
-        [`await client.all(); await client.find('y')`, [goesOn('client.all()', `client.find('y')`)]],
-        [
-          `await client.all(); note('a'); await client.find('y'); note('b')`,
-          [goesOn('client.all()', `note('a')`), goesOn(`client.find('y')`, `note('b')`)],
-        ],
-        [`for (const id of ['x', 'y']) { note(id); await client.find(id) }`, [goesOn('client.find(id)', 'note(id)')]],
-        [
-          `await client.find(\n  'a name that is long enough that all of it would not fit on the line it is said on'); note('y')`,
-          [goesOn(`client.find( 'a name that is long enough that all of it wou…`, `note('y')`)],
-        ],
-      ]
-      for (const [body, findings] of expected) deepStrictEqual(inWork(body), findings, body)
-    },
-  ],
-  [
-    'harmless post-await code (local writes, scope cleanup, or return) and aborted/scope-wait guards report no finding',
-    () => {
-      for (const harmless of [
-        `await client.all()`,
-        `void await client.all()`,
-        `(await client.all())`,
-        `await client.all() as string[]`,
-        `const found = await client.find('x'); void found`,
-        `const count = (await client.all()).map(String).length; void count`,
-        `await client.all(); onExit(() => {})`,
-        `await client.all(); scope.onExit(() => {})`,
-        `await client.all(); defer(() => {})`,
-        `await client.all(); scope.defer(() => {})`,
-        `let own = ''; own = await client.find('x'); void own`,
-        `let count = 0; await client.all(); count++; void count`,
-        `const own: { found?: string } = { found: '' }; await client.all(); delete own.found`,
-        `const own = { found: '' }; own.found = await client.find('x')`,
-        `if (seen) { await client.all(); return } note('other way')`,
-        `for (const id of ['x', 'y']) { note(id); await client.find(id); break }`,
-      ])
-        deepStrictEqual(inWork(harmless), [], harmless)
-      for (const guarded of [
-        `await client.all(); if (signal.aborted) return; note('y')`,
-        `await client.all(); if (scope.signal.aborted) { throw new Error('left') } note('y')`,
-        `await client.all(); signal.throwIfAborted(); note('y')`,
-        `await client.all(); await sleep(1); note('y')`,
-        `await client.all(); note(await outside(() => client.find('x')))`,
-        `await client.all(); if (await outside(() => client.find('x'))) note('y')`,
-        `for (const id of ['x', 'y']) { await sleep(1); note(id); await client.find(id) }`,
-        `await client.all(); if (!signal.aborted) note('y')`,
-        `await client.all(); if (signal.aborted) return; else note('y')`,
-        `const sig = scope.signal; await client.all(); if (sig.aborted) return; note('y')`,
-        `const tell = (to: (release: () => void) => void): void => { to(() => {}) }; await client.all(); tell(onExit)`,
-        `const tell = (to: { onExit(release: () => void): void }): void => { to.onExit(() => {}) }; await client.all(); tell(scope)`,
-      ])
-        deepStrictEqual(inWork(guarded), [], guarded)
-    },
-  ],
-  [
-    'partial guards, inverted guards, short-circuited waits, and passing read-only scope members still report findings',
-    () => {
-      const cases: Array<[string, string]> = [
-        [`await client.all(); if (seen) return; note('y')`, `note('y')`],
-        [`await client.all(); if (signal.aborted) { void seen } note('y')`, `note('y')`],
-        [`await client.all(); if (!signal.aborted) { void seen } note('y')`, `note('y')`],
-        [`const save = (_: unknown): void => {}; await client.all(); save(signal)`, 'save(signal)'],
-        [`const save = (_: unknown): void => {}; await client.all(); save(scope.signal)`, 'save(scope.signal)'],
-        [`const save = (_: unknown): void => {}; await client.all(); save(rootSignal)`, 'save(rootSignal)'],
-        [`const save = (_: unknown): void => {}; await client.all(); save(scope.rootSignal)`, 'save(scope.rootSignal)'],
-        [`await client.all(); if (rootSignal.aborted) return; note('y')`, `note('y')`],
-        [`await client.all(); if (scope.rootSignal.aborted) return; note('y')`, `note('y')`],
-        [`await client.all(); rootSignal.throwIfAborted(); note('y')`, `rootSignal.throwIfAborted()`],
-        [`const rs = scope.rootSignal; await client.all(); if (rs.aborted) return; note('y')`, `note('y')`],
-        [`const rs = rootSignal; await client.all(); rs.throwIfAborted(); note('y')`, `rs.throwIfAborted()`],
-        [`const c = new AbortController(); await client.all(); if (c.signal.aborted) return; note('y')`, `note('y')`],
-        [`const save = (_: unknown): void => {}; await client.all(); save(scope.data)`, 'save(scope.data)'],
-        [`const save = (_: unknown): void => {}; await client.all(); save(scope.now)`, 'save(scope.now)'],
-        [`const save = (_: unknown): void => {}; await client.all(); save(scope.snapshot)`, 'save(scope.snapshot)'],
-        [`await client.all(); if (!signal.aborted) return; note('y')`, `note('y')`],
-        [`await client.all(); if (/* aborted */ seen) return; note('y')`, `note('y')`],
-        [`await client.all(); if (seen && await sleep(1)) return; note('y')`, `note('y')`],
-        [`await client.all(); seen ? await sleep(1) : undefined; note('y')`, `note('y')`],
-      ]
-      for (const [body, target] of cases) deepStrictEqual(inWork(body), [goesOn('client.all()', target)], body)
-    },
-  ],
-  [
-    'controlling-expression awaits, for-await, switch, try/catch, Promise.any, and mutations after await are reported accurately',
-    () => {
-      const expected: Array<[string, string[]]> = [
-        [`if (await client.find('x')) { note('y') }`, [goesOn(`client.find('x')`, `note('y')`)]],
-        [`for (const x of await client.all()) { note(x) }`, [goesOn('client.all()', 'note(x)')]],
-        [`while (await client.find('x')) { note('y') }`, [goesOn(`client.find('x')`, `note('y')`)]],
-        [`switch (await client.find('x')) { case 'a': note('y'); break }`, [goesOn(`client.find('x')`, `note('y')`)]],
-        [`try { await client.find('x') } catch { note('err') }`, [goesOn(`client.find('x')`, `note('err')`)]],
-        [`await client.all(); switch (seen) { case 'a': note('y'); break }`, [goesOn('client.all()', `note('y')`)]],
-        [`await client.all(); const next = await client.find('y'); void next`, []],
-        [
-          `await client.all(); const next = await client.find('y'); note(next)`,
-          [goesOn('client.all()', 'note(next)'), goesOn(`client.find('y')`, 'note(next)')],
-        ],
-        [
-          `try { await Promise.any([outside(() => client.find('x')), sleep(10)]) } catch (e) { if (e instanceof Cancelled) throw e; note('err') }`,
-          [
-            `work in a catches what Promise.any over its scope ends with (AggregateError, not Cancelled), and goes on to note('err'): check signal.aborted or rethrow`,
-          ],
-        ],
-        [
-          `try { await Promise.any([outside(() => client.find('x')), sleep(10)]) } catch { if (signal.aborted) return; note('err') }`,
-          [],
-        ],
-        [`let n = 0; void n; await client.all(); seen = 'a'`, [goesOn('client.all()', `seen = 'a'`)]],
-        [`await client.all(); delete ext.k`, [goesOn('client.all()', 'delete ext.k')]],
-        [`await client.all(); ext.n++`, [goesOn('client.all()', 'ext.n++')]],
-        [
-          `declare const stream: AsyncIterable<string>; for await (const item of stream) { note(item) }`,
-          [goesOn('stream', 'note(item)')],
-        ],
-        [
-          `declare const stream: AsyncIterable<string>; for await (const item of stream) { if (signal.aborted) return; note(item) } note('done')`,
-          [goesOn('stream', `note('done')`)],
-        ],
-        [
-          `declare const stream: AsyncIterable<string>; for await (const item of stream) { if (signal.aborted) return; note(item) } if (signal.aborted) return; note('done')`,
-          [],
-        ],
-      ]
-      for (const [body, findings] of expected) deepStrictEqual(inWork(body), findings, body)
-    },
-  ],
-  [
-    'try/catch around scope waits distinguishes rethrown Cancelled, finally cleanup, and nested async functions',
-    () => {
-      deepStrictEqual(
-        inWork(`try { await outside(() => client.find('x')) } finally { await client.all(); note('ended') }`),
-        [],
-      )
-      deepStrictEqual(inWork(`try { await client.all() } finally { note('ended') }`), [])
-      deepStrictEqual(
-        inWork(
-          `const later = async (): Promise<void> => { await client.all(); note('y') }; void later; await sleep(1)`,
-        ),
-        [],
-      )
-      deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch { /* Cancelled */ note('err') }`), [
-        caught(`note('err')`),
-      ])
-      deepStrictEqual(
-        inWork(
-          `try { await outside(() => client.find('x')) } catch (err) { if (!(err instanceof Cancelled)) note('err') } note('after')`,
-        ),
-        [caught(`note('after')`)],
-      )
-      deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch { note('failed') }`), [
-        caught(`note('failed')`),
-      ])
-      deepStrictEqual(inWork(`try { await outside(() => client.find('x')) } catch {} note('after')`), [
-        caught(`note('after')`),
-      ])
-      deepStrictEqual(
-        inWork(
-          `for (const id of ['x']) { try { void (await outside(() => client.find(id))) } catch (error) { note(String(error)) } }`,
-        ),
-        [caught('note(String(error))')],
-      )
-      for (const told of [
-        `try { await outside(() => client.find('x')) } catch {}`,
-        `try { await outside(() => client.find('x')) } catch (error) { note('failed'); throw error }`,
-        `try { await outside(() => client.find('x')) } catch { return }`,
-        `try { await outside(() => client.find('x')) } catch (error) { if (signal.aborted) return; note(String(error)) }`,
-        `try { await outside(() => client.find('x')) } catch (error) { if (error instanceof Cancelled) throw error; note(String(error)) }`,
-        `try { void seen } catch { note('failed') }`,
-        `try { const later = async (): Promise<void> => { await outside(() => client.all()) }; void later } catch { note('failed') }`,
-      ])
-        deepStrictEqual(inWork(told), [], told)
-    },
-  ],
-  [
-    'unguarded-wait checks handle renamed Cancelled imports, non-scope sleep imports, root run, named run, and skip answers',
-    () => {
-      const idx = join(root, 'src', 'index.ts').replaceAll('\\', '/')
-      deepStrictEqual(
-        findingsIn(`
-declare const client: { find(id: string): Promise<string> }
-const note = (text: string): void => { void text }
-export const s = state<{}>()({ run: async () => note(await client.find('x')), failed: () => {} })`)[0],
-        [
-          `work awaits client.find('x') outside its scope, and goes on to note(await client.find('x')): wait for it with outside((signal) => ...)`,
-        ],
-      )
-      deepStrictEqual(
-        findingsIn(`
-import { Cancelled as C } from '${idx}'
-declare const client: { find(id: string): Promise<string> }
-const note = (text: string): void => { void text }
-export const s = state<{ states: { a: {} } }>()({
-  initial: 'a',
-  states: { a: { async run({ outside }) { try { await outside(() => client.find('x')) } catch (err) { if (err instanceof C) throw err; note('err') } }, failed: () => {} } },
-})`)[0],
-        [],
-      )
-      deepStrictEqual(
-        findingsIn(`
-import { system as sleep } from '${idx}'
-const note = (text: string): void => { void text }
-export const s = state<{ states: { a: {} } }>()({
-  initial: 'a',
-  states: { a: { async run() { await (sleep as unknown as (ms: number) => Promise<void>)(10); note('after') }, failed: () => {} } },
-})`)[0],
-        [
-          `work in a awaits (sleep as unknown as (ms: number) => Promise<void>)(10) outside its scope, and goes on to note('after'): wait for it with outside((signal) => ...)`,
-        ],
-      )
-      deepStrictEqual(
-        findingsIn(`
-declare const client: { all(): Promise<string[]> }
-const note = (text: string): void => { void text }
-type Asks = { LIST: { args: {}; answer: string[] } }
-export const s = state<{}, never, Asks>()({ answers: { LIST: async () => { const all = await client.all(); note('listed'); return all } } })`)[0],
-        [],
-      )
-      deepStrictEqual(
-        findingsIn(`
-declare const client: { all(): Promise<string[]> }
-const note = (text: string): void => { void text }
-const working = async (): Promise<void> => { await client.all(); note('y') }
-export const s = state<{}>()({ run: working, failed: () => {} })`)[0],
-        [
-          `work awaits client.all() outside its scope, and goes on to note('y'): wait for it with outside((signal) => ...)`,
-        ],
-      )
-    },
-  ],
-  [
-    'curried builders (including compiled .d.ts forNet facades and stored variables) are detected without double-counting non-Def factories',
-    () => {
-      const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+      const doorSource = join(root, 'door', 'index.ts').replaceAll('\\', '/')
       const beside = {
-        'facade.d.ts': `import type { AnyEvent, Asks, Def, Net, Shape, State } from '${stateIndex}'\nexport declare const packState: <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => <D extends Def<S, S, '', E, A, Net>>(def: D) => State<S, E, A>\n`,
+        'facade.d.ts': `import type { AnyEvent } from '${door}'\nimport type { Asks, Shape, State, Typed } from '${doorSource}'\nexport declare const packState: <S extends Shape, E extends AnyEvent = never, A extends Asks = {}>() => (def: Typed<S, '', S, E, A, never>) => State<S, E, A>\n`,
       }
       const gs = graphsIn(
         `
@@ -1574,10 +1171,10 @@ type BoundShape = { states: { a: {}; b: {} } }
 type FacadeDirectShape = { states: { a: {}; b: {} } }
 type FacadeCurriedShape = { states: { a: {}; b: {} } }
 type FactoryShape = { data: { n: number }; states: { a: {}; b: {} } }
-type Net = { systems: {}; surfaces: {}; views: {} }
+type Net = { here: {}; peers: {}; views: {} }
 const makeStored = state<StoredShape, { type: 'GO' }>()
 export const stored = makeStored({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
-const builders = { make: forNet<Net>()<BoundShape, { type: 'GO' }>() }
+const builders = { make: stateIn<Net>()<BoundShape, { type: 'GO' }>() }
 export const bound = builders.make({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
 export const facadeDirect = packState<FacadeDirectShape, { type: 'GO' }>()({ initial: 'a', on: { GO: () => ({ at: 'b' }) }, states: { a: {}, b: {} } })
 const makeFromFacade = packState<FacadeCurriedShape, { type: 'GO' }>()
@@ -1602,7 +1199,6 @@ export const built = makeFactory(1)`,
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-cache-'))
       try {
-        const stateIndex = join(root, 'src', 'index.ts').replaceAll('\\', '/')
         const pkgDir = join(work, 'node_modules', 'demo-pkg')
         mkdirSync(pkgDir, { recursive: true })
         writeFileSync(join(pkgDir, 'a.d.ts'), `export declare const next: { at: 'a' }\n`)
@@ -1610,12 +1206,20 @@ export const built = makeFactory(1)`,
         writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'demo-pkg', types: './a.d.ts' }))
         writeFileSync(
           join(work, 'tsconfig.json'),
-          JSON.stringify({ extends: './base', compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } }),
+          JSON.stringify({
+            extends: './base',
+            compilerOptions: {
+              module: 'NodeNext',
+              moduleResolution: 'NodeNext',
+              allowImportingTsExtensions: true,
+              noEmit: true,
+            },
+          }),
         )
         const file = join(work, 'states.ts')
         writeFileSync(
           file,
-          `import { state } from '${stateIndex}'\nimport { next } from 'demo-pkg'\nexport const s = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ initial: 'a', on: { GO: () => next }, states: { a: {}, b: {} } })\n`,
+          `import { state } from '${door}'\nimport { next } from 'demo-pkg'\nexport const s = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ initial: 'a', on: { GO: () => next }, states: { a: {}, b: {} } })\n`,
         )
         const read = () => analyseGraphs([file], { tsconfig: join(work, 'tsconfig.json') }).get(file)![0]!
         deepStrictEqual(read().moves, [{ from: 'anywhere', on: 'GO', to: ['a'] }])
@@ -1628,7 +1232,7 @@ export const built = makeFactory(1)`,
         writeFileSync(join(work, 'alias.ts'), `export const target = { at: 'a' as const }\n`)
         writeFileSync(
           join(work, 'alias-state.ts'),
-          `import { state } from '${stateIndex}'\nimport { target } from '@alias'\nexport const s = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ initial: 'a', on: { GO: () => target }, states: { a: {}, b: {} } })\n`,
+          `import { state } from '${door}'\nimport { target } from '@alias'\nexport const s = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({ initial: 'a', on: { GO: () => target }, states: { a: {}, b: {} } })\n`,
         )
         const readAlias = () =>
           analyseGraphs([join(work, 'alias-state.ts')], { tsconfig: join(work, 'tsconfig.json') }).get(
@@ -1651,43 +1255,48 @@ export const built = makeFactory(1)`,
     () => {
       const [g] = graphsIn(`
 type Net = {
-  systems: { svc: { events: never; asks: { GET: { args: { n: number }; answer: number } } } }
-  surfaces: {}
-  views: { docs: { item: { args: { id: string }; result: string } } }
+  here: {}
+  peers: {}
+  views: { docs: { item: { args: { id: string }; rows: string } } }
 }
-const net = forNet<Net>()
-type Shape = { data: { n: number; ids: Record<string, true> }; arms: { pulse: 'single' } }
+const net = stateIn<Net>()
+type Shape = { data: { n: number; ids: string[] } }
 export const s = net<Shape, never>()({
-  data: { n: 0, ids: {} },
-  arms: ({ single }) => ({
-    pulse: single({
+  data: { n: 0, ids: [] },
+  arms: {
+    pulse: {
       get after() {
         return 300
       },
-    }),
-  }),
+      expired: () => {},
+    },
+  },
   loads: (load) => ({
-    got: load('svc', 'GET', {
+    got: load({
       get from() {
         return ['n'] as const
       },
       args: (d) => ({ n: d.n }),
+      work: async (input: { n: number }) => input.n,
       done: () => {},
     }),
   }),
   follows: (follow) => ({
-    items: follow('docs', 'item', {
+    items: follow({
+      feature: 'docs',
+      view: 'item',
       get each() {
-        return 'ids' as const
+        return (d: { ids: string[] }) => d.ids
       },
-      args: (id) => ({ id }),
+      args: (_, id) => ({ id }),
       updated: () => {},
     }),
   }),
 })`)
       deepStrictEqual(g!.arms, [{ name: 'pulse', in: '', kind: 'single', after: 'after', whenArmed: 'restart' }])
-      deepStrictEqual(g!.loads, ['got: svc GET, from what from names'])
-      deepStrictEqual(g!.follows, ['items: docs item, each each'])
+      deepStrictEqual(g!.loads, ['got: work, from what from names'])
+      // A getter beside them may write the feature and the view as it is read, so they are not read as written.
+      deepStrictEqual(g!.follows, ['items: ? ?, each each'])
       for (const line of [...g!.arms.map((a) => a.after), ...g!.loads, ...g!.follows]) ok(!line.includes('\n'), line)
     },
   ],
@@ -1700,28 +1309,23 @@ export const s = net<Shape, never>()({
       const [g] = graphsIn(
         `
 import { frozenExport } from './frozen-keys.ts'
-type Net = {
-  systems: { svc: { events: never; asks: { GET: { args: { q: string; r?: string }; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
 type Shape = { data: { q: string; r: string } }
+declare const get: (input: { q: string; r?: string }) => Promise<string>
 const localKeys = ['q'] as const
 const extra = ['r'] as const
 const frozenLocal = Object.freeze(['q'] as 'q'[])
-export const s = net<Shape, never>()({
+export const s = state<Shape, never>()({
   data: { q: '', r: '' },
   loads: (load) => ({
-    castOne: load('svc', 'GET', { from: ['q'] as 'q'[], args: (d) => ({ q: d.q }), done: () => {} }),
-    castTwo: load('svc', 'GET', { from: ['q', 'r'] as ('q' | 'r')[], args: (d) => ({ q: d.q, r: d.r }), done: () => {} }),
-    sat: load('svc', 'GET', { from: ['q'] as const satisfies readonly ('q')[], args: (d) => ({ q: d.q }), done: () => {} }),
-    angle: load('svc', 'GET', { from: <'q'[]>['q'], args: (d) => ({ q: d.q }), done: () => {} }),
-    empty: load('svc', 'GET', { from: [] as ('q')[], args: () => ({ q: '' }), done: () => {} }),
-    viaConst: load('svc', 'GET', { from: localKeys, args: (d) => ({ q: d.q }), done: () => {} }),
-    viaFrozenExport: load('svc', 'GET', { from: frozenExport, args: (d) => ({ q: d.q }), done: () => {} }),
-    viaFrozenLocal: load('svc', 'GET', { from: frozenLocal, args: (d) => ({ q: d.q }), done: () => {} }),
-    viaSpread: load('svc', 'GET', { from: [...localKeys, ...extra], args: (d) => ({ q: d.q, r: d.r }), done: () => {} }),
+    castOne: load({ from: ['q'] as 'q'[], args: (d) => ({ q: d.q }), work: get, done: () => {} }),
+    castTwo: load({ from: ['q', 'r'] as ('q' | 'r')[], args: (d) => ({ q: d.q, r: d.r }), work: get, done: () => {} }),
+    sat: load({ from: ['q'] as const satisfies readonly ('q')[], args: (d) => ({ q: d.q }), work: get, done: () => {} }),
+    angle: load({ from: <'q'[]>['q'], args: (d) => ({ q: d.q }), work: get, done: () => {} }),
+    empty: load({ from: [] as ('q')[], args: () => ({ q: '' }), work: get, done: () => {} }),
+    viaConst: load({ from: localKeys, args: (d) => ({ q: d.q }), work: get, done: () => {} }),
+    viaFrozenExport: load({ from: frozenExport, args: (d) => ({ q: d.q }), work: get, done: () => {} }),
+    viaFrozenLocal: load({ from: frozenLocal, args: (d) => ({ q: d.q }), work: get, done: () => {} }),
+    viaSpread: load({ from: [...localKeys, ...extra], args: (d) => ({ q: d.q, r: d.r }), work: get, done: () => {} }),
   }),
 })`,
         beside,
@@ -1729,15 +1333,15 @@ export const s = net<Shape, never>()({
       strictEqual(g!.complete, true, messages(g!).join('; '))
       deepStrictEqual(g!.findings, [])
       deepStrictEqual(g!.loads, [
-        'castOne: svc GET, from q',
-        'castTwo: svc GET, from q, r',
-        'sat: svc GET, from q',
-        'angle: svc GET, from q',
-        'empty: svc GET, once',
-        'viaConst: svc GET, from q',
-        'viaFrozenExport: svc GET, from q',
-        'viaFrozenLocal: svc GET, from q',
-        'viaSpread: svc GET, from q, r',
+        'castOne: work, from q',
+        'castTwo: work, from q, r',
+        'sat: work, from q',
+        'angle: work, from q',
+        'empty: work, once',
+        'viaConst: work, from q',
+        'viaFrozenExport: work, from q',
+        'viaFrozenLocal: work, from q',
+        'viaSpread: work, from q, r',
       ])
     },
   ],
@@ -1745,26 +1349,22 @@ export const s = net<Shape, never>()({
     'follows local const load template spreads inside exported factory functions',
     () => {
       const [fnFactory, arrowFactory] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { GET: { args: [string, string]; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
 type Shape = { data: { q: string }; states: { a: {}; b: {} } }
+declare const get: (input: [string, string]) => Promise<string>
 export function make(param: string) {
   const template = {
     from: ['q'] as 'q'[],
     args: (d: { q: string }): [string, string] => [param, d.q],
+    work: get,
     done: () => undefined,
   }
-  return net<Shape, { type: 'NEXT' }>()({
+  return state<Shape, { type: 'NEXT' }>()({
     data: { q: '' },
     initial: 'a',
     on: { NEXT: () => ({ at: 'b' }) },
     states: {
-      a: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
-      b: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
+      a: { loads: (load) => ({ got: load({ ...template }) }) },
+      b: { loads: (load) => ({ got: load({ ...template }) }) },
     },
   })
 }
@@ -1772,15 +1372,16 @@ export const makeArrow = (param: string) => {
   const template = {
     from: ['q'] as const,
     args: (d: { q: string }): [string, string] => [param, d.q],
+    work: get,
     done: () => undefined,
   }
-  const built = net<Shape, { type: 'NEXT' }>()({
+  const built = state<Shape, { type: 'NEXT' }>()({
     data: { q: '' },
     initial: 'a',
     on: { NEXT: () => ({ at: 'b' }) },
     states: {
-      a: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
-      b: { loads: (load) => ({ got: load('svc', 'GET', { ...template }) }) },
+      a: { loads: (load) => ({ got: load({ ...template }) }) },
+      b: { loads: (load) => ({ got: load({ ...template }) }) },
     },
   })
   return built
@@ -1788,7 +1389,7 @@ export const makeArrow = (param: string) => {
       for (const g of [fnFactory!, arrowFactory!]) {
         strictEqual(g.complete, true, messages(g).join('; '))
         deepStrictEqual(g.findings, [])
-        deepStrictEqual(g.loads, ['got in a: svc GET, from q', 'got in b: svc GET, from q'])
+        deepStrictEqual(g.loads, ['got in a: work, from q', 'got in b: work, from q'])
       }
     },
   ],
@@ -1857,200 +1458,6 @@ export const byHelper = state<S>()({
           ['c is never entered'],
         )
       }
-    },
-  ],
-  [
-    'loads with every resolve literal constants, keep non-literal expressions, format object options, and omit undefined',
-    () => {
-      const [g] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string }; GET: { args: { id: string }; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
-const POLL = 1000
-const poll: number = 1000
-const POLL_CFG = { ms: 2000, first: 'after' } as const
-const pollCfg: { ms: number; first: 'after' } = { ms: 2000, first: 'after' }
-type Shape = { data: { rev: number; ids: string[] } }
-export const s = net<Shape, never>()({
-  data: { rev: 0, ids: [] },
-  loads: (load) => ({
-    once: load('svc', 'PING', { every: 5000, done: () => {} }),
-    emptyFrom: load('svc', 'PING', { from: [], every: 500, done: () => {} }),
-    fromField: load('svc', 'PING', { from: ['rev'], every: POLL, done: () => {} }),
-    nonLiteral: load('svc', 'PING', { every: poll, done: () => {} }),
-    objDefault: load('svc', 'PING', { every: { ms: 500 }, done: () => {} }),
-    objImmediate: load('svc', 'PING', { every: { ms: POLL, first: 'immediately' }, done: () => {} }),
-    objAfter: load('svc', 'PING', { every: { ms: POLL, first: 'after' }, done: () => {} }),
-    objAfterDynamic: load('svc', 'PING', { every: { ms: poll, first: 'after' }, done: () => {} }),
-    constObj: load('svc', 'PING', { every: POLL_CFG, done: () => {} }),
-    typedObj: load('svc', 'PING', { every: pollCfg, done: () => {} }),
-    perKey: load('svc', 'GET', { each: 'ids', args: (id) => ({ id }), every: POLL, done: () => {} }),
-    perKeyFrom: load('svc', 'GET', { each: 'ids', from: ['rev'], args: (id) => ({ id }), every: { ms: 750, first: 'after' }, done: () => {} }),
-    local: load({ work: () => 1, every: 250, done: () => {} }),
-    notPolling: load('svc', 'PING', { every: undefined, done: () => {} }),
-  }),
-})`)
-      deepStrictEqual(g!.loads, [
-        'once: svc PING, every 5000ms',
-        'emptyFrom: svc PING, every 500ms',
-        'fromField: svc PING, from rev, every 1000ms',
-        'nonLiteral: svc PING, every poll',
-        'objDefault: svc PING, every 500ms',
-        'objImmediate: svc PING, every 1000ms',
-        'objAfter: svc PING, every 1000ms, first after',
-        'objAfterDynamic: svc PING, every poll, first after',
-        'constObj: svc PING, every 2000ms, first after',
-        'typedObj: svc PING, every 2000ms, first after',
-        'perKey: svc GET, each ids, every 1000ms',
-        'perKeyFrom: svc GET, each ids, from rev, every 750ms, first after',
-        'local: work, every 250ms',
-        'notPolling: svc PING, once',
-      ])
-      deepStrictEqual(g!.findings, [])
-    },
-  ],
-  [
-    'loads with shorthand every and ms/first properties resolve literal constants',
-    () => {
-      const [g] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
-const every = 1000
-const ms = 500
-const first = 'after'
-export const s = net<{}, never>()({
-  loads: (load) => ({
-    shorthandEvery: load('svc', 'PING', { every, done: () => {} }),
-    shorthandObj: load('svc', 'PING', { every: { ms, first }, done: () => {} }),
-  }),
-})`)
-      deepStrictEqual(g!.loads, [
-        'shorthandEvery: svc PING, every 1000ms',
-        'shorthandObj: svc PING, every 500ms, first after',
-      ])
-      deepStrictEqual(g!.findings, [])
-    },
-  ],
-  [
-    'loads with union-annotated shorthand every and first preserve control-flow narrowing',
-    () => {
-      const [g] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
-const first: 'after' | 'immediately' = 'after'
-let every: 1000 | 2000 = 1000
-export const s = net<{}, never>()({
-  loads: (load) => ({
-    narrowedEvery: load('svc', 'PING', { every, done: () => {} }),
-    narrowedFirst: load('svc', 'PING', { every: { ms: 500, first }, done: () => {} }),
-  }),
-})`)
-      deepStrictEqual(g!.loads, [
-        'narrowedEvery: svc PING, every 1000ms',
-        'narrowedFirst: svc PING, every 500ms, first after',
-      ])
-      deepStrictEqual(g!.findings, [])
-    },
-  ],
-  [
-    'follows every options through const spread templates in exported factories',
-    () => {
-      const [objEvery, constEvery] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { GET: { args: [string, string]; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
-const POLL = 1000
-type Shape = { data: { q: string }; states: { a: {}; b: {} } }
-export function makeObj(param: string) {
-  const tpl = {
-    from: ['q'] as 'q'[],
-    every: { ms: 1000, first: 'after' as const },
-    args: (d: { q: string }): [string, string] => [param, d.q],
-    done: () => undefined,
-  }
-  return net<Shape, { type: 'NEXT' }>()({
-    data: { q: '' },
-    initial: 'a',
-    on: { NEXT: () => ({ at: 'b' }) },
-    states: {
-      a: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
-      b: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
-    },
-  })
-}
-export function makeConst(param: string) {
-  const tpl = {
-    from: ['q'] as const,
-    every: POLL,
-    args: (d: { q: string }): [string, string] => [param, d.q],
-    done: () => undefined,
-  }
-  return net<Shape, { type: 'NEXT' }>()({
-    data: { q: '' },
-    initial: 'a',
-    on: { NEXT: () => ({ at: 'b' }) },
-    states: {
-      a: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
-      b: { loads: (load) => ({ got: load('svc', 'GET', { ...tpl }) }) },
-    },
-  })
-}`)
-      strictEqual(objEvery!.complete, true, messages(objEvery!).join('; '))
-      deepStrictEqual(objEvery!.findings, [])
-      deepStrictEqual(objEvery!.loads, [
-        'got in a: svc GET, from q, every 1000ms, first after',
-        'got in b: svc GET, from q, every 1000ms, first after',
-      ])
-      strictEqual(constEvery!.complete, true, messages(constEvery!).join('; '))
-      deepStrictEqual(constEvery!.findings, [])
-      deepStrictEqual(constEvery!.loads, [
-        'got in a: svc GET, from q, every 1000ms',
-        'got in b: svc GET, from q, every 1000ms',
-      ])
-    },
-  ],
-  [
-    'follows spreads inside every object literals and spread overrides on own work',
-    () => {
-      const [g] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
-type Shape = { data: { q: string } }
-const pollBase = { ms: 1000 } as const
-const ownTpl = { from: ['q'] as const, every: { ...pollBase, first: 'after' as const } }
-export const s = net<Shape, never>()({
-  data: { q: '' },
-  loads: (load) => ({
-    spreadEvery: load('svc', 'PING', { every: { ...pollBase, first: 'after' }, done: () => {} }),
-    ownSpread: load({ ...ownTpl, work: (d) => d.q, done: () => {} }),
-    cleared: load({ ...ownTpl, every: undefined, work: (d) => d.q, done: () => {} }),
-  }),
-})`)
-      strictEqual(g!.complete, true, messages(g!).join('; '))
-      deepStrictEqual(g!.findings, [])
-      deepStrictEqual(g!.loads, [
-        'spreadEvery: svc PING, every 1000ms, first after',
-        'ownSpread: work, from q, every 1000ms, first after',
-        'cleared: work, from q',
-      ])
     },
   ],
   [
@@ -2483,7 +1890,7 @@ void bag`)
 declare const read: (id: string) => Promise<string>
 type Shape = {
   data: { id: string }
-  states: { idle: {}; busy: { arms: { late: 'single' }; states: { fetching: {}; saving: {} } }; failed: {} }
+  states: { idle: {}; busy: { states: { fetching: {}; saving: {} } }; failed: {} }
 }
 export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE' }>()({
   data: { id: '' },
@@ -2493,13 +1900,13 @@ export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE'
     idle: { on: { GO: () => ({ at: 'busy' }) } },
     busy: {
       initial: 'fetching',
-      arms: ({ single }) => ({ late: single({ after: 100, expired: () => ({ at: 'failed' }) }) }),
+      arms: { late: { after: 100, expired: () => ({ at: 'failed' }) } },
       on: { BACK: () => ({ at: 'busy.fetching' }) },
       states: {
         fetching: {
           loads: (load) => ({ got: load({ from: ['id'], args: ({ id }) => id, work: read, done: (_, { arm }) => { arm('late'); return { at: 'busy.saving' } } }) }),
         },
-        saving: { run: () => ({ at: 'idle' }), failed: () => ({ at: 'failed' }) },
+        saving: { run: (run) => run({ work: async () => 1, done: (outcome) => ({ at: outcome.ok ? 'idle' : 'failed' }) }) },
       },
     },
     failed: {},
@@ -2523,8 +1930,8 @@ export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE'
           '      loads got: work, from id',
           '        done → busy.saving',
           '    saving',
-          '      run ends → idle',
-          '      run fails → failed',
+          '      run: work',
+          '        done → idle | failed',
           '  failed',
           "  reaches: arm 'late'",
           '  findings: none',
@@ -2532,52 +1939,53 @@ export const s = state<Shape, { type: 'GO' } | { type: 'BACK' } | { type: 'NOTE'
       )
 
       // Internal handlers, entries written out of KINDS order, on/internal events shaped like `<name> (<heard>)`,
-      // colliding names across kinds, starts (root + nested Each), loads progress, unarmed-timer expiry, mixed known + ?,
+      // colliding names across kinds, starts (root + nested each), loads progress, unarmed-timer expiry, mixed known + ?,
       // '' state, leaf with initial, stray states (multiple handlers + placed-only), and CRLF normalization.
       const [, rich, strayGraph, leafWithInit] = graphsIn(`
-import type { Each } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
 declare const flag: boolean
 declare const anyNext: () => any
 declare const read: (v: number) => Promise<number>
 type Child = { data: { v: number } }
 const child = state<Child>()({ data: { v: 0 } })
 type Net = {
-  svc: { data: { v: number }; asks: { PING: { args: {}; answer: number } } }
+  here: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
+  peers: {}
+  views: { svc: { v: { args: undefined; rows: number } } }
 }
-const net = forNet<Net>()
+const net = stateIn<Net>()
 type Rich = {
   data: { v: number }
-  internal: { type: 'STEP' } | { type: 'got (done)' }
-  starts: { ping: typeof child }
-  calls: { ping: 'single' }
-  arms: { drop: 'single'; pulse: 'each' }
-  states: { '': {}; ready: { starts: { kid: Each<typeof child> } }; done: {} }
+  states: { '': {}; ready: {}; done: {} }
 }
-export const r = net<Rich, { type: 'GO' } | { type: 'got (done)' }, { GET: { args: {}; answer: number } }>()({
+export const r = net<
+  Rich,
+  { type: 'GO' } | { type: 'got (done)' },
+  { GET: { args: {}; answer: number } },
+  { type: 'STEP' } | { type: 'got (done)' }
+>()({
   data: { v: 0 },
   initial: '',
-  arms: ({ single, each }) => ({
-    drop: single({ after: 50, expired: () => ({ at: 'done' }) }),
-    pulse: each({ after: 100, whenArmed: 'ignore', expired: () => ({ at: 'ready' }) }),
-  }),
-  calls: ({ single }) => ({ ping: single('svc', 'PING', { done: () => ({ at: 'done' }), progress: () => {} }) }),
+  arms: {
+    drop: { after: 50, expired: () => ({ at: 'done' }) },
+    pulse: { after: 100, whenArmed: 'ignore', each: true, expired: () => ({ at: 'ready' }) },
+  },
   loads: (load) => ({
     got: load({ from: ['v'], args: ({ v }) => v, work: read, done: () => ({ at: 'done' }), progress: () => {} }),
   }),
-  follows: (follow) => ({ watch: follow('svc', 'v', { updated: () => ({ at: 'done' }) }) }),
-  starts: () => ({ ping: child }),
+  follows: (follow) => ({ watch: follow({ feature: 'svc', view: 'v', updated: () => ({ at: 'done' }) }) }),
+  starts: (start) => ({ ping: start({ state: child }) }),
   answers: { GET: () => answered(1, { at: 'done' }) },
   internal: { STEP: () => ({ at: 'done' }), 'got (done)': () => ({ at: 'ready' }) },
   on: {
     GO: (_, { arm, disarm }) => {
-      arm('pulse', 'k')
-      disarm('pulse', 'k')
+      arm('pulse')
+      disarm('pulse')
       if (flag) return { at: 'ready' }
       return anyNext()
     },
     'got (done)': () => ({ at: 'done' }),
   },
-  states: { '': {}, ready: { starts: (start) => ({ kid: start.each(child) }) }, done: {} },
+  states: { '': {}, ready: { starts: (start) => ({ kid: start({ state: child, each: () => ['k'] }) }) }, done: {} },
 })
 type Stray = { states: { a: {} } }
 export const st = net<Stray, { type: 'GO' } | { type: 'BACK' }>()({
@@ -2585,7 +1993,7 @@ export const st = net<Stray, { type: 'GO' } | { type: 'BACK' }>()({
   states: {
     a: {},
     ghost: { on: { GO: () => ({ at: 'a' as const }), BACK: () => {} } },
-    ghost2: { follows: (follow) => ({ w: follow('svc', 'v', {}) }) },
+    ghost2: { follows: (follow) => ({ w: follow({ feature: 'svc', view: 'v' }) }) },
   },
 })
 export const leaf = state<{}>()({ initial: 'a' })`)
@@ -2606,9 +2014,6 @@ export const leaf = state<{}>()({ initial: 'a' })`)
           '  follows watch: svc v, once',
           '    updated → done',
           '  loads got: work, from v',
-          '    done → done',
-          '    progress: data only',
-          '  calls ping: svc PING, single',
           '    done → done',
           '    progress: data only',
           '  arms pulse: 100ms, each, ignored while armed',
@@ -2656,7 +2061,7 @@ export const leaf = state<{}>()({ initial: 'a' })`)
       const [g] = graphsIn(`
 type S = { states: { a: {}; b: {} } }
 declare const ext: () => { at: string }
-export const s = state<S, { type: 'TICK' }>()({
+export const s = state<S, { type: 'TICK' }, {}, { type: 'TICK' }>()({
   initial: 'a',
   on: { TICK: () => ({ at: 'b' as string }) },
   internal: { TICK: ext },
@@ -2673,15 +2078,15 @@ export const s = state<S, { type: 'TICK' }>()({
     },
   ],
   [
-    'answers recognizes wrapped, intersected, and extended Answered types while ignoring plain objects and fake Answered',
+    'answers recognizes wrapped, intersected, and extended answered types while ignoring plain objects and fake ones',
     () => {
       const [g] = graphsIn(`
-import { answered, type Answered } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+import type { AnsweredWith } from '${door}'
 type S = { states: { a: {}; b: {}; c: {}; d: {} } }
 const ANSWERED = Symbol('fake')
 interface FakeSym { readonly [ANSWERED]: true; readonly answer: number; readonly next: { at: 'b' } }
 type FakeRec = Record<typeof ANSWERED, true> & { readonly answer: number; readonly next: { at: 'b' } }
-type LibNoBrand = Pick<Answered<number, { at: 'b' }>, 'answer' | 'next'>
+type LibNoBrand = Pick<AnsweredWith<number, { at: 'b' }>, 'answer' | 'next'>
 type Asks = {
   RO: { args: {}; answer: number }
   INTER: { args: {}; answer: number }
@@ -2692,11 +2097,12 @@ type Asks = {
   FAKE_REC: { args: {}; answer: FakeRec }
   LIB_NO_BRAND: { args: {}; answer: LibNoBrand }
 }
-interface SubAnswered extends Answered<number, { at: 'd' }> {}
+type Sub = AnsweredWith<number, { at: 'd' }>
+interface SubAnswered extends Sub {}
 interface FakeAnswered<V, X> { answer: V; next: X }
 declare const ans: {
-  RO: () => Readonly<Answered<number, { at: 'b' }>>
-  INTER: () => Answered<number, { at: 'c' }> & { tag: true }
+  RO: () => Readonly<AnsweredWith<number, { at: 'b' }>>
+  INTER: () => AnsweredWith<number, { at: 'c' }> & { tag: true }
   SUB: () => SubAnswered
   PLAIN: () => { answer: number; next: { at: 'b' } }
   FAKE: () => FakeAnswered<number, { at: 'b' }>
@@ -2718,61 +2124,61 @@ void answered`)
     },
   ],
   [
-    'arms table uses right-wins deduplication and drops overwritten entries into unreadArms on unreadable overwrite or spread',
+    'arms table uses right-wins deduplication, reads options written elsewhere by their type, and drops into unreadArms what a spread or computed key may overwrite',
     () => {
       const [dedup, unreadOverwrite, unreadSpread, unreadComputed, multiline, nestedUnknowns] = graphsIn(`
-type S = { arms: { t: 'single'; u: 'single' }; states: { a: { arms: { sub: 'single' } }; b: { arms: { sib: 'single' } } } }
+type S = { states: { a: {}; b: {} } }
 declare const bad: () => unknown
 declare const more: Record<string, unknown>
 declare const k: string
 declare const cond: boolean
-declare const optsA: { after: number }
-declare const optsB: { after: number }
-declare const noAfterOpts: { whenArmed?: 'ignore' }
-declare const hiddenState: { loads: () => { hiddenLoad: unknown } }
+declare const optsA: { after: number; expired: () => void }
+declare const optsB: { after: number; expired: () => void }
+declare const noAfterOpts: { whenArmed?: 'ignore'; expired: () => void }
+declare const hiddenState: { loads: () => { hiddenLoad: never } }
 export const dedup = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({
-    t: single({ after: 100 }),
-    ['t']: single({ after: 200, whenArmed: 'ignore' }),
-    u: single({ after: 300 }),
-  }),
+  arms: {
+    t: { after: 100, expired: () => {} },
+    ['t']: { after: 200, whenArmed: 'ignore', expired: () => {} },
+    u: { after: 300, expired: () => {} },
+  },
   loads: (load) => ({
-    ...(more as Record<string, ReturnType<typeof load>>),
-    t: bad() as ReturnType<typeof load>,
+    ...(more as Record<string, never>),
+    t: bad() as never,
   }),
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
-    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
-    b: { arms: ({ single }) => ({ sib: single({ after: 60 }) }), on: { GO: (_e, { arm }) => { arm('sib') } } },
+    a: { arms: { sub: { after: 50, expired: () => {} } }, on: { GO: (_e, { arm }) => { arm('sub') } } },
+    b: { arms: { sib: { after: 60, expired: () => {} } }, on: { GO: (_e, { arm }) => { arm('sib') } } },
   },
 })
 export const unreadOverwrite = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({
-    t: single({ after: 100 }),
-    u: single({ after: 300 }),
-    ['t']: bad() as ReturnType<typeof single>,
-  }),
+  arms: {
+    t: { after: 100, expired: () => {} },
+    u: { after: 300, expired: () => {} },
+    ['t']: bad() as never,
+  },
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
-    a: { arms: ({ single }) => ({ sub: single({ after: 50 }) }), on: { GO: (_e, { arm }) => { arm('sub') } } },
+    a: { arms: { sub: { after: 50, expired: () => {} } }, on: { GO: (_e, { arm }) => { arm('sub') } } },
     b: {},
   },
 })
 export const unreadSpread = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({
-    t: single({ after: 100 }),
-    u: single({ after: 300 }),
-  }),
+  arms: {
+    t: { after: 100, expired: () => {} },
+    u: { after: 300, expired: () => {} },
+  },
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
     a: {
-      arms: ({ single }) => ({
-        sub: single({ after: 50 }),
-        ...(more as Record<string, ReturnType<typeof single>>),
-      }),
+      arms: {
+        sub: { after: 50, expired: () => {} },
+        ...(more as Record<string, never>),
+      },
       on: { GO: (_e, { arm }) => { arm('sub') } },
     },
     b: {},
@@ -2780,31 +2186,32 @@ export const unreadSpread = state<S, { type: 'GO' }>()({
 })
 export const unreadComputed = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({
-    t: single({ after: 100 }),
-    [k]: single({ after: 200 }),
-  }),
+  arms: {
+    t: { after: 100, expired: () => {} },
+    [k]: { after: 200, expired: () => {} },
+  },
   on: { GO: (_e, { arm }) => { arm('t') } },
   states: { a: {}, b: {} },
 })
 export const multiline = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({
-    t: single({
+  arms: {
+    t: {
       after: cond
         ? 100
         : 200,
-    }),
-    u: single(
+      expired: () => {},
+    },
+    u: (
       cond
         ? optsA
-        : optsB,
+        : optsB
     ),
-  }),
+  },
   on: { GO: (_e, { arm }) => { arm('t'); arm('u') } },
   states: {
     a: {
-      arms: ({ single }) => ({ sub: single(noAfterOpts) }),
+      arms: { sub: noAfterOpts },
       on: { GO: (_e, { arm }) => { arm('sub') } },
     },
     b: {},
@@ -2812,19 +2219,19 @@ export const multiline = state<S, { type: 'GO' }>()({
 })
 export const nestedUnknowns = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({
-    t: single({
+  arms: {
+    t: {
       after: 10,
       get expired() {
         return () => ({ at: 'b' as const })
       },
-    }),
-    u: single({
+    },
+    u: {
       after: 20,
       expired: () => ({ at: 'b' as const }),
-      ...(more as Record<string, unknown>),
-    }),
-  }),
+      ...(more as Record<string, never>),
+    },
+  },
   loads: (load) => ({
     getDone: load({
       work: async () => 1,
@@ -2846,11 +2253,11 @@ export const nestedUnknowns = state<S, { type: 'GO' }>()({
   states: {
     a: {
       ...(hiddenState as typeof hiddenState),
-      arms: ({ single }) => ({ sub: single({ after: 50 }) }),
+      arms: { sub: { after: 50, expired: () => {} } },
       on: { GO: (_e, { arm }) => { arm('sub') } },
     },
     b: {
-      arms: ({ single }) => ({ sib: single({ after: 60, expired: () => ({ at: 'a' }) }) }),
+      arms: { sib: { after: 60, expired: () => ({ at: 'a' }) } },
       on: { GO: (_e, { arm }) => { arm('sib') } },
     },
   },
@@ -2862,28 +2269,27 @@ export const nestedUnknowns = state<S, { type: 'GO' }>()({
         { name: 'sib', in: 'b', kind: 'single', after: '60ms', whenArmed: 'restart' },
       ])
       deepStrictEqual(dedup!.unreadArms, [])
+      // An entry whose options are written elsewhere is a timer of that name, read by what its type says.
       deepStrictEqual(unreadOverwrite!.arms, [
         { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
+        { name: 't', in: '', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
         { name: 'sub', in: 'a', kind: 'single', after: '50ms', whenArmed: 'restart' },
       ])
-      deepStrictEqual(unreadOverwrite!.unreadArms, [{ name: 't', in: '' }])
+      deepStrictEqual(unreadOverwrite!.unreadArms, [])
+      ok(messages(unreadOverwrite!).includes('could not statically read arms.t'), messages(unreadOverwrite!).join('; '))
       deepStrictEqual(unreadSpread!.arms, [
         { name: 't', in: '', kind: 'single', after: '100ms', whenArmed: 'restart' },
         { name: 'u', in: '', kind: 'single', after: '300ms', whenArmed: 'restart' },
       ])
       deepStrictEqual(unreadSpread!.unreadArms, [{ name: 'sub', in: 'a' }])
       deepStrictEqual(unreadComputed!.arms, [])
-      deepStrictEqual(unreadComputed!.unreadArms, [
-        { name: 't', in: '' },
-        { name: 'u', in: '' },
-      ])
+      deepStrictEqual(unreadComputed!.unreadArms, [{ name: 't', in: '' }])
       deepStrictEqual(multiline!.arms, [
         { name: 't', in: '', kind: 'single', after: 'cond ? 100 : 200', whenArmed: 'restart' },
         { name: 'u', in: '', kind: 'single', after: 'cond ? optsA : optsB.after', whenArmed: 'restart' },
         { name: 'sub', in: 'a', kind: 'single', after: 'ms at arm', whenArmed: 'restart' },
       ])
       for (const arm of multiline!.arms) ok(!arm.after.includes('\n'), arm.after)
-      ok(!multiline!.unknown.some((u) => u.on === 'u (expired)'), JSON.stringify(multiline!.unknown))
       // Verify table-tagged unknown outcomes nest under their arms/loads entries, hidden state marks only its own timers/loads.
       ok(nestedUnknowns!.text.includes('  arms t: 10ms, single\n    expired → b | ?'), nestedUnknowns!.text)
       ok(nestedUnknowns!.text.includes('  arms u: after ?, single\n    expired → b | ?'), nestedUnknowns!.text)
@@ -2910,34 +2316,28 @@ export const nestedUnknowns = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'text formatter keeps same-named loads/calls distinct, literal work-named events separate, and guards malformed/duplicate strays',
+    'text formatter keeps same-named loads and holds distinct, events named like what a table hears separate, and guards malformed/duplicate strays',
     () => {
       const [g] = graphsIn(`
-type Net = {
-  systems: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
-  surfaces: {}
-  views: {}
-}
-const net = forNet<Net>()
-type S = { calls: { ping: { args: {} } }; states: { a: {}; b: {}; c: {} } }
+type S = { states: { a: {}; b: {}; c: {} } }
 declare const sideEffect: () => void
-export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)' }>()({
+export const s = state<S, { type: 'ping (done)' } | { type: 'ping (acquired)' }>()({
   initial: 'a',
   on: {
-    '(its work ends)': (() => {
+    'ping (done)': (() => {
       void (async () => {
         await Promise.resolve()
         sideEffect()
       })
       return { at: 'b' }
     }),
-    '(its work fails)': () => ({ at: 'c' }),
+    'ping (acquired)': () => ({ at: 'c' }),
   },
   loads: (load) => ({
-    ping: load('svc', 'PING', { args: () => ({}), done: () => ({ at: 'b' }) }),
+    ping: load({ work: async () => 1, done: () => ({ at: 'b' }) }),
   }),
-  calls: ({ single }) => ({
-    ping: single('svc', 'PING', { done: () => ({ at: 'c' }) }),
+  holds: (hold) => ({
+    ping: hold({ acquire: async () => 1, release: () => undefined, acquired: () => ({ at: 'c' }) }),
   }),
   states: { a: {}, b: {}, c: {} },
 })`)
@@ -2946,43 +2346,18 @@ export const s = net<S, { type: '(its work ends)' } | { type: '(its work fails)'
         [
           'S',
           '  initial → a',
-          '  on (its work ends) → b',
-          '  on (its work fails) → c',
-          '  loads ping: svc PING, once',
+          '  on ping (done) → b',
+          '  on ping (acquired) → c',
+          '  holds ping',
+          '    acquired → c',
+          '  loads ping: work, once',
           '    done → b',
-          '  calls ping: svc PING, single',
-          '    done → c',
           '  a',
           '  b',
           '  c',
           '  findings: none',
         ].join('\n'),
       )
-      // An async on handler literally named '(its work ends)' and an async failed handler are not scanned by waitsOf as run().
-      const [asyncWorkEvent] = graphsIn(`
-type S = { states: { a: {}; b: {} } }
-declare const ext: () => Promise<void>
-declare const effect: () => void
-export const s = state<S, { type: '(its work ends)' }>()({
-  initial: 'a',
-  on: {
-    '(its work ends)': async () => {
-      await ext()
-      effect()
-    },
-  },
-  states: {
-    a: {
-      run: () => {},
-      failed: async () => {
-        await ext()
-        effect()
-      },
-    },
-    b: {},
-  },
-})`)
-      ok(!asyncWorkEvent!.findings.some((f) => f.message.includes('awaits')), JSON.stringify(asyncWorkEvent!.findings))
       // Direct graphText guard checks: malformed labels, empty-name entry, starts entry (no HEARS), and parent+child strays.
       const direct = graphText({
         title: 'Direct',
@@ -3084,8 +2459,8 @@ export const s = state<S, { type: 'GO' }>()({
       const [spreadAfter] = graphsIn(`
 type S = {
   states: {
-    b: { arms: { kept: 'single' } }
-    a: { arms: { t: 'single' }; states: { sub: { arms: { inner: 'single' } } } }
+    b: {}
+    a: { states: { sub: {} } }
   }
 }
 declare const override: Record<string, unknown>
@@ -3093,16 +2468,16 @@ export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
   states: {
     b: {
-      arms: ({ single }) => ({ kept: single({ after: 25 }) }),
+      arms: { kept: { after: 25, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('kept') } },
     },
     a: {
       initial: 'sub',
-      arms: ({ single }) => ({ t: single({ after: 100 }) }),
+      arms: { t: { after: 100, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
       states: {
         sub: {
-          arms: ({ single }) => ({ inner: single({ after: 50 }) }),
+          arms: { inner: { after: 50, expired: () => {} } },
           on: { GO: (_, { arm }) => { arm('inner') } },
         },
       },
@@ -3121,29 +2496,28 @@ export const s = state<S, { type: 'GO' }>()({
 
       const [spreadInStates] = graphsIn(`
 type S = {
-  arms: { rootT: 'single' }
   states: {
-    b: { arms: { bT: 'single' } }
-    a: { arms: { aT: 'single' }; states: { sub: { arms: { subT: 'single' } } } }
+    b: {}
+    a: { states: { sub: {} } }
   }
 }
 declare const override: Record<string, unknown>
 export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({ rootT: single({ after: 200 }) }),
+  arms: { rootT: { after: 200, expired: () => {} } },
   on: { GO: (_, { arm }) => { arm('rootT') } },
   states: {
     b: {
-      arms: ({ single }) => ({ bT: single({ after: 25 }) }),
+      arms: { bT: { after: 25, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('bT') } },
     },
     a: {
       initial: 'sub',
-      arms: ({ single }) => ({ aT: single({ after: 100 }) }),
+      arms: { aT: { after: 100, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('aT'); return { at: 'b' as const } } },
       states: {
         sub: {
-          arms: ({ single }) => ({ subT: single({ after: 50 }) }),
+          arms: { subT: { after: 50, expired: () => {} } },
           on: { GO: (_, { arm }) => { arm('subT') } },
         },
         ...(override as {}),
@@ -3161,16 +2535,15 @@ export const s = state<S, { type: 'GO' }>()({
 
       const [protoTrailing] = graphsIn(`
 type S = {
-  arms: { rootT: 'single' }
-  states: { a: { arms: { subT: 'single' } } }
+  states: { a: {} }
 }
 export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({ rootT: single({ after: 200 }) }),
+  arms: { rootT: { after: 200, expired: () => {} } },
   on: { GO: (_, { arm }) => { arm('rootT') } },
   states: {
     a: {
-      arms: ({ single }) => ({ subT: single({ after: 50 }) }),
+      arms: { subT: { after: 50, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('subT') } },
     },
     ...({}),
@@ -3188,8 +2561,8 @@ export const s = state<S, { type: 'GO' }>()({
       const [computedInArms] = graphsIn(`
 type S = {
   states: {
-    b: { arms: { kept: 'single' } }
-    a: { arms: { t: 'single' } }
+    b: {}
+    a: {}
   }
 }
 declare const dynKey: string
@@ -3197,14 +2570,14 @@ export const s = state<S, { type: 'GO' }>()({
   initial: 'a',
   states: {
     b: {
-      arms: ({ single }) => ({ kept: single({ after: 25 }) }),
+      arms: { kept: { after: 25, expired: () => {} } },
       on: { GO: (_, { arm }) => { arm('kept') } },
     },
     a: {
-      arms: ({ single }) => ({
-        t: single({ after: 100 }),
-        [dynKey]: single({ after: 50 }),
-      }),
+      arms: {
+        t: { after: 100, expired: () => {} },
+        [dynKey]: { after: 50, expired: () => {} },
+      },
       on: { GO: (_, { arm }) => { arm('t'); return { at: 'b' as const } } },
     },
   },
@@ -3217,210 +2590,17 @@ export const s = state<S, { type: 'GO' }>()({
     },
   ],
   [
-    'graph scans reload calls into reaches and treats reload as a scope-guarded action in run()',
+    'graph scans reload calls into reaches',
     () => {
       const [g] = graphsIn(`
-export const s = state<{ loads: { status: 'single' }; states: { a: {} } }, { type: 'REFRESH' }>()({
+export const s = state<{ states: { a: {} } }, { type: 'REFRESH' }>()({
   initial: 'a',
-  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
+  loads: (load) => ({ status: load({ work: async () => 'ok', done: () => {} }) }),
   on: { REFRESH: (_, { reload }) => { reload('status') } },
   states: { a: {} },
 })`)
       ok(g!.reaches.includes("reload 'status'"), JSON.stringify(g!.reaches))
       deepStrictEqual(g!.findings, [])
-      // Calling reload after an unowned await in run() is guarded by the kernel (like raise/call/arm), so it is not flagged.
-      const [afterUnowned] = graphsIn(`
-declare const ext: () => Promise<void>
-export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
-  initial: 'a',
-  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
-  states: { a: { async run({ reload }) { await ext(); reload('status') }, failed: () => {} } },
-})`)
-      deepStrictEqual(afterUnowned!.findings, [])
-      // Passing reload as a callback argument after an unowned await also speaks through the scope (SCOPE_SPEAKS.reload).
-      const [passedThrough] = graphsIn(`
-declare const ext: () => Promise<void>
-declare const notify: (fn: (name: 'status') => void) => void
-export const s = state<{ loads: { status: 'single' }; states: { a: {} } }>()({
-  initial: 'a',
-  loads: (load) => ({ status: load({ work: () => 'ok', done: () => {} }) }),
-  states: { a: { async run({ reload }) { await ext(); notify(reload) }, failed: () => {} } },
-})`)
-      deepStrictEqual(passedThrough!.findings, [])
-    },
-  ],
-  [
-    'graph.txt surfaces whenPending: restart and concurrency policies on calls and loads, omitting defaults and handling dynamic or unread options',
-    () => {
-      const [policies, edgeCases] = graphsIn(`
-declare const flag: boolean
-declare const maybeIgnore: 'ignore' | undefined
-declare const dynPolicy: 'restart' | 'ignore'
-declare const maxJobs: number
-declare const extra: Record<string, never>
-declare const eachCfg: { each: 'ids' }
-const CAP = 3
-const followWithExtra = { each: 'ids' as const, concurrency: 2, updated: () => {} }
-const extraConcurrency = { concurrency: 2 }
-const extraWhenPending = { whenPending: 'restart' as const }
-type Net = { systems: {}; surfaces: {}; views: { svc: { FEED: { args: {}; value: number } } } }
-export const policies = forNet<Net>()<{
-  data: { ids: readonly string[] }
-  follows: { feed: 'each' }
-  loads: { item: 'each'; singleLoad: 'single' }
-  calls: {
-    save: 'single'
-    ignoreDefault: 'single'
-    maybeIgnore: 'single'
-    undefPolicy: 'single'
-    singleIgnoredCap: 'single'
-    syncItem: 'each'
-    upload: 'many'
-    manyIgnoredPolicy: 'many'
-    dynPolicy: 'single'
-    condPolicy: 'single'
-    dynCap: 'many'
-    undefCap: 'many'
-  }
-}>()({
-  data: { ids: [] },
-  follows: (follow) => ({
-    feed: follow('svc', 'FEED', { ...followWithExtra }),
-  }),
-  loads: (load) => ({
-    item: load({ each: 'ids', concurrency: 2, work: () => 'ok', done: () => {} }),
-    singleLoad: load({ ...extraConcurrency, work: () => 'ok', done: () => {} }),
-  }),
-  calls: (call) => ({
-    save: call.single({ whenPending: 'restart', work: () => 'ok', done: () => {} }),
-    ignoreDefault: call.single({ whenPending: 'ignore', work: () => 'ok', done: () => {} }),
-    maybeIgnore: call.single({ whenPending: maybeIgnore, work: () => 'ok', done: () => {} }),
-    undefPolicy: call.single({ whenPending: undefined, work: () => 'ok', done: () => {} }),
-    singleIgnoredCap: call.single({ ...extraConcurrency, work: () => 'ok', done: () => {} }),
-    syncItem: call.each({ whenPending: 'restart', concurrency: CAP, work: () => 'ok', done: () => {} }),
-    upload: call.many({ concurrency: 4, work: () => 'ok', done: () => {} }),
-    manyIgnoredPolicy: call.many({ ...extraWhenPending, work: () => 'ok', done: () => {} }),
-    dynPolicy: call.single({ whenPending: dynPolicy, work: () => 'ok', done: () => {} }),
-    condPolicy: call.single({ whenPending: flag ? 'restart' : 'ignore', work: () => 'ok', done: () => {} }),
-    dynCap: call.many({ concurrency: maxJobs, work: () => 'ok', done: () => {} }),
-    undefCap: call.many({ concurrency: undefined, work: () => 'ok', done: () => {} }),
-  }),
-})
-export const edgeCases = state<{
-  data: { ids: readonly string[] }
-  loads: {
-    spreadLoad: 'each'
-    spreadEachLoad: 'each'
-    spreadSuppliedEach: 'each'
-    spreadSuppliedEachWithFrom: 'each'
-    spreadSuppliedEachAfterCap: 'each'
-    spreadWithExplicitUndefEach: 'single'
-  }
-  calls: {
-    spreadPlain: 'single'
-    spreadWhenOnly: 'single'
-    spreadConcOnly: 'many'
-    spreadCall: 'each'
-    aliasedSingle: 'single'
-    aliasedEach: 'each'
-    aliasedMany: 'many'
-    accessorCall: 'each'
-    besideGetter: 'each'
-    methodCall: 'each'
-  }
-}>()({
-  data: { ids: [] },
-  loads: (load) => ({
-    spreadLoad: load({ concurrency: 2, ...extra, each: 'ids', work: () => 'ok', done: () => {} }),
-    spreadEachLoad: load({ each: 'ids', ...extra, concurrency: 2, work: () => 'ok', done: () => {} }),
-    spreadSuppliedEach: load({ ...eachCfg, concurrency: 2, work: () => 'ok', done: () => {} }),
-    spreadSuppliedEachWithFrom: load({ ...eachCfg, from: ['ids'], concurrency: 2, work: () => 'ok', done: () => {} }),
-    spreadSuppliedEachAfterCap: load({ concurrency: 2, ...eachCfg, work: () => 'ok', done: () => {} }),
-    spreadWithExplicitUndefEach: load({ ...extra, each: undefined, ...extraConcurrency, work: () => 'ok', done: () => {} }),
-  }),
-  calls: ({ single: s, each: e, many: m }) => ({
-    spreadPlain: s({ ...extra, work: () => 'ok', done: () => {} }),
-    spreadWhenOnly: s({ whenPending: 'restart', ...extra, work: () => 'ok', done: () => {} }),
-    spreadConcOnly: m({ concurrency: 2, ...extra, work: () => 'ok', done: () => {} }),
-    spreadCall: e({ whenPending: 'restart', concurrency: 2, ...extra, work: () => 'ok', done: () => {} }),
-    aliasedSingle: s({ whenPending: 'restart', ...extraConcurrency, work: () => 'ok', done: () => {} }),
-    aliasedEach: e({ whenPending: 'restart', concurrency: 2, work: () => 'ok', done: () => {} }),
-    aliasedMany: m({ ...extraWhenPending, concurrency: 3, work: () => 'ok', done: () => {} }),
-    accessorCall: e({
-      get whenPending(): 'restart' { return 'restart' },
-      get concurrency(): number { return 2 },
-      work: () => 'ok',
-      done: () => {},
-    }),
-    besideGetter: e({
-      whenPending: 'restart',
-      concurrency: 2,
-      get work() { return () => 'ok' },
-      done: () => {},
-    }),
-    methodCall: e({
-      whenPending() { return 'restart' },
-      concurrency() { return 2 },
-      work: () => 'ok',
-      done: () => {},
-    }),
-  }),
-})`)
-      deepStrictEqual(policies!.follows, ['feed: svc FEED, each ids'])
-      deepStrictEqual(policies!.loads, ['item: work, each ids, concurrency 2', 'singleLoad: work, once'])
-      deepStrictEqual(policies!.calls, [
-        'save: work, single, restart',
-        'ignoreDefault: work, single',
-        'maybeIgnore: work, single',
-        'undefPolicy: work, single',
-        'singleIgnoredCap: work, single',
-        'syncItem: work, each, restart, concurrency 3',
-        'upload: work, many, concurrency 4',
-        'manyIgnoredPolicy: work, many',
-        'dynPolicy: work, single, whenPending dynPolicy',
-        "condPolicy: work, single, whenPending flag ? 'restart' : 'ignore'",
-        'dynCap: work, many, concurrency maxJobs',
-        'undefCap: work, many',
-      ])
-      deepStrictEqual(edgeCases!.loads, [
-        'spreadLoad: work, each ids, concurrency ?',
-        'spreadEachLoad: work, each ?, concurrency 2',
-        'spreadSuppliedEach: work, concurrency 2, ?',
-        'spreadSuppliedEachWithFrom: work, from ids, concurrency 2, ?',
-        'spreadSuppliedEachAfterCap: work, concurrency ?',
-        'spreadWithExplicitUndefEach: work, from ?',
-      ])
-      deepStrictEqual(edgeCases!.calls, [
-        'spreadPlain: work, single, ?',
-        'spreadWhenOnly: work, single, whenPending ?',
-        'spreadConcOnly: work, many, concurrency ?',
-        'spreadCall: work, each, whenPending ?, concurrency ?',
-        'aliasedSingle: work, single, restart',
-        'aliasedEach: work, each, restart, concurrency 2',
-        'aliasedMany: work, many, concurrency 3',
-        'accessorCall: work, each, whenPending ?, concurrency ?',
-        'besideGetter: work, each, whenPending ?, concurrency ?',
-        'methodCall: work, each, whenPending ?, concurrency ?',
-      ])
     },
   ],
 ])
-
-function inWork(body: string): string[] {
-  return findingsIn(`
-declare const client: { find(id: string, signal?: AbortSignal): Promise<string>; all(): Promise<string[]> }
-declare class Cancelled extends Error {}
-const note = (text: string): void => { void text }
-let seen = ''
-const ext: { k?: number; n: number } = { n: 0 }
-export const s = state<{ states: { a: {} } }>()({
-  initial: 'a',
-  states: { a: { async run(scope) { const { ask, sleep, outside, signal, rootSignal, onExit, defer } = scope; void ask; void sleep; void outside; void signal; void rootSignal; void onExit; void defer; void Cancelled; void seen; void ext; ${body} }, failed: () => {} } },
-})`)[0]!
-}
-function goesOn(waited: string, to: string): string {
-  return `work in a awaits ${waited} outside its scope, and goes on to ${to}: wait for it with outside((signal) => ...)`
-}
-function caught(to: string): string {
-  return `work in a catches what a wait of its scope ends with, Cancelled among it, and goes on to ${to}: rethrow a Cancelled`
-}

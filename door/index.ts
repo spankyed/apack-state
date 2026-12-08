@@ -331,13 +331,23 @@ export type AnsweredWith<T, N> = Answered & { readonly [TYPED]?: readonly [T, N]
 /** What `prepare` hands its work, with the change that goes with it. */
 export type PreparedWith<In, N> = Prepared & { readonly [TYPED]?: readonly [In, N] }
 
-/** Answers at once: with a value, or with a refusal that is kept beside the change. */
-export const answered = <T, N = undefined>(answer: T & Settled<T>, next?: N): AnsweredWith<T, N> =>
-  answeredPlain(answer, next as never) as AnsweredWith<T, N>
+/**
+ * Answers at once: with a value, or with a refusal that is kept beside the change. Given no change, it is typed as
+ * coming with none, and not with whatever change the place it is returned to would take.
+ */
+export const answered: {
+  <T>(answer: T & Settled<T>): AnsweredWith<T, undefined>
+  <T, N>(answer: T & Settled<T>, next: N): AnsweredWith<T, N>
+} = (answer: unknown, next?: unknown) => answeredPlain(answer as never, next as never) as never
 
-/** What `prepare` hands its work, with a change to make as it launches. */
-export const prepared = <In, N = undefined>(input: In & Settled<In>, next?: N): PreparedWith<In, N> =>
-  preparedPlain(input, next as never) as PreparedWith<In, N>
+/**
+ * What `prepare` hands its work, with a change to make as it launches. Given no change, it is typed as coming with
+ * none, as `answered` is.
+ */
+export const prepared: {
+  <In>(input: In & Settled<In>): PreparedWith<In, undefined>
+  <In, N>(input: In & Settled<In>, next: N): PreparedWith<In, N>
+} = (input: unknown, next?: unknown) => preparedPlain(input as never, next as never) as never
 
 /** What work gave, or how it failed. */
 export type Outcome<Out> =

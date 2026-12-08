@@ -1,10 +1,9 @@
 // Advisory architectural nudges for `@apackdev/state/graph`:
-// 1. Pass-through child trampoline clusters (>= 3 pure `on` / `answers` handlers on one state forwarding to the same child slot).
+// 1. Pass-through child trampoline clusters (>= 3 pure `on` handlers on one state telling the same child slot).
 // 2. Multi-call cancel lists (>= 3 distinct call names cancelled on one execution path of a handler).
 import type * as TS from 'typescript'
 import {
   bare,
-  isAnswered,
   isDeclName,
   isScopeBinding,
   isUndefined,
@@ -42,7 +41,7 @@ interface CancelFlow {
   readonly continued: CancelSets
 }
 
-export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | undefined) => {
+export const createNudgeCollector = (env: GraphEnv) => {
   const keyOf = (set: ReadonlySet<string>): string => [...set].join('\0')
   const EMPTY: CancelSets = new Map()
   const UNIT: CancelSets = new Map([[keyOf(new Set()), new Set()]])
@@ -100,16 +99,15 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
       joinSets(first.continued, concatSets(first.fallthrough, second.continued)),
     )
 
-  const { ts, checker } = env
+  const { ts } = env
   const NUDGE_THRESHOLD = 3
   const TELL_ONLY = new Set(['tell'])
-  const ASK_ONLY = new Set(['ask'])
   const CANCEL_ONLY = new Set(['cancel'])
   const CHILD_ONLY = new Set(['child'])
-  /** Scope state reads that show the parent is routing or enriching rather than purely forwarding. */
-  const SCOPE_STATE = new Set(['data', 'snapshot', 'now', 'signal', 'rootSignal'])
-  /** Scope calls allowed inside a pure pass-through handler alongside the forwarded `tell`/`ask`. */
-  const ALLOWED_INNER_CALLS = new Set(['child', 'refuse'])
+  /** What a handler reads of its state that shows it routes or enriches rather than purely forwarding. */
+  const SCOPE_STATE = new Set(['data', 'at', 'ref', 'now'])
+  /** Scope calls allowed inside a pure pass-through handler beside the forwarded `tell`. */
+  const ALLOWED_INNER_CALLS = new Set(['child'])
   const LOOP_KINDS = new Set([
     ts.SyntaxKind.ForStatement,
     ts.SyntaxKind.ForInStatement,
@@ -143,86 +141,18 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
     return false
   }
 
-  const unwrapForwardExpr = (raw: TS.Expression, allowAwait: boolean): TS.Node => {
+  /** The call a statement or a return makes, past parentheses and `void`. */
+  const unwrapForwardExpr = (raw: TS.Expression): TS.Node => {
     let cur: TS.Node = raw
-    while (
-      ts.isParenthesizedExpression(cur) ||
-      (allowAwait && ts.isAwaitExpression(cur)) ||
-      (!allowAwait && ts.isVoidExpression(cur))
-    )
-      cur = cur.expression
+    while (ts.isParenthesizedExpression(cur) || ts.isVoidExpression(cur)) cur = cur.expression
     return cur
   }
 
-  const isSameBinding = (expr: TS.Node, symbol: TS.Symbol): boolean => {
-    const inner = unwrapParens(ts, expr)!
-    return ts.isIdentifier(inner) && symbolOfExpr(env, inner) === symbol
-  }
-
-  const isBindingProp = (expr: TS.Node, symbol: TS.Symbol, prop: string): boolean => {
-    const inner = unwrapParens(ts, expr)!
-    return ts.isPropertyAccessExpression(inner) && inner.name.text === prop && isSameBinding(inner.expression, symbol)
-  }
-
-  const isDirectResult = (expr: TS.Node, symbol: TS.Symbol): boolean =>
-    isSameBinding(expr, symbol) || isBindingProp(expr, symbol, 'value') || isBindingProp(expr, symbol, 'ok')
-
-  const boolLiteral = (expr: TS.Node): boolean | undefined => {
-    const inner = unwrapParens(ts, expr)!
-    if (inner.kind === ts.SyntaxKind.TrueKeyword) return true
-    if (inner.kind === ts.SyntaxKind.FalseKeyword) return false
-    return undefined
-  }
-
-  const isPureAnswered = (node: TS.CallExpression): boolean =>
-    isAnswered(env, node.expression, library) &&
-    (node.arguments.length === 1 || Boolean(node.arguments[1] && isUndefined(env, node.arguments[1])))
-
-  const isSimpleFallbackExpr = (expr: TS.Expression): boolean => {
-    const inner = unwrapParens(ts, expr)!
-    return (
-      inner.kind === ts.SyntaxKind.NullKeyword ||
-      boolLiteral(inner) !== undefined ||
-      ts.isNumericLiteral(inner) ||
-      ts.isStringLiteralLike(inner) ||
-      isUndefined(env, inner)
-    )
-  }
-
-  const okConditionPolarity = (expr: TS.Expression, symbol: TS.Symbol): boolean | undefined => {
-    const inner = unwrapParens(ts, expr)!
-    if (isBindingProp(inner, symbol, 'ok')) return true
-    if (ts.isPrefixUnaryExpression(inner) && inner.operator === ts.SyntaxKind.ExclamationToken) {
-      return isBindingProp(inner.operand, symbol, 'ok') ? false : undefined
-    }
-    if (ts.isBinaryExpression(inner)) {
-      const op = inner.operatorToken.kind
-      if (op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.ExclamationEqualsEqualsToken)
-        return undefined
-      const bool = isBindingProp(inner.left, symbol, 'ok')
-        ? boolLiteral(inner.right)
-        : isBindingProp(inner.right, symbol, 'ok')
-          ? boolLiteral(inner.left)
-          : undefined
-      if (bool === undefined) return undefined
-      return op === ts.SyntaxKind.EqualsEqualsEqualsToken ? bool : !bool
-    }
-    return undefined
-  }
-
-  const asStmts = (stmt: TS.Statement): readonly TS.Statement[] => (ts.isBlock(stmt) ? stmt.statements : [stmt])
-
-  const alwaysExits = (stmt: TS.Statement): boolean =>
-    ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt) || (ts.isBlock(stmt) && stmt.statements.some(alwaysExits))
-
   /**
-   * Semantic purity predicate for pass-through child trampolines (`on` via `tell`, `answers` via `ask`):
-   * requires exactly one `tell(child(slot), ...)` / `ask(child(slot), ...)`, zero parent scope state reads,
-   * zero disallowed calls, no state moves/edits or payload transforms, and only polarity-consistent `res.ok` branching in `answers`.
+   * The child slot an `on` handler forwards to, where it is a pure pass-through: exactly one
+   * `tell(child(slot), ...)`, no read of its state, no other call but `child`, and no move or change of its own.
    */
-  const passThroughSlot = (body: TS.ConciseBody, table: 'on' | 'answers'): string | undefined => {
-    const isAnswers = table === 'answers'
-    const answeredCalls = new Set<TS.CallExpression>()
+  const passThroughSlot = (body: TS.ConciseBody): string | undefined => {
     let forward: ChildForward | undefined
     let pure = true
 
@@ -230,11 +160,9 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
       if (ts.isFunctionLike(node) || readsScopeState(node)) pure = false
       if (ts.isCallExpression(node)) {
         const callee = unwrapParens(ts, node.expression)!
-        if (memberOf(env, callee, isAnswers ? ASK_ONLY : TELL_ONLY)) {
+        if (memberOf(env, callee, TELL_ONLY)) {
           if (forward) pure = false
           else forward = { slot: childSlotOf(node.arguments[0]), call: node }
-        } else if (isAnswers && isPureAnswered(node)) {
-          answeredCalls.add(node)
         } else if (!memberOf(env, callee, ALLOWED_INNER_CALLS)) {
           pure = false
         }
@@ -245,118 +173,22 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
     if (!pure || !forward?.slot) return undefined
 
     const forwardCall = forward.call
-    const matchesForward = (expr: TS.Expression): boolean => unwrapForwardExpr(expr, isAnswers) === forwardCall
-
-    if (!isAnswers) {
-      const checkOnStmt = (stmt: TS.Statement): boolean => {
-        if (ts.isBlock(stmt)) return stmt.statements.every(checkOnStmt)
-        if (ts.isVariableStatement(stmt)) {
-          return stmt.declarationList.declarations.every(
-            (decl) => ts.isIdentifier(decl.name) && childSlotOf(decl.initializer) !== undefined,
-          )
-        }
-        if (ts.isExpressionStatement(stmt)) return matchesForward(stmt.expression)
-        if (ts.isReturnStatement(stmt)) {
-          return !stmt.expression || isUndefined(env, stmt.expression) || matchesForward(stmt.expression)
-        }
-        return false
+    const matchesForward = (expr: TS.Expression): boolean => unwrapForwardExpr(expr) === forwardCall
+    const checkOnStmt = (stmt: TS.Statement): boolean => {
+      if (ts.isBlock(stmt)) return stmt.statements.every(checkOnStmt)
+      if (ts.isVariableStatement(stmt)) {
+        return stmt.declarationList.declarations.every(
+          (decl) => ts.isIdentifier(decl.name) && childSlotOf(decl.initializer) !== undefined,
+        )
       }
-      if (!ts.isBlock(body)) return matchesForward(body) ? forward.slot : undefined
-      return checkOnStmt(body) ? forward.slot : undefined
-    }
-
-    const usedAnswered = new Set<TS.CallExpression>()
-    const peelAnswered = (expr: TS.Expression): TS.Expression => {
-      const inner = unwrapParens(ts, expr)!
-      if (ts.isCallExpression(inner) && answeredCalls.has(inner)) {
-        usedAnswered.add(inner)
-        return inner.arguments[0]!
-      }
-      return expr
-    }
-
-    const isSimpleFallback = (raw: TS.Expression, allowAnswered: boolean): boolean =>
-      isSimpleFallbackExpr(allowAnswered ? peelAnswered(raw) : raw)
-
-    let askBinding: { readonly symbol: TS.Symbol } | undefined
-    let returnsAsk = false
-
-    const isAskReturnExpr = (raw: TS.Expression, allowAnswered: boolean): boolean => {
-      const expr = allowAnswered ? peelAnswered(raw) : raw
-      if (matchesForward(expr)) return true
-      const inner = unwrapParens(ts, expr)!
-      if (ts.isPropertyAccessExpression(inner) && inner.name.text === 'ok' && matchesForward(inner.expression))
-        return true
-      return Boolean(askBinding && isDirectResult(inner, askBinding.symbol))
-    }
-
-    const checkAnswerExpr = (raw: TS.Expression): boolean => {
-      const expr = peelAnswered(raw)
-      const peeled = expr !== raw
-      if (isAskReturnExpr(expr, false)) {
-        returnsAsk = true
-        return true
-      }
-      const inner = unwrapParens(ts, expr)!
-      if (!askBinding || !ts.isConditionalExpression(inner)) return false
-      const polarity = okConditionPolarity(inner.condition, askBinding.symbol)
-      if (polarity === undefined) return false
-      const [okBranch, failBranch] = polarity ? [inner.whenTrue, inner.whenFalse] : [inner.whenFalse, inner.whenTrue]
-      if (!isAskReturnExpr(okBranch, !peeled) || !isSimpleFallback(failBranch, !peeled)) return false
-      returnsAsk = true
-      return true
-    }
-
-    const checkAnswerVarDecl = (decl: TS.VariableDeclaration): boolean => {
-      if (!ts.isIdentifier(decl.name) || !decl.initializer) return false
-      if (childSlotOf(decl.initializer) !== undefined) return true
-      if (matchesForward(decl.initializer)) {
-        askBinding = { symbol: checker.getSymbolAtLocation(decl.name)! }
-        return true
+      if (ts.isExpressionStatement(stmt)) return matchesForward(stmt.expression)
+      if (ts.isReturnStatement(stmt)) {
+        return !stmt.expression || isUndefined(env, stmt.expression) || matchesForward(stmt.expression)
       }
       return false
     }
-
-    const checkAnswerStmts = (stmts: readonly TS.Statement[], mode: 'any' | 'ok' | 'fail'): boolean => {
-      let curMode = mode
-      for (const stmt of stmts) {
-        if (ts.isVariableStatement(stmt)) {
-          if (!stmt.declarationList.declarations.every(checkAnswerVarDecl)) return false
-          continue
-        }
-        if (ts.isReturnStatement(stmt)) {
-          if (!stmt.expression) return false
-          if (curMode === 'fail') {
-            if (!isSimpleFallback(stmt.expression, true)) return false
-          } else if (!checkAnswerExpr(stmt.expression)) {
-            return false
-          }
-          continue
-        }
-        if (ts.isThrowStatement(stmt)) {
-          if (curMode !== 'fail') return false
-          continue
-        }
-        if (ts.isIfStatement(stmt)) {
-          if (curMode !== 'any' || !askBinding) return false
-          const polarity = okConditionPolarity(stmt.expression, askBinding.symbol)
-          if (polarity === undefined) return false
-          const [thenMode, elseMode] = polarity ? (['ok', 'fail'] as const) : (['fail', 'ok'] as const)
-          if (!checkAnswerStmts(asStmts(stmt.thenStatement), thenMode)) return false
-          if (stmt.elseStatement) {
-            if (!checkAnswerStmts(asStmts(stmt.elseStatement), elseMode)) return false
-          } else if (alwaysExits(stmt.thenStatement)) {
-            curMode = elseMode
-          }
-          continue
-        }
-        return false
-      }
-      return true
-    }
-
-    const matched = !ts.isBlock(body) ? checkAnswerExpr(body) : checkAnswerStmts(body.statements, 'any') && returnsAsk
-    return matched && usedAnswered.size === answeredCalls.size ? forward.slot : undefined
+    if (!ts.isBlock(body)) return matchesForward(body) ? forward.slot : undefined
+    return checkOnStmt(body) ? forward.slot : undefined
   }
 
   const collectCancelledCalls = (body: TS.ConciseBody): string[] => {
@@ -483,7 +315,7 @@ export const createNudgeCollector = (env: GraphEnv, library: TS.SourceFile | und
           message: `${where(path, label)} cancels ${cancelled.length} calls (${cancelled.join(', ')}): consider declaring these calls on a child substate so leaving or re-entering cancels the group automatically`,
         })
       }
-      const slot = table === 'on' || table === 'answers' ? passThroughSlot(body, table) : undefined
+      const slot = table === 'on' ? passThroughSlot(body) : undefined
       if (slot === undefined) return
       const key = `${path}\0${slot}`
       let group = trampolines.get(key)

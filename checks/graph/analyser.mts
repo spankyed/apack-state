@@ -5,8 +5,9 @@
 // for the first, where on the thread the reading was. The thread is then stopped and the next reading starts another,
 // so the cases after it run.
 //
-// The thread loads `src/graph.ts` itself, as Node strips its types, so what it runs is the analyser and nothing the
-// check runner put in front of it.
+// The thread loads `graph/index.ts` itself, as Node strips its types, so what it runs is the analyser and nothing the
+// check runner put in front of it, with the TypeScript a check reads with (`typescript.mjs`).
+import './typescript.mjs'
 import {
   isMainThread,
   MessageChannel,
@@ -16,7 +17,7 @@ import {
   Worker,
   workerData,
 } from 'node:worker_threads'
-import type { GraphFinding, GraphOptions, StateGraph } from '../src/graph.ts'
+import type { GraphFinding, GraphOptions, StateGraph } from '../../graph/index.ts'
 
 type Request =
   | { readonly kind: 'analyse'; readonly files: readonly string[]; readonly options?: Omit<GraphOptions, 'onSkipped'> }
@@ -173,9 +174,9 @@ const sendReply = (replies: MessagePort, answered: Int32Array, reply: Reply): vo
 
 if (!isMainThread && (workerData as { analyser?: boolean } | undefined)?.analyser) {
   const { answered, replies } = workerData as { answered: Int32Array; replies: MessagePort }
-  let graph: typeof import('../src/graph.ts')
+  let graph: typeof import('../../graph/index.ts')
   try {
-    graph = await import('../src/graph.ts')
+    graph = await import('../../graph/index.ts')
   } catch (error) {
     sendReply(replies, answered, failReply(error, true))
     throw error

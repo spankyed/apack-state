@@ -1,44 +1,45 @@
-// Graph CLI (--check, --strict, --, tools/graph.mts), @ts-expect-error directive scoping, and skipped/empty files.
+// Graph CLI (--check, --strict, --, the tool as a process of its own), @ts-expect-error directive scoping, and
+// skipped/empty files.
 //
-//   npx vitest run checks/graph-cli-check.mts
+//   node --test checks/graph/graph-cli.test.mts
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 // Direct import bypasses `./analyser.mts` worker threads because `ts.Program` cannot be structured-cloned.
-import { analyseGraphs as analyseGraphsDirect, composeGraphs, type GraphFinding } from '../src/graph.ts'
-import { loadTs, readConfigOptions } from '../src/graph/program.ts'
+import { analyseGraphs as analyseGraphsDirect, composeGraphs, type GraphFinding } from '../../graph/index.ts'
+import { loadTs, loadTsFrom, readConfigOptions } from '../../graph/program.ts'
 import { analyseGraphs } from './analyser.mts'
-import { run } from './checks.mts'
-import { findingsIn, graph, graphOf, graphsIn, root, runCli, written } from './graph-helpers.mts'
+import { run } from './cases.mts'
+import { door, findingsIn, graph, graphOf, graphsIn, root, runCli, tsconfig, written } from './graph-helpers.mts'
 
 await run([
   [
     'a state entered at one inside it, and then itself, is entered at what it starts at too',
     () => {
-      const { out, status } = graph('checks/graphs/entered.mts')
+      const { out, status } = graph('checks/graph/graphs/entered.mts')
       strictEqual(status, 0)
       ok(out.includes('findings: none'), out)
     },
   ],
   [
-    'who a state reaches through a call with nothing passed, and fields an await is from written short, are read',
+    'who a state reaches through a call with nothing passed, and fields a read is from written short, are read',
     () => {
-      const { out, err, status } = graph('checks/graphs/written-short.mts')
+      const { out, err, status } = graph('checks/graph/graphs/written-short.mts')
       strictEqual(status, 0, err)
       ok(out.includes('reaches: tell where()'), out)
-      ok(out.includes('loads lookup: library LOOKUP, from query'), out)
+      ok(out.includes('loads lookup: work, from query'), out)
     },
   ],
   [
     'one for each key that is also from fields says both, and one that names no fields says its keys alone',
     () => {
-      const { out, err, status } = graph('checks/graphs/keyed-from.mts')
+      const { out, err, status } = graph('checks/graph/graphs/keyed-from.mts')
       strictEqual(status, 0, err)
-      ok(out.includes('loads diff: repo DIFF, each open, from rev, depth'), out)
-      ok(out.includes('once: repo DIFF, each open\n'), out)
-      ok(out.includes('follows blame: repo blame, each open, from rev'), out)
+      ok(out.includes('loads diff: work, each (data) => Object.keys(data.open), from rev, depth'), out)
+      ok(out.includes('once: work, each (data) => Object.keys(data.open)\n'), out)
+      ok(out.includes('follows blame: repo blame, each (data) => Object.keys(data.open), from rev'), out)
       ok(out.includes('findings: none'), out)
     },
   ],
@@ -47,27 +48,27 @@ await run([
     () => {
       const none = graph()
       ok(none.status !== 0 && none.err.includes('Name a file'), none.err)
-      const missing = graph('checks/graphs/no-such.mts')
+      const missing = graph('checks/graph/graphs/no-such.mts')
       ok(missing.status !== 0 && missing.err.includes('No such file'), missing.err)
       const noTsconfigArg = runCli('--tsconfig')
       ok(noTsconfigArg.status !== 0 && noTsconfigArg.err.includes('Missing path'), noTsconfigArg.err)
       const emptyTsconfigEq = runCli('--tsconfig=')
       ok(emptyTsconfigEq.status !== 0 && emptyTsconfigEq.err.includes('Missing path'), emptyTsconfigEq.err)
-      const unknownFlag = runCli('--bogus', 'checks/graphs/entered.mts')
+      const unknownFlag = runCli('--bogus', 'checks/graph/graphs/entered.mts')
       ok(unknownFlag.status !== 0 && unknownFlag.err.includes('Unknown option'), unknownFlag.err)
-      const missingTsconfig = runCli('--tsconfig', 'no-such-tsconfig.json', 'checks/graphs/entered.mts')
+      const missingTsconfig = runCli('--tsconfig', 'no-such-tsconfig.json', 'checks/graph/graphs/entered.mts')
       ok(missingTsconfig.status !== 0 && missingTsconfig.err.includes('No such tsconfig'), missingTsconfig.err)
 
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-tsconfig-bad-'))
       try {
         const dirPath = join(work, 'sub')
         mkdirSync(dirPath)
-        const dirTsconfig = runCli('--tsconfig', dirPath, 'checks/graphs/entered.mts')
+        const dirTsconfig = runCli('--tsconfig', dirPath, 'checks/graph/graphs/entered.mts')
         ok(dirTsconfig.status !== 0 && dirTsconfig.err.includes('is a directory'), dirTsconfig.err)
 
         const badJson = join(work, 'bad.json')
         writeFileSync(badJson, '{ broken')
-        const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graphs/entered.mts')
+        const invalidTsconfig = runCli('--tsconfig', badJson, 'checks/graph/graphs/entered.mts')
         ok(invalidTsconfig.status !== 0 && invalidTsconfig.err.includes('Invalid tsconfig'), invalidTsconfig.err)
 
         // Direct readConfigOptions on a missing explicit tsconfig hits unrecoverable diagnostic handling,
@@ -86,21 +87,21 @@ await run([
 
         const arrayRoot = join(work, 'array.json')
         writeFileSync(arrayRoot, '[]')
-        const arrayTsconfig = runCli('--tsconfig', arrayRoot, 'checks/graphs/entered.mts')
+        const arrayTsconfig = runCli('--tsconfig', arrayRoot, 'checks/graph/graphs/entered.mts')
         ok(arrayTsconfig.status !== 0 && arrayTsconfig.err.includes('Invalid tsconfig'), arrayTsconfig.err)
 
         const badBase = join(work, 'bad-base.json')
         const extBad = join(work, 'ext-bad.json')
         writeFileSync(badBase, '{ broken')
         writeFileSync(extBad, JSON.stringify({ extends: './bad-base.json' }))
-        const extBadRes = runCli('--tsconfig', extBad, 'checks/graphs/entered.mts')
+        const extBadRes = runCli('--tsconfig', extBad, 'checks/graph/graphs/entered.mts')
         ok(extBadRes.status !== 0 && extBadRes.err.includes('Invalid tsconfig'), extBadRes.err)
 
         const circA = join(work, 'circ-a.json')
         const circB = join(work, 'circ-b.json')
         writeFileSync(circA, JSON.stringify({ extends: './circ-b.json' }))
         writeFileSync(circB, JSON.stringify({ extends: './circ-a.json' }))
-        const circRes = runCli('--tsconfig', circA, 'checks/graphs/entered.mts')
+        const circRes = runCli('--tsconfig', circA, 'checks/graph/graphs/entered.mts')
         ok(circRes.status !== 0 && circRes.err.includes('Invalid tsconfig'), circRes.err)
 
         // An invalid auto-discovered tsconfig.json does not throw when --tsconfig is not given explicitly,
@@ -128,7 +129,7 @@ await run([
         if (process.platform !== 'win32') {
           const nonFile = runCli('/dev/null')
           ok(nonFile.status !== 0 && nonFile.err.includes('is not a file'), nonFile.err)
-          const nonFileTsconfig = runCli('--tsconfig', '/dev/null', 'checks/graphs/entered.mts')
+          const nonFileTsconfig = runCli('--tsconfig', '/dev/null', 'checks/graph/graphs/entered.mts')
           ok(nonFileTsconfig.status !== 0 && nonFileTsconfig.err.includes('is not a file'), nonFileTsconfig.err)
 
           if (typeof process.getuid === 'function' && process.getuid() !== 0) {
@@ -136,7 +137,7 @@ await run([
             writeFileSync(locked, '{}')
             chmodSync(locked, 0o000)
             try {
-              const unreadableTsconfig = runCli('--tsconfig', locked, 'checks/graphs/entered.mts')
+              const unreadableTsconfig = runCli('--tsconfig', locked, 'checks/graph/graphs/entered.mts')
               ok(
                 unreadableTsconfig.status !== 0 && unreadableTsconfig.err.includes('cannot be read'),
                 unreadableTsconfig.err,
@@ -156,7 +157,7 @@ await run([
     () => {
       // A state named by nothing, which the state everything is in starts at.
       const empty = graphOf(`
-const net = forNet()
+const net = state
 export const named = net<{ states: { '': {}; a: {} } }>()({ initial: '', states: { '': {}, a: {} } })
 `)
       strictEqual(empty.status, 0, empty.err)
@@ -164,7 +165,7 @@ export const named = net<{ states: { '': {}; a: {} } }>()({ initial: '', states:
       ok(empty.out.includes('findings: a is never entered\n'), empty.out)
       // Half written, with nothing yet where it starts.
       const halfWritten = graphOf(`
-const net = forNet()
+const net = state
 export const half = net<{ states: { a: {}; b: {} } }>()({ initial: '', states: { a: {}, b: {} } })
 `)
       strictEqual(halfWritten.status, 0, halfWritten.err)
@@ -192,6 +193,7 @@ export const nested = state<Shape, { type: 'GO' }>()({
       ])
     },
   ],
+  // holds: graph.skipped-is-said
   [
     '@ts-expect-error inside a handler, in prose, blocked by a standalone block comment, or in multiline JSDoc does not skip the definition',
     () => {
@@ -276,17 +278,26 @@ export const badHandler = state<S, { type: 'GO' }>()({
   },
   states: { a: {}, b: {} },
 })
-export const badTable = state<{ arms: { t: 'single' }; states: { a: {} } }>()({
+export const badArm = state<{ states: { a: {} } }>()({
   initial: 'a',
-  arms: ({ single }) => ({
+  arms: {
     // @ts-expect-error deliberate bad arm option
-    t: single(),
+    t: { after: 'soon', expired: () => {} },
+  },
+  states: { a: {} },
+})
+export const badTable = state<{ states: { a: {} } }>()({
+  initial: 'a',
+  loads: (load) => ({
+    // @ts-expect-error deliberate bad load option
+    t: load({ work: async () => 1 }),
   }),
   states: { a: {} },
 })`)
       deepStrictEqual(gs, [])
     },
   ],
+  // holds: graph.skipped-is-said
   [
     'skipped definitions are reported via onSkipped as GraphFinding and CLI stderr, and empty files warn on stderr',
     () => {
@@ -298,7 +309,7 @@ export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
         {},
         (file) =>
           analyseGraphs([file], {
-            tsconfig: join(root, 'tsconfig.json'),
+            tsconfig: tsconfig,
             onSkipped: (entry) => skipped.push(entry),
           }).get(file) ?? [],
       )
@@ -312,18 +323,17 @@ export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
 // @ts-expect-error deliberate negative test
 export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`,
         {},
-        (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file),
+        (file) => runCli('--tsconfig', tsconfig, file),
       )
       strictEqual(skippedCli.status, 0)
       ok(skippedCli.err.includes('Skipped ') && skippedCli.err.includes('@ts-expect-error'), skippedCli.err)
 
-      const emptyCli = written(`export const n = 1`, {}, (file) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), file),
-      )
+      const emptyCli = written(`export const n = 1`, {}, (file) => runCli('--tsconfig', tsconfig, file))
       strictEqual(emptyCli.status, 0)
       ok(emptyCli.err.includes('No state definitions found in '), emptyCli.err)
     },
   ],
+  // holds: graph.exits
   [
     'CLI --check exits 1 only on defect findings while --strict exits 1 on uncertain, incomplete, or empty files',
     () => {
@@ -346,7 +356,7 @@ type S = { states: { a: {} } }
 export const s = state<S, { type: 'GO' }>()({ initial: 'a', states: { a: { on: { ...handlers } } } })`
       const emptySource = `export const empty = 1`
       const cli = (src: string, ...flags: string[]): { out: string; status: number; err: string } =>
-        written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), ...flags, file))
+        written(src, {}, (file) => runCli('--tsconfig', tsconfig, ...flags, file))
       strictEqual(cli(deadSource).status, 0)
       strictEqual(cli(deadSource, '--check').status, 1)
       strictEqual(cli(deadSource, '--strict').status, 1)
@@ -367,7 +377,7 @@ export const s = state<S, { type: 'GO' }>()({ initial: 'a', states: { a: { on: {
       strictEqual(strictEmpty.status, 1)
       ok(strictEmpty.err.includes('No state definitions found in '), strictEmpty.err)
       const multiStrict = written(cleanSource, { 'empty.ts': emptySource }, (cleanFile) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', cleanFile, join(cleanFile, '..', 'empty.ts')),
+        runCli('--tsconfig', tsconfig, '--strict', cleanFile, join(cleanFile, '..', 'empty.ts')),
       )
       strictEqual(multiStrict.status, 1)
       ok(multiStrict.err.includes('No state definitions found in '), multiStrict.err)
@@ -379,11 +389,11 @@ export const s = state<S, { type: 'GO' }>()({ initial: 'a', states: { a: { on: {
       const skipped: GraphFinding[] = []
       const src = `
 type Child = { states: { x: {}; y: {} } }
-type Parent = { starts: { child: Child }; states: { a: {}; b: {} } }
+type Parent = { states: { a: {}; b: {} } }
 // @ts-expect-error deliberate skipped parent
 export const parent = state<Parent>()({
   initial: 'z',
-  starts: ({ one }) => ({ child: one(state<Child>()({ initial: 'x', states: { x: {}, y: {} } })) }),
+  starts: (start) => ({ child: start({ state: state<Child>()({ initial: 'x', states: { x: {}, y: {} } }) }) }),
   states: { a: {}, b: {} },
 })
 // @ts-ignore deliberate ts-ignore skip
@@ -393,7 +403,7 @@ export const ignored = state<Child>()({ initial: 'z', states: { x: {}, y: {} } }
         {},
         (file) =>
           analyseGraphs([file, file], {
-            tsconfig: join(root, 'tsconfig.json'),
+            tsconfig: tsconfig,
             onSkipped: (entry) => skipped.push(entry),
           }).get(file) ?? [],
       )
@@ -405,38 +415,33 @@ export const ignored = state<Child>()({ initial: 'z', states: { x: {}, y: {} } }
           ['uncertain', 'suppressed by @ts-ignore directive'],
         ],
       )
-      const cli = written(src, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file, file))
+      const cli = written(src, {}, (file) => runCli('--tsconfig', tsconfig, file, file))
       strictEqual(cli.status, 0)
       strictEqual(cli.err.trim().split('\n').length, 2, cli.err)
     },
   ],
+  // holds: graph.exits
   [
-    'CLI --strict fails on skipped definitions while --check stays 0, supports --, and tools/graph.mts --check/--strict delegates',
+    'CLI --strict fails on skipped definitions while --check stays 0, supports --, and the tool as a process of its own delegates --check/--strict',
     () => {
       const skippedSrc = `
 type S = { states: { a: {}; b: {} } }
 // @ts-expect-error deliberate skip
 export const s = state<S>()({ initial: 'z', states: { a: {}, b: {} } })`
-      const defaultSkipped = written(skippedSrc, {}, (file) => runCli('--tsconfig', join(root, 'tsconfig.json'), file))
+      const defaultSkipped = written(skippedSrc, {}, (file) => runCli('--tsconfig', tsconfig, file))
       strictEqual(defaultSkipped.status, 0)
       ok(defaultSkipped.err.includes('Skipped '), defaultSkipped.err)
-      const checkSkipped = written(skippedSrc, {}, (file) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
-      )
+      const checkSkipped = written(skippedSrc, {}, (file) => runCli('--tsconfig', tsconfig, '--check', file))
       strictEqual(checkSkipped.status, 0)
       ok(checkSkipped.err.includes('Skipped '), checkSkipped.err)
-      const strictSkipped = written(skippedSrc, {}, (file) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', file),
-      )
+      const strictSkipped = written(skippedSrc, {}, (file) => runCli('--tsconfig', tsconfig, '--strict', file))
       strictEqual(strictSkipped.status, 1)
       ok(strictSkipped.err.includes('Skipped '), strictSkipped.err)
 
       const deadSrc = `
 type S = { states: { a: {}; b: {} } }
 export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
-      const endOpts = written(deadSrc, {}, (file) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', '--', file),
-      )
+      const endOpts = written(deadSrc, {}, (file) => runCli('--tsconfig', tsconfig, '--check', '--', file))
       strictEqual(endOpts.status, 1)
       ok(endOpts.out.includes('b is never entered'), endOpts.out)
 
@@ -445,9 +450,7 @@ export const s = state<S>()({ initial: 'a', states: { a: {}, b: {} } })`
       ok(literalDashFile.err.includes('No such file:'), literalDashFile.err)
       ok(literalDashFile.err.includes('--check'), literalDashFile.err)
 
-      const toolCheck = written(deadSrc, {}, (file) =>
-        graph('--tsconfig', join(root, 'tsconfig.json'), '--check', file),
-      )
+      const toolCheck = written(deadSrc, {}, (file) => graph('--tsconfig', tsconfig, '--check', file))
       strictEqual(toolCheck.status, 1, toolCheck.err)
       ok(toolCheck.out.includes('b is never entered'), toolCheck.out)
 
@@ -470,7 +473,7 @@ export const alpha = state<Alpha, { type: 'GO' }>()({
   states: { idle: {}, done: {} },
 })`
       const deadSrc = `
-import { state } from '${join(root, 'src', 'index.ts').replaceAll('\\', '/')}'
+import { state } from '${door}'
 type Beta = { states: { a: {}; b: {} } }
 export const beta = state<Beta>()({ initial: 'a', states: { a: {}, b: {} } })`
       const uncertainSrc = `
@@ -502,7 +505,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
       // Single-file --json + --strict on a clean file exits 0 with empty stderr and versioned envelope.
       const singleClean = written(cleanSrc, {}, (file) => ({
         file,
-        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+        res: runCli('--tsconfig', tsconfig, '--strict', '--json', file),
       }))
       strictEqual(singleClean.res.status, 0, singleClean.res.err)
       strictEqual(singleClean.res.err, '')
@@ -521,7 +524,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
         return {
           alphaFile,
           betaFile,
-          res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', '--', alphaFile, betaFile),
+          res: runCli('--tsconfig', tsconfig, '--json', '--', alphaFile, betaFile),
         }
       })
       strictEqual(multi.res.status, 0, multi.res.err)
@@ -540,7 +543,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
 
       // --json + --check exits 1 on defect while stdout remains valid JSON.
       const jsonCheck = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), '--check', '--json', join(alphaFile, '..', 'beta.ts')),
+        runCli('--tsconfig', tsconfig, '--check', '--json', join(alphaFile, '..', 'beta.ts')),
       )
       strictEqual(jsonCheck.status, 1)
       const checkParsed = JSON.parse(jsonCheck.out) as JsonEnvelope
@@ -550,14 +553,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
 
       // --strict --json on a failing file writes a concise 1-line summary to stderr and keeps stdout valid JSON.
       const jsonStrictDead = written(cleanSrc, { 'beta.ts': deadSrc }, (alphaFile) =>
-        runCli(
-          '--tsconfig',
-          join(root, 'tsconfig.json'),
-          '--strict',
-          '--json',
-          alphaFile,
-          join(alphaFile, '..', 'beta.ts'),
-        ),
+        runCli('--tsconfig', tsconfig, '--strict', '--json', alphaFile, join(alphaFile, '..', 'beta.ts')),
       )
       strictEqual(jsonStrictDead.status, 1)
       strictEqual(jsonStrictDead.err, 'apack-state-graph --strict failed: 1 finding(s) in 1 file(s)\n')
@@ -567,7 +563,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
 
       // --strict --json on an incomplete/uncertain graph reports findings and incomplete graph count on stderr.
       const jsonStrictUncertain = written(uncertainSrc, {}, (file) =>
-        runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+        runCli('--tsconfig', tsconfig, '--strict', '--json', file),
       )
       strictEqual(jsonStrictUncertain.status, 1)
       strictEqual(
@@ -582,7 +578,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
       // Skipped and empty files write warnings to stderr and preserve the file entry with empty graphs on stdout.
       const jsonSkipped = written(skippedSrc, {}, (file) => ({
         file,
-        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', file),
+        res: runCli('--tsconfig', tsconfig, '--json', file),
       }))
       strictEqual(jsonSkipped.res.status, 0)
       deepStrictEqual(JSON.parse(jsonSkipped.res.out), {
@@ -593,7 +589,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
 
       const jsonStrictSkipped = written(skippedSrc, {}, (file) => ({
         file,
-        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+        res: runCli('--tsconfig', tsconfig, '--strict', '--json', file),
       }))
       strictEqual(jsonStrictSkipped.res.status, 1)
       deepStrictEqual(JSON.parse(jsonStrictSkipped.res.out), {
@@ -608,7 +604,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
 
       const jsonEmpty = written('export const x = 1', {}, (file) => ({
         file,
-        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--json', file),
+        res: runCli('--tsconfig', tsconfig, '--json', file),
       }))
       strictEqual(jsonEmpty.res.status, 0)
       deepStrictEqual(JSON.parse(jsonEmpty.res.out), {
@@ -619,7 +615,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
 
       const jsonStrictEmpty = written('export const x = 1', {}, (file) => ({
         file,
-        res: runCli('--tsconfig', join(root, 'tsconfig.json'), '--strict', '--json', file),
+        res: runCli('--tsconfig', tsconfig, '--strict', '--json', file),
       }))
       strictEqual(jsonStrictEmpty.res.status, 1)
       deepStrictEqual(JSON.parse(jsonStrictEmpty.res.out), {
@@ -631,8 +627,8 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
         jsonStrictEmpty.res.err,
       )
 
-      // tools/graph.mts delegates --json cleanly.
-      const toolJson = graph('--json', 'checks/graphs/entered.mts')
+      // The tool as a process of its own delegates --json cleanly.
+      const toolJson = graph('--json', 'checks/graph/graphs/entered.mts')
       strictEqual(toolJson.status, 0, toolJson.err)
       const toolParsed = JSON.parse(toolJson.out) as JsonEnvelope
       strictEqual(toolParsed.version, 1)
@@ -645,7 +641,7 @@ export const skipped = state<Skipped>()({ initial: 'z', states: { a: {}, b: {} }
     'analyseGraphs reuses a pre-built ts.Program, ignores tsconfig, and rejects files absent from it',
     () => {
       const ts = loadTs(root)
-      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
       written(
         `
 type Shape = { states: { idle: {}; done: {}; dead: {} } }
@@ -656,7 +652,7 @@ export const machine = state<Shape, { type: 'GO' }>()({
         {},
         (file) => {
           const program = ts.createProgram([file], configOptions)
-          const expected = analyseGraphsDirect([file], { tsconfig: join(root, 'tsconfig.json') }).get(file)!
+          const expected = analyseGraphsDirect([file], { tsconfig: tsconfig }).get(file)!
           const shared = analyseGraphsDirect([file], {
             program,
             tsconfig: join(root, 'does-not-exist.tsconfig.json'),
@@ -680,7 +676,7 @@ export const machine = state<Shape, { type: 'GO' }>()({
     'analyseGraphs with a pre-built ts.Program resolves symlinked paths in both directions',
     () => {
       const ts = loadTs(root)
-      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
       const base = mkdtempSync(join(tmpdir(), 'apack-state-sym-'))
       try {
         const realDir = join(base, 'real')
@@ -691,7 +687,7 @@ export const machine = state<Shape, { type: 'GO' }>()({
         const linkFile = join(linkDir, 'machine.ts')
         writeFileSync(
           realFile,
-          `import { state } from ${JSON.stringify(join(root, 'src', 'index.ts'))}\n` +
+          `import { state } from ${JSON.stringify(door)}\n` +
             `type Shape = { states: { idle: {}; done: {}; dead: {} } }\n` +
             `export const m = state<Shape, { type: 'GO' }>()({\n` +
             `  initial: 'idle',\n` +
@@ -762,7 +758,7 @@ export const machine = state<Shape, { type: 'GO' }>()({
     'analyseGraphs supports strict mode, onSkipped, and Object.freeze with a pre-built ts.Program',
     () => {
       const ts = loadTs(root)
-      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
       written(
         `
 type Shape = { data: { n: number }; states: { idle: {}; done: {}; dead: {} } }
@@ -802,11 +798,11 @@ export const skipped = state<{ states: { a: {} } }>()({ initial: 'z', states: { 
     'analyseGraphs accepts an in-memory virtual ts.Program (including raw virtual paths) and empty file lists',
     () => {
       const ts = loadTs(root)
-      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
       const virtualFile = join(root, '__virtual__', 'in-memory-machine.ts')
       const virtualPosix = virtualFile.replaceAll('\\', '/')
       const sourceText = `
-import { state } from '../src/index.ts'
+import { state } from '../package/index.ts'
 type Shape = { states: { idle: {}; done: {}; unreachable: {} } }
 export const virtualMachine = state<Shape, { type: 'GO' }>()({
   initial: 'idle',
@@ -869,13 +865,10 @@ export const virtualMachine = state<Shape, { type: 'GO' }>()({
       strictEqual(analyseGraphsDirect([], { program: ts.createProgram([], { ...configOptions, noLib: true }) }).size, 0)
       strictEqual(analyseGraphsDirect([]).size, 0)
       // Slashless virtual library `.d.ts` (and directory-scoped `.d.ts`) stay trusted under `--strict` while untrusted user `declare` is flagged.
-      const bareLibText = `export declare const ANSWERED: unique symbol
-export interface Answered<V, X = undefined> { readonly [ANSWERED]: true; readonly answer: V; readonly next: X }
-export declare function answered<V>(answer: V): Answered<V, undefined>
-export declare function answered<V, X>(answer: V, next: X): Answered<V, X>
+      const bareLibText = `declare const TYPED: unique symbol
+export type State<S, E, A> = { readonly def: unknown } & { readonly [TYPED]: readonly [S, E, A] }
 export declare const libStay: { at: undefined }
-export interface State<S, E, A, G> { readonly def: unknown; readonly _: { readonly shape: S; readonly events: E; readonly asks: A; readonly given: G } }
-export declare function state<S, E = never, A = {}>(): (def: unknown) => State<S, E, A, never>
+export declare const state: <S, E = never, A = {}>() => (def: unknown) => State<S, E, A>
 `
       const bareUserText = `import { libStay, state } from './state.d.ts'
 declare const extStay: { at: undefined }
@@ -927,17 +920,17 @@ export const untrusted = state<Shape, { type: 'GO' }>()({
     'analyseGraphs with a pre-built ts.Program supports multi-file reuse + composeGraphs, validates before getTypeChecker, and keeps non-program symlink rejection strict',
     () => {
       const ts = loadTs(root)
-      const configOptions = { ...readConfigOptions(ts, join(root, 'tsconfig.json'), true), noEmit: true }
+      const configOptions = { ...readConfigOptions(ts, tsconfig, true), noEmit: true }
       const base = mkdtempSync(join(tmpdir(), 'apack-state-multi-'))
       try {
         const aFile = join(base, 'a.ts')
         const bFile = join(base, 'b.ts')
-        const idx = JSON.stringify(join(root, 'src', 'index.ts'))
+        const idx = JSON.stringify(door)
         writeFileSync(
           aFile,
-          `import { forNet } from ${idx}\n` +
-            `type Net = { systems: { b: { events: { type: 'PING' }; asks: {} } }; surfaces: {}; views: {} }\n` +
-            `const s = forNet<Net>((n) => n)\n` +
+          `import { stateIn } from ${idx}\n` +
+            `type Net = { here: { b: { events: { type: 'PING' }; asks: {} } }; peers: {}; views: {} }\n` +
+            `const s = stateIn<Net>((n) => n)\n` +
             `export const a = s<{ states: { on: {} } }, { type: 'GO' }>()({\n` +
             `  initial: 'on', states: { on: { on: { GO: (_, { tell }) => { tell('b', { type: 'PING' }) } } } },\n` +
             `})\n`,
@@ -995,7 +988,7 @@ export const untrusted = state<Shape, { type: 'GO' }>()({
         const txtAlias = join(base, 'alias.txt')
         symlinkSync(bFile, txtAlias)
         throws(
-          () => analyseGraphsDirect([txtAlias, bFile], { tsconfig: join(root, 'tsconfig.json') }),
+          () => analyseGraphsDirect([txtAlias, bFile], { tsconfig: tsconfig }),
           /alias\.txt is not a file TypeScript reads as source under its compiler options/,
         )
       } finally {
@@ -1003,15 +996,55 @@ export const untrusted = state<Shape, { type: 'GO' }>()({
       }
     },
   ],
+  // holds: graph.typescript-range
+  [
+    'a typescript without a compiler API is passed over, and none with one is refused naming the versions found',
+    () => {
+      const base = mkdtempSync(join(tmpdir(), 'apack-state-no-api-'))
+      try {
+        const own = join(base, 'node_modules', 'typescript')
+        mkdirSync(own, { recursive: true })
+        writeFileSync(
+          join(own, 'package.json'),
+          JSON.stringify({ name: 'typescript', version: '7.0.2', main: 'index.cjs' }),
+        )
+        writeFileSync(join(own, 'index.cjs'), `module.exports = { version: '7.0.2' }`)
+        throws(
+          () => loadTsFrom([join(base, 'package.json')]),
+          /^Error: @apackdev\/state\/graph needs typescript's compiler API, from a version >=5\.7\.0 <7; found 7\.0\.2 \(no compiler API\)$/,
+        )
+        strictEqual(loadTsFrom([join(base, 'package.json'), join(root, 'package.json')]).version, loadTs(root).version)
+        ok(typeof loadTsFrom([join(base, 'package.json'), join(root, 'package.json')]).createProgram === 'function')
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
+    },
+  ],
+  // holds: graph.typescript-range
   [
     'analyseGraphs rejects mismatched TypeScript versions (including empty files, without calling getTypeChecker) and resolves monorepo TS versions',
     () => {
       const req = createRequire(join(root, 'package.json'))
       const tsRoot = loadTs(root)
       const ts57 = req('typescript-5.7') as ReturnType<typeof loadTs>
-      const config57 = { ...readConfigOptions(ts57, join(root, 'tsconfig.json'), true), noEmit: true }
-      const configRoot = { ...readConfigOptions(tsRoot, join(root, 'tsconfig.json'), true), noEmit: true }
-      const entry = join(root, 'checks', 'graphs', 'entered.mts')
+      // The options TypeScript 5.7 knows of the ones the checks' tsconfig gives, the floor `typescript` is held to.
+      const config57 = {
+        ...ts57.convertCompilerOptionsFromJson(
+          {
+            strict: true,
+            target: 'es2022',
+            module: 'esnext',
+            moduleResolution: 'bundler',
+            allowImportingTsExtensions: true,
+            skipLibCheck: true,
+            types: ['node'],
+          },
+          root,
+        ).options,
+        noEmit: true,
+      }
+      const configRoot = { ...readConfigOptions(tsRoot, tsconfig, true), noEmit: true }
+      const entry = join(root, 'checks', 'graph', 'graphs', 'entered.mts')
       const program57 = ts57.createProgram([entry], config57)
       let checkerCalls = 0
       const tracked57 = {
@@ -1063,7 +1096,7 @@ export const untrusted = state<Shape, { type: 'GO' }>()({
         const subFile = join(base, 'machine.ts')
         writeFileSync(
           subFile,
-          `import { state } from ${JSON.stringify(join(root, 'src', 'index.ts'))}\n` +
+          `import { state } from ${JSON.stringify(door)}\n` +
             `export const m = state<{ states: { a: {}; b: {} } }, { type: 'GO' }>()({\n` +
             `  initial: 'a', states: { a: { on: { GO: () => ({ at: 'b' as const }) } }, b: {} },\n` +
             `})\n`,

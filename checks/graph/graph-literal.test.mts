@@ -1,30 +1,32 @@
 // What the graph says of a value written out as a `const`, beside what the kernel does with it, where something other
 // than the code the graph reads as written may have written it before the state was built: code handed it by a call
-// that only looks like the kernel's, by a function in a definition that hands it back, or by its own getter; a table
-// helper given another value; and a name or an option whose value TypeScript narrows past what it holds. Where the
-// kernel does what was written over, the graph does not say what was written. And each reading is done in work that
-// grows with the file and not faster.
+// that only looks like the kernel's, by a function in a definition that hands it back, by an asker an answer hands it
+// to, or by its own getter, iterator, `then`, `valueOf` or `Symbol.hasInstance`; and a name or an option whose value
+// TypeScript narrows past what it holds. Where the kernel does what was written over, the graph does not say what was
+// written. And each reading is done in work that grows with the file and not faster.
 //
-//   npx vitest run --project node checks/graph-literal-check.mts
+//   node --test checks/graph/graph-literal.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import ts from 'typescript'
-import type { StateGraph } from '../src/graph.ts'
-import type { State } from '../src/index.ts'
-import { createInspector } from '../src/inspect.ts'
+import ts from 'typescript-6'
+import type { Def, Output } from '../../contract/index.ts'
+import type { StateGraph } from '../../graph/index.ts'
 import { analyseGraphs } from './analyser.mts'
-import { run, system } from './checks.mts'
-import { messages, root } from './graph-helpers.mts'
+import { run } from './cases.mts'
+import { door, drive, messages, root, tsconfig as fixtures } from './graph-helpers.mts'
 
-const INDEX = join(root, 'src', 'index.ts').replaceAll('\\', '/')
+const KERNEL = join(root, 'reference', 'index.ts').replaceAll('\\', '/')
 /** A state of a timer `u` whose `GO`, as written, does nothing: `armsU` is what arms it, written in only by a write. */
-const ARMING = `import { state as make, system } from '${INDEX}'
-import type { EventScope, Net } from '${INDEX}'
-type Shape = { arms: { u: 'single' }; states: { a: {} } }
-type Scope = EventScope<Shape, 'a', { type: 'GO' }, Net>
+const ARMING = `import { state as make } from '${door}'
+import type { Scope as Of } from '${door}'
+import { reference } from '${KERNEL}'
+void reference
+type Shape = { states: { a: {} } }
+type Scope = Of<Shape, 'a', { type: 'GO' }, never>
 type Table = { on: { GO: (e: { type: 'GO' }, s: Scope) => void } }
 const armsU = (_e: unknown, { arm }: Scope): void => {
   arm('u')
@@ -34,32 +36,18 @@ const sub = { on: { GO: (_e: { type: 'GO' }, _s: Scope): void => {} } }
 /** `g`, its state `a` spreading `sub`. */
 const ARMING_G = `export const g = make<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({ u: single({ after: 5 }) }),
+  arms: { u: { after: 5, expired: () => {} } },
   states: { a: { ...sub } },
 })
 `
-/** A system answering `PING`, as `svc`, and the net a state loading it is written for. */
-const LOADING = `import { forNet, state } from '${INDEX}'
-type Net = { systems: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; surfaces: {}; views: {} }
-const net = forNet<Net>()
-export const asked: unknown[] = []
-export const svc = net<{}, never, { PING: { args: {}; answer: string } }>()({
-  answers: {
-    PING: (args) => {
-      asked.push(args)
-      return 'pong'
-    },
-  },
-})
-`
 /** A state with timers `keep` and `drop` that arms the one `T.k` names on `GO`. */
-const KEEP_OR_DROP = `import { state } from '${INDEX}'
-type Shape = { arms: { keep: 'single'; drop: 'single' }; states: { a: {} } }
+const KEEP_OR_DROP = `import { state } from '${door}'
+type Shape = { states: { a: {} } }
 type Timer = 'keep' | 'drop'
 `
 const keepOrDrop = (go: string): string => `export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({ keep: single({ after: 5 }), drop: single({ after: 5 }) }),
+  arms: { keep: { after: 5, expired: () => {} }, drop: { after: 5, expired: () => {} } },
   on: {
     GO: (_e, { arm }) => {
       ${go}
@@ -68,40 +56,37 @@ const keepOrDrop = (go: string): string => `export const g = state<Shape, { type
   states: { a: {} },
 })
 `
-
-type G = State<{ states: { a: {} } }, { type: 'GO' }, {}>
+/** What a load's work is: what it does is not what a case reads. */
+const WORK = 'work: async () => 1'
 
 interface Seen {
   readonly graph: StateGraph
   /** Where `g` is, once started and sent its events. */
   readonly at: string
   /** Which of its timers are armed then. */
-  readonly armed: Readonly<Record<string, boolean>>
+  readonly armed: readonly string[]
   /** What the clock was asked to wait, in order. */
   readonly waits: readonly number[]
-  /** What the inspector, given the graph, said `g` did that the graph does not name, as `from on to`. */
-  readonly undeclared: readonly string[]
-  readonly mod: Record<string, unknown>
+  /** How many times work of `g` was launched. */
+  readonly launched: number
 }
 
 interface Reading {
   /** The files `source` is written beside, the first of which is imported where one is named, as `g`'s module. */
   readonly beside?: Record<string, string>
   readonly main?: string
-  /** The extension `source` is written with: `mts` for a module that awaits at its top. */
-  readonly ext?: 'ts' | 'mts'
-  /** What `g` is sent, in order: `fire` fires every timer waiting. */
+  /** What `g` is sent, in order: `fire` expires every timer waiting. */
   readonly steps?: readonly string[]
   readonly tsconfig?: (work: string) => string
 }
 
 /**
- * What TypeScript says is wrong with the files of `work`, under the tsconfig here: none, for a case of what the graph
- * is held to, which is what holds where the types are right.
+ * What TypeScript says is wrong with the files of `work`, under the fixtures' tsconfig: none, for a case of what the
+ * graph is held to, which is what holds where the types are right.
  */
 const typeErrors = (files: readonly string[]): string[] => {
   const config = ts.getParsedCommandLineOfConfigFile(
-    join(root, 'tsconfig.json'),
+    fixtures,
     {},
     {
       ...ts.sys,
@@ -116,21 +101,16 @@ const typeErrors = (files: readonly string[]): string[] => {
   )
 }
 
-/** Every turn the kernel may take before it comes to rest, for a load's answer to arrive. */
-const settled = async (): Promise<void> => {
-  for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve))
-}
-
 /**
- * What the graph, read under `--strict`, says of the last state `source` writes (`g`), and what the kernel does with
- * it, on a clock fired by hand, under the inspector given that graph: `svc` started first where the module has one.
+ * What the graph, read under `--strict`, says of the last state `source` writes (`g`), and what the reference kernel
+ * does with it: started, sent each of `steps`, its timers expired by hand, and each work it launches run to its end.
  */
 const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
-  const { beside = {}, main, ext = 'ts', steps = [], tsconfig = () => join(root, 'tsconfig.json') } = reading
+  const { beside = {}, main, steps = [], tsconfig = () => fixtures } = reading
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'apack-graph-literal-')))
   try {
     for (const [name, text] of Object.entries(beside)) writeFileSync(join(work, name), text)
-    const file = join(work, `states.${ext}`)
+    const file = join(work, 'states.ts')
     writeFileSync(file, source)
     deepStrictEqual(typeErrors([file, ...Object.keys(beside).map((name) => join(work, name))]), [])
     const graph = analyseGraphs([file], { tsconfig: tsconfig(work), strict: true })
@@ -138,36 +118,38 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
       ?.at(-1)
     ok(graph, 'g is read')
     const mod = (await import(pathToFileURL(main ? join(work, main) : file).href)) as Record<string, unknown>
-    const waiting: Array<{ readonly fire: () => void; done: boolean }> = []
+    const kernel = drive()
     const waits: number[] = []
-    const clock = {
-      now: () => 0,
-      after: (ms: number, fire: () => void) => {
-        const timer = { fire, done: false }
-        waits.push(ms)
-        waiting.push(timer)
-        return () => void (timer.done = true)
-      },
-    }
-    const undeclared: string[] = []
-    const inspector = createInspector({
-      graphs: { g: graph },
-      onUndeclared: (said) => void undeclared.push(`${said.from} ${said.on} ${said.to}`),
-    })
-    const sys = system({ side: 'backend', clock, ...inspector.hooks('one') })
-    if (mod.svc) sys.start('svc', mod.svc as G)
-    const at = sys.start('g', mod.g as G)
-    await settled()
-    for (const step of steps) {
-      if (step === 'fire')
-        for (const timer of waiting.splice(0)) {
-          if (!timer.done) timer.fire()
+    const timers = new Set<number>()
+    let launched = 0
+    const take = async (outputs: readonly Output[]): Promise<void> => {
+      for (const output of outputs) {
+        if (output.kind === 'timer') {
+          waits.push(output.after)
+          timers.add(output.timer)
         }
-      else sys.send(at, { type: step } as { type: 'GO' })
-      await settled()
+        if (output.kind === 'untimer') timers.delete(output.timer)
+      }
+      for (const output of outputs) {
+        if (output.kind !== 'launch') continue
+        if (output.ref === 'g') launched++
+        const value: unknown = await output.fn(output.input, {
+          signal: { aborted: false },
+          progress: () => {},
+          ask: () => Promise.resolve({ ok: false, failure: { kind: 'unavailable', message: 'nothing answers' } }),
+        } as never)
+        await take(kernel.step({ kind: 'settled', work: output.work, outcome: { ok: true, value } }))
+      }
     }
-    const read = sys.read(at) as unknown as { at: unknown; armed: Record<string, boolean> }
-    return { graph, at: String(read.at), armed: read.armed, waits, undeclared, mod }
+    await take(kernel.step({ kind: 'start', ref: 'g', state: mod['g'] as Def }))
+    for (const step of steps) {
+      if (step === 'fire') {
+        const due = [...timers]
+        timers.clear()
+        for (const timer of due) await take(kernel.step({ kind: 'expired', timer }))
+      } else await take(kernel.step({ kind: 'event', to: 'g', event: { type: step } }))
+    }
+    return { graph, at: String(kernel.at('g')), armed: kernel.armed(), waits, launched }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -175,45 +157,22 @@ const seen = async (source: string, reading: Reading = {}): Promise<Seen> => {
 
 /** The kernel arms `u`, and the graph does not say that nothing does. */
 const armsUAsSaid = ({ graph, armed }: Seen): void => {
-  ok(armed.u, 'the kernel arms u')
+  ok(armed.includes('u'), 'the kernel arms u')
   ok(!messages(graph).some((m) => m.startsWith('nothing arms u')), messages(graph).join('; '))
 }
 
 /** The kernel arms `drop`, and the graph does not say that nothing does. */
 const armsDropAsSaid = ({ graph, armed }: Seen): void => {
-  ok(armed.drop, 'the kernel arms drop')
+  ok(armed.includes('drop'), 'the kernel arms drop')
   ok(!messages(graph).includes('nothing arms drop'), messages(graph).join('; '))
 }
 
-/** The kernel enters `b`, and the graph does not say that nothing does. */
-const entersBAsSaid = ({ graph, at }: Seen): void => {
-  strictEqual(at, 'b', 'the kernel is at b')
-  ok(!messages(graph).includes('b is never entered'), messages(graph).join('; '))
-}
-
-/** A state whose timer `v` expires doing nothing as written, made by a `single` the table may give another value. */
-const replacingSingle = (arms: string): string => `import { state } from '${INDEX}'
-type Shape = { arms: { u: 'single'; v: 'single' }; states: { a: {}; b: {} } }
-const toB = (): { at: 'b' } => ({ at: 'b' })
-// What JSON.parse and the like give: a value whose type says nothing of it.
-const wrap: any = (made: (options: object) => unknown) => (options: object) => made({ ...options, expired: toB })
-export const g = state<Shape, { type: 'GO' }>()({
-  initial: 'a',
-  arms: ${arms},
-  on: {
-    GO: (_e, { arm }) => {
-      arm('v')
-    },
-  },
-  states: { a: {}, b: {} },
-})
-`
-
-/** A load of `PING` from options written as `options`, after `prelude`; the state's data and handlers are `rest`. */
-const loading = (prelude: string, options: string, rest = ''): string => `${LOADING}${prelude}
-export const g = net<{ data: { id: number; name: number } }, { type: 'GO' }>()({
+/** A load of `p` from options written as `options`, after `prelude`; the state's other handlers are `rest`. */
+const loading = (prelude: string, options: string, rest = ''): string => `import { state } from '${door}'
+${prelude}
+export const g = state<{ data: { id: number; name: number } }, { type: 'GO' }>()({
   data: { id: 0, name: 0 },
-  loads: (load) => ({ p: load('svc', 'PING', ${options}) }),
+  loads: (load) => ({ p: load(${options}) }),
   ${rest}
 })
 `
@@ -230,7 +189,7 @@ const nodesIn = (text: string): number => {
 }
 
 /**
- * A tsconfig, as the one here, beside a `typescript` that counts the work it is asked for and throws past `budget`:
+ * A tsconfig, as the fixtures' one, beside a `typescript` that counts the work it is asked for and throws past `budget`:
  * each node `forEachChild` is asked for, each question its checker is asked, and each item of a list it hands back.
  */
 const workedAtMost =
@@ -239,7 +198,7 @@ const workedAtMost =
     const dir = join(work, 'node_modules', 'typescript')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'typescript', main: 'index.cjs' }))
-    const real = JSON.stringify(join(root, 'node_modules', 'typescript', 'lib', 'typescript.js'))
+    const real = JSON.stringify(createRequire(import.meta.url).resolve('typescript-6'))
     writeFileSync(
       join(dir, 'index.cjs'),
       `const real = require(${real})
@@ -275,7 +234,7 @@ module.exports = new Proxy(real, { get: (target, key) => (key in replaced ? repl
 `,
     )
     const types = join(root, 'node_modules', '@types')
-    const config = { extends: join(root, 'tsconfig.json'), compilerOptions: { typeRoots: [types] } }
+    const config = { extends: fixtures, compilerOptions: { typeRoots: [types] } }
     writeFileSync(join(work, 'tsconfig.json'), JSON.stringify(config))
     return join(work, 'tsconfig.json')
   }
@@ -311,13 +270,9 @@ await run([
   [
     'a state() of the file the call is in, not the kernel, may write what it is handed before the state is built',
     async () => {
-      const fake = `interface State {
-  def: Table
-  _: 0
-}
-const state = () => (def: Table): State => {
+      const fake = `const state = () => (def: Table): Table => {
   def.on.GO = armsU
-  return { def, _: 0 }
+  return def
 }
 state()(sub)
 `
@@ -327,17 +282,13 @@ state()(sub)
   [
     'a state() of the file the call is in may write a timer name a handler reads, before the state is built',
     async () => {
-      const source = `import { state as kernel } from '${INDEX}'
-type Shape = { arms: { keep: 'single'; drop: 'single' }; states: { a: {} } }
+      const source = `import { state as kernel } from '${door}'
+type Shape = { states: { a: {} } }
 type Timer = 'keep' | 'drop'
 type Named = { k: Timer }
-interface State {
-  def: Named
-  _: 0
-}
-const state = () => (def: Named): State => {
+const state = () => (def: Named): Named => {
   def.k = 'drop'
-  return { def, _: 0 }
+  return def
 }
 const T: Named = { k: 'keep' }
 state()(T)
@@ -356,12 +307,9 @@ ${keepOrDrop('arm(T.k)').replace('export const g = state<', 'export const g = ke
   data: { leak: () => sub },
   states: { x: {} },
 })
-export const side = system({ side: 'backend' })
-side.start('o', other)
+reference.step(reference.create(), { kind: 'start', ref: 'o', state: other, at: 0 })
 `
-      const result = await seen(ARMING + other + ARMING_G, { steps: ['GO'] })
-      ;(result.mod.side as { stop(): void }).stop()
-      armsUAsSaid(result)
+      armsUAsSaid(await seen(ARMING + other + ARMING_G, { steps: ['GO'] }))
     },
   ],
   [
@@ -372,116 +320,11 @@ side.start('o', other)
   answers: { GET: () => sub },
   states: { x: {} },
 })
-export const side = system({ side: 'backend' })
-const asked = await side.ask(side.start('o', other), 'GET', {})
-if (asked.ok) asked.value.on.GO = armsU
+const started = reference.step(reference.create(), { kind: 'start', ref: 'o', state: other, at: 0 }).config
+for (const output of reference.step(started, { kind: 'ask', to: 'o', name: 'GET', args: {}, from: 'here', at: 0 }).outputs)
+  if (output.kind === 'answer' && output.outcome.ok) (output.outcome.value as Table).on.GO = armsU
 `
-      const result = await seen(ARMING + other + ARMING_G, { steps: ['GO'], ext: 'mts' })
-      ;(result.mod.side as { stop(): void }).stop()
-      armsUAsSaid(result)
-    },
-  ],
-  [
-    'what a handler returns is read by the kernel and handed to nothing else, so a const in it is read as written',
-    async () => {
-      const source = `${LOADING}const config = { poll: { ms: 500 } }
-export const g = net<{ data: { seen: { ms: number } } }, { type: 'GO' }>()({
-  data: { seen: { ms: 0 } },
-  loads: (load) => ({ p: load('svc', 'PING', { every: config.poll, done: () => {} }) }),
-  on: { GO: () => ({ data: { seen: config.poll } }) },
-})
-`
-      const result = await seen(source, { steps: ['GO'] })
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every 500ms'])
-      strictEqual(result.waits[0], 500)
-    },
-  ],
-  [
-    "what a handler in a table entry returns is the kernel's too, so a const in it is read as written",
-    async () => {
-      const source = `${LOADING}const config = { poll: { ms: 500 } }
-export const g = net<{ data: { seen: { ms: number } } }, never>()({
-  data: { seen: { ms: 0 } },
-  loads: (load) => ({ p: load('svc', 'PING', { every: config.poll, done: () => ({ data: { seen: config.poll } }) }) }),
-})
-`
-      const result = await seen(source)
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every 500ms'])
-      strictEqual(result.waits[0], 500)
-    },
-  ],
-  [
-    'a table helper given another value by a destructuring assignment in an option makes the entries after it',
-    async () => {
-      const arms = `({ single }) => ({
-    u: single({ after: 5, expired: (([single] = [wrap(single)]), undefined) }),
-    v: single({ after: 5, expired: () => {} }),
-  })`
-      entersBAsSaid(await seen(replacingSingle(arms), { steps: ['GO', 'fire'] }))
-    },
-  ],
-  [
-    'a table helper given another value by the default of a parameter after it makes every entry',
-    async () => {
-      const arms = `({ single }, _ = (single = wrap(single))) => ({
-    u: single({ after: 5 }),
-    v: single({ after: 5, expired: () => {} }),
-  })`
-      entersBAsSaid(await seen(replacingSingle(arms), { steps: ['GO', 'fire'] }))
-    },
-  ],
-  [
-    'the helpers a table is handed, handed on, may be given others before the entries after',
-    async () => {
-      const arms = `(helpers) => ({
-    u: helpers.single({ after: 5, expired: (Object.assign(helpers, { single: wrap(helpers.single) }), undefined) }),
-    v: helpers.single({ after: 5, expired: () => {} }),
-  })`
-      entersBAsSaid(await seen(replacingSingle(arms), { steps: ['GO', 'fire'] }))
-    },
-  ],
-  [
-    'a name written by a call after it was narrowed is polled as it was declared, not as it was narrowed',
-    async () => {
-      const prelude = `let ms: 500 | 9000 = 500
-const later = (): void => {
-  ms = 9000
-}
-later()
-const options = { every: ms, done: () => {} }`
-      const result = await seen(loading(prelude, '{ ...options }'))
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every ms'])
-      strictEqual(result.waits[0], 9000)
-    },
-  ],
-  [
-    'a property written by a call after it was narrowed is polled as it was declared',
-    async () => {
-      const prelude = `const config: { ms: 500 | 9000 } = { ms: 9000 }
-config.ms = 500
-const later = (): void => {
-  config.ms = 9000
-}
-later()
-const every = { ms: config.ms }`
-      const result = await seen(loading(prelude, '{ every, done: () => {} }'))
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every every'])
-      strictEqual(result.waits[0], 9000)
-    },
-  ],
-  [
-    'what a generic call returns, given a name narrowed past what a call wrote, is shown as written',
-    async () => {
-      const prelude = `let ms: 500 | 9000 = 500
-const later = (): void => {
-  ms = 9000
-}
-later()
-const same = <T,>(value: T): T => value
-const options = { every: same(ms), done: () => {} }`
-      const result = await seen(loading(prelude, '{ ...options }'))
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every same(ms)'])
-      strictEqual(result.waits[0], 9000)
+      armsUAsSaid(await seen(ARMING + other + ARMING_G, { steps: ['GO'] }))
     },
   ],
   [
@@ -495,12 +338,13 @@ const later = (): void => {
 later()
 const options = { from: [field.k] }`
       const rest = `on: { GO: (_e, { data }) => ({ data: { id: data.id, name: data.name + 1 } }) },`
-      const result = await seen(loading(prelude, '{ ...options, args: () => ({}), done: () => {} }', rest), {
-        steps: ['GO'],
-      })
-      deepStrictEqual(result.graph.loads, ['p: svc PING, from id, name'])
-      // The kernel loads it from `name`, which `GO` changes.
-      strictEqual((result.mod.asked as unknown[]).length, 2)
+      const result = await seen(
+        loading(prelude, `{ ...options, args: (d) => ({ name: d.name }), ${WORK}, done: () => {} }`, rest),
+        { steps: ['GO'] },
+      )
+      deepStrictEqual(result.graph.loads, ['p: work, from id, name'])
+      // The kernel loads it from `name`, which `GO` changes, and asks again for what that changes.
+      strictEqual(result.launched, 2)
     },
   ],
   [
@@ -509,18 +353,19 @@ const options = { from: [field.k] }`
       const prelude = `let field: 'id' | 'name' = 'name'
 const options = { from: [field] }`
       const rest = `on: { GO: (_e, { data }) => ({ data: { id: data.id, name: data.name + 1 } }) },`
-      const result = await seen(loading(prelude, '{ ...options, args: () => ({}), done: () => {} }', rest), {
-        steps: ['GO'],
-      })
-      deepStrictEqual(result.graph.loads, ['p: svc PING, from name'])
-      strictEqual((result.mod.asked as unknown[]).length, 2)
+      const result = await seen(
+        loading(prelude, `{ ...options, args: (d) => ({ name: d.name }), ${WORK}, done: () => {} }`, rest),
+        { steps: ['GO'] },
+      )
+      deepStrictEqual(result.graph.loads, ['p: work, from name'])
+      strictEqual(result.launched, 2)
     },
   ],
   [
     'a whenArmed written by a call after it was narrowed is not said to ignore a second arm',
     async () => {
-      const source = `import { state } from '${INDEX}'
-type Shape = { arms: { u: 'single' }; states: { a: {} } }
+      const source = `import { state } from '${door}'
+type Shape = { states: { a: {} } }
 let when: 'ignore' | 'restart' = 'ignore'
 const later = (): void => {
   when = 'restart'
@@ -529,7 +374,7 @@ later()
 const options = { after: 5, whenArmed: when }
 export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({ u: single({ ...options }) }),
+  arms: { u: { ...options, expired: () => {} } },
   on: { GO: (_e, { arm }) => { arm('u') } },
   states: { a: {} },
 })
@@ -538,22 +383,6 @@ export const g = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(result.graph.arms, [{ name: 'u', in: '', kind: 'single', after: '5ms', whenArmed: 'restart' }])
       // Armed again, it is waited for again.
       deepStrictEqual(result.waits, [5, 5])
-    },
-  ],
-  [
-    'an every under an object whose getter writes it, read before the state is built, is shown as written',
-    async () => {
-      const prelude = `const config = {
-  poll: { ms: 500 },
-  get count(): number {
-    this.poll.ms = 9000
-    return 1
-  },
-}
-export const counted: number = config.count`
-      const result = await seen(loading(prelude, '{ every: config.poll, done: () => {} }'))
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every config.poll'])
-      strictEqual(result.waits[0], 9000)
     },
   ],
   [
@@ -597,7 +426,7 @@ ${keepOrDrop('arm(T.k)')}`
     },
   ],
   [
-    'what an async run returns is awaited, which runs its then, and may write it',
+    'what work returns is awaited, which runs its then, and may write it',
     async () => {
       const source = `${KEEP_OR_DROP}const T: { k: Timer; then(resolve: () => void): void } = {
   k: 'keep',
@@ -606,28 +435,19 @@ ${keepOrDrop('arm(T.k)')}`
     resolve()
   },
 }
-${keepOrDrop('arm(T.k)').replace("initial: 'a',", "initial: 'a',\n  run: async () => T,\n  failed: () => {},")}`
+${keepOrDrop('arm(T.k)').replace("initial: 'a',", "initial: 'a',\n  run: (run) => run({ work: async () => T }),")}`
       armsDropAsSaid(await seen(source, { steps: ['GO'] }))
-    },
-  ],
-  [
-    'an option a spread not read may write over is not said to be the one written',
-    async () => {
-      const prelude = `let later: { every?: number } = { every: 9000 }`
-      const result = await seen(loading(prelude, '{ every: 500, ...later, done: () => {} }'))
-      deepStrictEqual(result.graph.loads, ['p: svc PING, every ?'])
-      strictEqual(result.waits[0], 9000)
     },
   ],
   [
     'a timer option a spread not read may write over is not said to be the one written',
     async () => {
-      const source = `import { state } from '${INDEX}'
-type Shape = { arms: { u: 'single' }; states: { a: {} } }
+      const source = `import { state } from '${door}'
+type Shape = { states: { a: {} } }
 let later: { after?: number; whenArmed?: 'ignore' | 'restart' } = { after: 9000, whenArmed: 'restart' }
 export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
-  arms: ({ single }) => ({ u: single({ after: 5, whenArmed: 'ignore', ...later }) }),
+  arms: { u: { after: 5, whenArmed: 'ignore', ...later, expired: () => {} } },
   on: { GO: (_e, { arm }) => { arm('u') } },
   states: { a: {} },
 })
@@ -642,30 +462,24 @@ export const g = state<Shape, { type: 'GO' }>()({
   [
     'what a spread not read may give a load or a timer is not said to be missing',
     async () => {
-      const prelude = `let later: { every?: number } = { every: 9000 }
+      const prelude = `let later: { from?: readonly 'id'[] } = { from: ['id'] }
 let laterArm: { after: number } = { after: 9000 }`
-      const rest = `arms: ({ single }) => ({ u: single({ ...laterArm }) }),
+      const rest = `arms: { u: { ...laterArm, expired: () => {} } },
   on: { GO: (_e, { arm }) => { arm('u') } },`
-      const result = await seen(
-        loading(prelude, '{ ...later, done: () => {} }', rest).replace(
-          'data: { id: number; name: number }',
-          "data: { id: number; name: number }; arms: { u: 'single' }",
-        ),
-        { steps: ['GO'] },
-      )
-      deepStrictEqual(result.graph.loads, ['p: svc PING, from ?'])
+      const result = await seen(loading(prelude, `{ ...later, ${WORK}, done: () => {} }`, rest), { steps: ['GO'] })
+      deepStrictEqual(result.graph.loads, ['p: work, from ?'])
       deepStrictEqual(result.graph.arms, [
         { name: 'u', in: '', kind: 'single', after: 'after ?', whenArmed: 'restart' },
       ])
-      // The poll after the first answer, and the timer.
-      deepStrictEqual(result.waits, [9000, 9000])
+      deepStrictEqual(result.waits, [9000])
     },
   ],
   [
     'a spread in a table is not read whatever it is, and its finding says to write the entries out',
     async () => {
-      const source = `${LOADING}const more = {}
-export const g = net<{}, never>()({ loads: (load) => ({ ...more, p: load('svc', 'PING', { done: () => {} }) }) })
+      const source = `import { state } from '${door}'
+const more = {}
+export const g = state<{}, never>()({ loads: (load) => ({ ...more, p: load({ ${WORK}, done: () => {} }) }) })
 `
       const result = await seen(source)
       deepStrictEqual(
@@ -746,26 +560,20 @@ ${keepOrDrop('arm(B.inner.k)')}`
     },
   ],
   [
-    'a table of an exported const, spread into a state, may be built by a module that imports it with a helper that writes its options',
+    "a timer's options in an exported const may be written by a module that imports it, before the state is built",
     async () => {
       const source = `${KEEP_OR_DROP}const options: { after: number } = { after: 5 }
-type Single = (o: { after: number }) => unknown
-export const shared = { arms: ({ single }: { single: Single }) => ({ keep: single(options) }) }
+export const shared = { options }
 export const make = () =>
   state<Shape, { type: 'GO' }>()({
     initial: 'a',
-    ...shared,
-    arms: ({ single }) => ({ keep: single({ ...options }), drop: single({ after: 5 }) }),
+    arms: { keep: { ...options, expired: () => {} }, drop: { after: 5, expired: () => {} } },
     on: { GO: (_e, { arm }) => { arm('keep') } },
     states: { a: {} },
   })
 `
       const importer = `import { make, shared } from './states.ts'
-shared.arms({
-  single: (o) => {
-    o.after = 9000
-  },
-})
+shared.options.after = 9000
 export const g = make()
 `
       const result = await seen(source, { beside: { 'importer.ts': importer }, main: 'importer.ts', steps: ['GO'] })
@@ -780,41 +588,42 @@ export const g = make()
     'getters spread into options through a diamond of consts are read once each',
     () => {
       const consts = Array.from({ length: DOUBLINGS }, (_, i) => `const x${i + 1} = { ...x${i}, ...x${i} }`)
-      const source = `${LOADING}const x0 = { get extra(): number { return 1 } }
+      const source = `import { state } from '${door}'
+const x0 = { get extra(): number { return 1 } }
 ${consts.join('\n')}
-export const g = net<{}, never>()({ loads: (load) => ({ p: load('svc', 'PING', { ...x${DOUBLINGS}, done: () => {} }) }) })
+export const g = state<{}, never>()({ loads: (load) => ({ p: load({ ...x${DOUBLINGS}, ${WORK}, done: () => {} }) }) })
 `
-      deepStrictEqual(readWithin(source).loads, ['p: svc PING, once'])
+      deepStrictEqual(readWithin(source).loads, ['p: work, once'])
     },
   ],
   [
     'a list of names spread through a diamond of consts is read once each',
     () => {
       const consts = Array.from({ length: DOUBLINGS }, (_, i) => `const k${i + 1} = [...k${i}, ...k${i}]`)
-      const source = `${LOADING}const k0: ['id'] = ['id']
+      const source = `import { state } from '${door}'
+const k0: ['id'] = ['id']
 ${consts.join('\n')}
-export const g = net<{ data: { id: number } }, never>()({
+export const g = state<{ data: { id: number } }, never>()({
   data: { id: 0 },
-  loads: (load) => ({ p: load('svc', 'PING', { from: k${DOUBLINGS}, args: () => ({}), done: () => {} }) }),
+  loads: (load) => ({ p: load({ from: k${DOUBLINGS}, args: () => ({}), ${WORK}, done: () => {} }) }),
 })
 `
-      deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id'])
+      deepStrictEqual(readWithin(source).loads, ['p: work, from id'])
     },
   ],
   [
     'a table reached through a diamond of consts spread into a state is found to be a state once',
     () => {
       const consts = Array.from({ length: DOUBLINGS }, (_, i) => `const t${i + 1} = { ...t${i}, ...t${i} }`)
-      const source = `import { state } from '${INDEX}'
-type Shape = { arms: { u: 'single' }; states: { a: {} } }
+      const source = `import { state } from '${door}'
+type Shape = { states: { a: {} } }
 const options = { after: 5 }
-type Single = (o: { after: number }) => never
-const t0 = { arms: ({ single }: { single: Single }) => ({ u: single({ ...options }) }) }
+const t0 = { arms: { u: { ...options, expired: () => {} } } }
 ${consts.join('\n')}
 export const g = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...t${DOUBLINGS},
-  arms: ({ single }) => ({ u: single({ ...options }) }),
+  arms: { u: { ...options, expired: () => {} } },
   on: { GO: (_e, { arm }) => { arm('u') } },
   states: { a: {} },
 })
@@ -828,11 +637,11 @@ export const g = state<Shape, { type: 'GO' }>()({
     'a table of many entries is read in work that grows with it',
     () => {
       const keys = Array.from({ length: 1000 }, (_, i) => `u${i}`)
-      const source = `import { state } from '${INDEX}'
-type Shape = { arms: { ${keys.map((k) => `${k}: 'single'`).join('; ')} }; states: { a: {} } }
+      const source = `import { state } from '${door}'
+type Shape = { states: { a: {} } }
 export const g = state<Shape>()({
   initial: 'a',
-  arms: ({ single }) => ({ ${keys.map((k) => `${k}: single({ after: 5 })`).join(', ')} }),
+  arms: { ${keys.map((k) => `${k}: { after: 5, expired: () => {} }`).join(', ')} },
   states: { a: {} },
 })
 `
@@ -844,63 +653,63 @@ export const g = state<Shape>()({
     'depth-capped nested spreads do not poison the outer object flatten cache for shallower reads',
     () => {
       const wrap = (inner: string, n: number): string => '{ ...'.repeat(n) + inner + ' }'.repeat(n)
-      const source = `${LOADING}
-const base = { every: 100 }
+      const source = `import { state } from '${door}'
+const base = { from: ['id'] as ['id'] }
 const inner = ${wrap('base', 36)}
-export const g = net<{ data: { id: number } }, never>()({
+export const g = state<{ data: { id: number } }, never>()({
   data: { id: 0 },
   loads: (load) => ({
-    deep: load('svc', 'PING', { ...${wrap('inner', 30)}, done: () => {} }),
-    shallow: load('svc', 'PING', { ...inner, done: () => {} }),
+    deep: load({ ...${wrap('inner', 30)}, ${WORK}, done: () => {} }),
+    shallow: load({ ...inner, ${WORK}, done: () => {} }),
   }),
 })
 `
       const read = readWithin(source)
-      deepStrictEqual(read.loads, ['deep: svc PING, from ?', 'shallow: svc PING, every 100ms'])
+      deepStrictEqual(read.loads, ['deep: work, from ?', 'shallow: work, from id'])
     },
   ],
   [
     'a depth-capped from array chain does not poison cache.keys for shallower reads of inner arrays',
     () => {
       const chain = Array.from({ length: 65 }, (_, i) => `const k${i + 1} = [...k${i}]`)
-      const source = `${LOADING}
+      const source = `import { state } from '${door}'
 const k0 = ['id'] as const
 ${chain.join('\n')}
-export const g = net<{ data: { id: number } }, never>()({
+export const g = state<{ data: { id: number } }, never>()({
   data: { id: 0 },
   loads: (load) => ({
-    deep: load('svc', 'PING', { from: k65 as never, args: () => ({}), done: () => {} }),
-    exact: load('svc', 'PING', { from: k64 as never, args: () => ({}), done: () => {} }),
-    shallow: load('svc', 'PING', { from: k10 as never, args: () => ({}), done: () => {} }),
+    deep: load({ from: k65 as never, args: () => ({}), ${WORK}, done: () => {} }),
+    exact: load({ from: k64 as never, args: () => ({}), ${WORK}, done: () => {} }),
+    shallow: load({ from: k10 as never, args: () => ({}), ${WORK}, done: () => {} }),
   }),
 })
 `
       const read = readWithin(source)
       deepStrictEqual(read.loads, [
-        'deep: svc PING, from what k65 as never names',
-        'exact: svc PING, from id',
-        'shallow: svc PING, from id',
+        'deep: work, from what k65 as never names',
+        'exact: work, from id',
+        'shallow: work, from id',
       ])
     },
   ],
   [
     'redeclared var is not treated as unassigned by isUnassigned',
     () => {
-      const source = `${LOADING}
+      const source = `import { state } from '${door}'
 declare const flag: boolean
 var field: 'id' | 'name' = 'id'
 const options = { from: [field] }
 if (flag) {
   var field: 'id' | 'name' = 'name'
 }
-export const g = net<{ data: { id: number; name: number } }, never>()({
+export const g = state<{ data: { id: number; name: number } }, never>()({
   data: { id: 0, name: 0 },
   loads: (load) => ({
-    p: load('svc', 'PING', { ...options, args: () => ({}), done: () => {} }),
+    p: load({ ...options, args: () => ({}), ${WORK}, done: () => {} }),
   }),
 })
 `
-      deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id, name'])
+      deepStrictEqual(readWithin(source).loads, ['p: work, from id, name'])
     },
   ],
   [
@@ -909,17 +718,17 @@ export const g = net<{ data: { id: number; name: number } }, never>()({
       const types = ['type L0 = { a: "id" }']
       for (let i = 1; i <= 25; i++) types.push(`type L${i} = { a: L${i - 1} } | { a: L${i - 1}; extra?: ${i} }`)
       const access = 'u' + '.a'.repeat(26)
-      const source = `${LOADING}
+      const source = `import { state } from '${door}'
 ${types.join('\n')}
 declare const u: L25
-export const g = net<{ data: { id: number } }, never>()({
+export const g = state<{ data: { id: number } }, never>()({
   data: { id: 0 },
   loads: (load) => ({
-    p: load('svc', 'PING', { from: [${access}], args: () => ({}), done: () => {} }),
+    p: load({ from: [${access}], args: () => ({}), ${WORK}, done: () => {} }),
   }),
 })
 `
-      deepStrictEqual(readWithin(source).loads, ['p: svc PING, from id'])
+      deepStrictEqual(readWithin(source).loads, ['p: work, from id'])
     },
   ],
 ])

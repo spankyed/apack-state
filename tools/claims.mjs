@@ -43,6 +43,10 @@ export const KINDS = {
     dir: 'checks/differential',
   },
   real: { is: 'The runtime on a real store, clock or transport', dir: 'checks/real' },
+  graph: {
+    is: 'The graph analyser reading a definition without running it, set beside the reference running it where that says more',
+    dir: 'checks/graph',
+  },
 }
 
 /** A family is the part of an id before its first dot. */
@@ -67,6 +71,7 @@ export const FAMILIES = {
   start: 'Starting from rows',
   pause: 'Pausing',
   schedule: 'Schedules',
+  graph: 'The graph analyser',
 }
 
 // What most claims need: a case on every kernel from stage 1, and the kernel held to the reference at stage 4.
@@ -77,11 +82,14 @@ const TYPES = { types: 2 }
 // What only a host can do: queue an input, call back, reach another system. A kernel is a function and has none of
 // these, so no case of the suite could hold it: it is held on the simulated host and then on the real one.
 const HOSTED = { differential: 4, real: 5 }
+// What the graph analyser says of a program it reads: a case of its own checks, by the time apack moves onto it.
+const ANALYSED = { graph: 6 }
 
 const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
 const GUARANTEES = 'legacy guarantees'
 const API = 'legacy docs/api.md'
+const GRAPH = 'docs/design.md, The graph analyser'
 
 export const CLAIMS = [
   // ---- A step ----
@@ -633,6 +641,68 @@ export const CLAIMS = [
     says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: HOSTED,
+  },
+
+  // ---- The graph analyser ----
+  {
+    id: 'graph.found-by-type',
+    says: 'A definition is found by its type, the `State` the door’s `state` and `stateIn` give, however the call that makes it is written: through an alias, a factory or a builder held in a variable. A call is not found by its name.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.complete-names-every-move',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer, the handlers of each builder under their labels, a timer’s expired, and the state each part starts at. Each move it names can be made.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.unread-is-said',
+    says: 'What the analyser cannot read it says it could not, as a finding where it is, and the graph is then not complete. What that hides is what it could do from where it is, and nothing else.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.dead-is-said',
+    says: 'A state nothing can enter and a timer nothing arms are each said, once, by what makes them so, and what is dead only because of it is said with it. Where a complete graph says so, the kernel running the program does not enter the state or arm the timer.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.reaches',
+    says: 'Who a definition reaches is read from its handlers and its work: a tell to a system, to a peer or to a child, an ask that work makes, a reload, an arm and a disarm, each naming who or what it reaches. A call of something else is not one of them.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.ask-cycles',
+    says: 'Composed, a cycle of asks between systems is a defect that names each ask in it where it is written. Asks that meet without a cycle are not one, and nor is a cycle through a state that cannot be entered.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.peers-resolve',
+    says: 'Composed, a tell to a peer reaches the state of that name on the other side: from a backend the window state wired as `surface:<name>`, and from a window the backend wired as `<name>`. A peer that no state is wired as is not said to be missing.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.typescript-range',
+    says: 'The analyser reads with the compiler API of a TypeScript from 5.7 up to 7: it passes over one that has none, refuses, naming what it found, where none it can use resolves, and refuses a program made by a TypeScript other than the one it loaded.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.exits',
+    says: 'The command fails under `--check` only for a defect, and under `--strict` for a defect, what is uncertain, a graph that is not complete, a definition skipped and a file with none. An advisory fails neither.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.skipped-is-said',
+    says: 'A definition that a `@ts-expect-error` over it or over one of its fields leaves unchecked is not read, and is said to be skipped, to `onSkipped` and on the command’s standard error. One inside a handler’s body or in prose skips nothing.',
+    from: GRAPH,
+    needs: ANALYSED,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

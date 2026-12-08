@@ -1,27 +1,26 @@
-// The graph analyser held to the kernel over programs written from seeds (`checks/graph-oracle.mts`), by its contract:
-// a graph that says it is complete names everything the kernel does, provided the program's values are what their
-// declared types say.
+// The graph analyser held to the kernel over programs written from seeds (`checks/graph/graph-oracle.mts`), by its
+// contract: a graph that says it is complete names everything the kernel does, provided the program's values are what
+// their declared types say.
 //
-// The honest grammar keeps them so: each of its programs is read strictly and run, and where the graph says it is
-// complete, its initials and its moves name where the kernel went, a move back to where it was among them; where it
-// says a state is never entered or that nothing arms a timer, the kernel did not enter it or arm it. The kernel refuses
-// none of them: what an honest program gives it is a state's name. The whole grammar adds the constructs that lie
-// (`LIES`): where a graph of one of those does not name the state the kernel started at or moved to, or the timer it
-// armed, the inspector given that graph says so as the kernel does it, naming that state or timer. One the kernel
-// refuses gave it what names no state (`KERNEL_REFUSED_THE_STATE`), and lies.
+// The honest grammar keeps them so: each of its programs is read strictly and run on the reference kernel, and where
+// the graph says it is complete, its initials and its moves name where the kernel went, a move back to where it was
+// among them; where it says a state is never entered or that nothing arms a timer, the kernel did not enter it or arm
+// it. The kernel refuses none of them: what an honest program gives it is a state's or a timer's name. The whole
+// grammar adds the constructs that lie (`LIES`): the analyser reads each without throwing, a graph that does not name
+// what the kernel did is only ever one of a program that lies, and one the kernel refuses gave it what names no state
+// or timer (`KERNEL_REFUSED_THE_NAME`), and lies.
 //
 // A program that fails is shrunk, and named by its seed, its class (the constructs it is made of) and the program it
 // shrank to. A class in `KNOWN` fails for a finding not yet fixed: it is listed with that finding and a program of it,
 // and each listed program has to go on failing, so that the list comes down as the findings are fixed. A class that is
 // not listed fails the check.
 //
-//   npx vitest run --project node checks/graph-oracle-check.mts
-//   GRAPH_ORACLE_SEEDS=2000 npx vitest run --project node checks/graph-oracle-check.mts   (more seeds, by hand)
-//   GRAPH_ORACLE_FIRST=1234 GRAPH_ORACLE_SEEDS=1 npx vitest …                              (one seed again)
+//   node --test checks/graph/graph-oracle.test.mts
+//   GRAPH_ORACLE_SEEDS=2000 node --test checks/graph/graph-oracle.test.mts   (more seeds, by hand)
+//   GRAPH_ORACLE_FIRST=1234 GRAPH_ORACLE_SEEDS=1 node --test …                 (one seed again)
 import { ok, strictEqual } from 'node:assert'
-import { run } from './checks.mts'
+import { run } from './cases.mts'
 import {
-  caught,
   classOf,
   decode,
   encode,
@@ -29,7 +28,7 @@ import {
   fails,
   generate,
   isHonest,
-  KERNEL_REFUSED_THE_STATE,
+  KERNEL_REFUSED_THE_NAME,
   type Program,
   type Seen,
   shown,
@@ -67,17 +66,17 @@ const said = (program: Program, seen: Seen | undefined): string => {
 }
 
 /**
- * How many programs the kernel refused, each for the state it was given (`KERNEL_REFUSED_THE_STATE`) by a program that
+ * How many programs the kernel refused, each for the name it was given (`KERNEL_REFUSED_THE_NAME`) by a program that
  * lies: of the honest grammar, none is refused.
  */
 const refusals = (programs: readonly Program[], seen: readonly Seen[]): number => {
   const refused = seen.flatMap((one, i) => (one.kind === 'refused' ? [{ i, why: one.why }] : []))
   const wrong = refused.flatMap(({ i, why }) =>
-    isHonest(programs[i]!) || !KERNEL_REFUSED_THE_STATE.test(why)
+    isHonest(programs[i]!) || !KERNEL_REFUSED_THE_NAME.test(why)
       ? [`seed ${first + i}: ${why}\n${shown(programs[i]!)}`]
       : [],
   )
-  strictEqual(wrong.length, 0, `refused, and not for a state a lie gave:\n\n${wrong.join('\n\n')}`)
+  strictEqual(wrong.length, 0, `refused, and not for a name a lie gave:\n\n${wrong.join('\n\n')}`)
   return refused.length
 }
 
@@ -89,7 +88,7 @@ const compiled = (programs: readonly Program[], seen: readonly Seen[]): void => 
   strictEqual(discarded.length, 0, `programs that do not compile:\n${discarded.join('\n\n')}`)
 }
 
-await run([
+run([
   [
     'each class known to fail is listed once, and still fails: one that is fixed comes off the list',
     async () => {
@@ -105,6 +104,8 @@ await run([
       strictEqual(fixed.length, 0, fixed.join('\n\n'))
     },
   ],
+  // holds: graph.complete-names-every-move
+  // holds: graph.dead-is-said
   [
     `the honest programs of seeds ${first} to ${first + seeds - 1} are read as the kernel runs them, but for the classes known to fail`,
     async () => {
@@ -136,12 +137,16 @@ await run([
     },
   ],
   [
-    `of the programs of seeds ${first} to ${first + seeds - 1}, one whose graph does not name the state the kernel went to or the timer it armed is caught by the inspector as it does so, naming it`,
+    `of the programs of seeds ${first} to ${first + seeds - 1}, the analyser reads each, and one whose graph does not name the state the kernel went to or the timer it armed lies`,
     async () => {
       const programs = Array.from({ length: seeds }, (_, i) => generate(first + i))
       const seen = await examine(programs)
       compiled(programs, seen)
       refusals(programs, seen)
+      const threw = seen.flatMap((one, i) =>
+        one.kind === 'analyser threw' ? [`seed ${first + i}: ${said(programs[i]!, one)}`] : [],
+      )
+      strictEqual(threw.length, 0, `the analyser threw:\n\n${threw.join('\n\n')}`)
       const wrong = seen.flatMap((one, i) => (fails(one) ? [i] : []))
       // What the check looked at: programs that lie, where enough seeds are read to have them, some read wrong.
       if (seeds >= SEEDS) {
@@ -151,13 +156,11 @@ await run([
         )
         ok(wrong.length > 0, 'no program was read other than the kernel ran it')
       }
-      const uncaught = wrong.flatMap((i) =>
-        caught(seen[i]!) ? [] : [`seed ${first + i}: ${said(programs[i]!, seen[i])}`],
-      )
-      strictEqual(uncaught.length, 0, `read wrong, and not caught as it ran:\n\n${uncaught.join('\n\n')}`)
       // Every one read wrong lies: an honest one read wrong is the case above's to find.
-      const honestWrong = wrong.filter((i) => isHonest(programs[i]!)).map((i) => `seed ${first + i}`)
-      strictEqual(honestWrong.length, 0, `honest programs read wrong: ${honestWrong.join(', ')}`)
+      const honestWrong = wrong
+        .filter((i) => isHonest(programs[i]!))
+        .map((i) => `seed ${first + i}: ${said(programs[i]!, seen[i])}`)
+      strictEqual(honestWrong.length, 0, `honest programs read wrong:\n\n${honestWrong.join('\n\n')}`)
     },
   ],
 ])

@@ -66,9 +66,6 @@ const bindStates = (
   return { states, wiredRefs }
 }
 
-const edgeTargetKind = (edge: GraphEdge): 'system' | 'surface' =>
-  edge.targetKind ?? (edge.kind === 'broadcast' ? 'surface' : 'system')
-
 const isDuplicateOf = (ref: string, baseLower: string): boolean => {
   const lower = ref.toLowerCase()
   if (lower === baseLower) return true
@@ -113,32 +110,14 @@ const buildResolver = (
   return (fromRef: string, edge: GraphEdge): string | undefined => {
     const target = edge.target
     if (target === undefined) return undefined
-    const kind = edgeTargetKind(edge)
-    if (kind === 'surface') {
-      const explicitSurface = matchSingle(`surface:${target}`)
-      if (explicitSurface) return explicitSurface
-    }
+    // A peer is the state of that name on the other side of the system: a window's state is wired `surface:<name>`,
+    // and the state of the other side is wired by its name alone.
+    if (edge.targetKind === 'peer') return matchSingle(fromRef.startsWith('surface:') ? target : `surface:${target}`)
     const candidates = findCandidates(target)
     if (!candidates.length) return undefined
-    if (candidates.length === 1) {
-      const only = candidates[0]!
-      // A backend system calling `broadcast('foo', ...)` must not falsely resolve to itself when no surface 'foo' is registered.
-      if (
-        kind === 'surface' &&
-        edge.kind === 'broadcast' &&
-        only === fromRef &&
-        !(states.get(only)!.events ?? []).some((e) => e.name === edge.name)
-      ) {
-        return undefined
-      }
-      return only
-    }
-    // Multiple same-name states (e.g. backend system 'notes' and window surface 'notes (2)'): disambiguate by role & handler.
+    if (candidates.length === 1) return candidates[0]
+    // Several states of one name ('notes' and 'notes (2)'): told apart by what each answers and handles.
     let pool = candidates
-    if (kind === 'surface' && edge.kind === 'broadcast') {
-      const withoutSelf = pool.filter((r) => r !== fromRef)
-      if (withoutSelf.length) pool = withoutSelf
-    }
     if (edge.kind === 'ask' || edge.kind === 'load' || edge.kind === 'call') {
       if (edge.name !== undefined) {
         const answering = pool.filter((r) => (states.get(r)!.answerHandlers ?? []).some((a) => a.name === edge.name))
@@ -154,13 +133,8 @@ const buildResolver = (
       if (handling.length === 1) return handling[0]
       if (handling.length > 1) pool = handling
     }
-    if (kind === 'surface') {
-      const surfaces = pool.filter((r) => (states.get(r)!.answerHandlers?.length ?? 0) === 0)
-      if (surfaces.length === 1) return surfaces[0]
-    } else {
-      const systems = pool.filter((r) => (states.get(r)!.answerHandlers?.length ?? 0) > 0)
-      if (systems.length === 1) return systems[0]
-    }
+    const answering = pool.filter((r) => (states.get(r)!.answerHandlers?.length ?? 0) > 0)
+    if (answering.length === 1) return answering[0]
     return pool[0]
   }
 }
@@ -253,7 +227,7 @@ const checkResolvedLink = (
   findings: GraphFinding[],
 ): void => {
   if (edge.name === undefined) return
-  if (edge.kind === 'tell' || edge.kind === 'broadcast') {
+  if (edge.kind === 'tell') {
     sentEvents.add(`${toRef}\0${edge.name}`)
     const matching = (targetGraph.events ?? []).filter((e) => e.name === edge.name)
     if (targetGraph.complete && matching.length > 0 && matching.every((e) => !e.reachable)) {
@@ -331,10 +305,7 @@ const checkUnusedEndpoints = (
     (g) =>
       !g.complete ||
       (g.edges ?? []).some(
-        (e) =>
-          e.reachable !== false &&
-          (e.kind === 'tell' || e.kind === 'broadcast') &&
-          (e.target === undefined || e.name === undefined),
+        (e) => e.reachable !== false && e.kind === 'tell' && (e.target === undefined || e.name === undefined),
       ),
   )
   const dynamicEventTargets = new Set<string>()
@@ -440,7 +411,8 @@ export function composeGraphs(
       if (edge.fromAsk && reachableAsks && !reachableAsks.has(`${edge.fromState}\0${edge.fromAsk}`)) continue
       const toRef = resolveTarget(fromRef, edge)
       if (!toRef) {
-        if (options.closed) {
+        // A peer not composed here is another system's, which the set need not hold.
+        if (options.closed && edge.targetKind !== 'peer') {
           findings.push({
             kind: 'defect',
             file: edge.file,
