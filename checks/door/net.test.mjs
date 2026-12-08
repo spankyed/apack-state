@@ -602,4 +602,48 @@ for (const [name, kernel] of kernels) {
     equal(b.read('s/kid')?.data.told, 1, 'and a state it started by the address child gave')
     equal(gave, [{ started: 's/kid' }], 'which is the value a net’s types say it is')
   })
+
+  test(`${name}: a definition with no net is given what child gives as one in a net is, and reaches the child by it`, async () => {
+    const kid = state()({
+      data: { told: 0 },
+      on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) },
+      answers: { GET: () => 1 },
+    })
+    const gave = []
+    const read = []
+    const asked = []
+    const plain = state()({
+      data: { keys: ['a/b'] },
+      starts: (start) => ({ kid: start({ state: kid }), each: start({ each: 'keys', state: kid }) }),
+      calls: ({ single }) => ({
+        get: single({ work: (_input, { ask }) => ask(gave[0], 'GET', {}), done: () => undefined }),
+      }),
+      on: {
+        GIVE: (_event, { child }) => void gave.push(child('kid'), child('each', 'a/b')),
+        TELL: (_event, { tell }) => gave.forEach((address) => tell(address, { type: 'ANY' })),
+        READ: (_event, { read: reading }) => void read.push(...gave.map((address) => reading(address)?.data.told)),
+        ASK: (_event, { call }) => call('get'),
+        // The text it holds is the address it spells, as any text is with no net
+        TEXT: (_event, { tell }) => tell(gave[0].started, { type: 'ANY' }),
+      },
+      answers: { FORWARD: (_args, { forward, child }) => forward(child('kid')) },
+    })
+    const b = bench(kernel)
+    b.start('s', plain)
+    b.event('s', 'GIVE')
+    equal(
+      [gave, gave.every((address) => Object.isFrozen(address))],
+      [[{ started: 's/kid' }, { started: 's/each/a%2Fb' }], true],
+      'what child gives says the address, frozen, and is no text',
+    )
+    b.event('s', 'TELL')
+    b.event('s', 'TEXT')
+    b.event('s', 'READ')
+    equal(read, [2, 1], 'each is told and read by it, and the text it holds tells the same state')
+    const work = only(b.event('s', 'ASK'), 'launch')
+    await work.fn(work.input, { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), OK) })
+    const forward = only(b.ask('s', 'FORWARD', 'me'), 'launch')
+    await forward.fn(forward.input, { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), OK) })
+    equal(asked, ['s/kid', 's/kid'], 'and work asks it, and a forward to it asks it, by its address')
+  })
 }

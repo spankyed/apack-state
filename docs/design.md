@@ -627,15 +627,23 @@ contract's definition back, having checked it. The shape says the fields of each
   peer left out would be a name told as a state of the system and fail where it is run. A net that names one name
   both as a state and as a peer is refused, since it says nothing of which is meant. The name is resolved the same
   way whichever it is.
-- **An address `child` gave is not a name, and is no text.** In a net `child` gives a `Started`, a value that holds
-  the address as `started`, which a field may hold, an event may carry and any handler may tell; it takes any
-  event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
-  it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes one:
-  its type has a key no handler can write. A state with no net is given the address as text, as before. Where the
-  shape says what the state starts, the address is typed as that state, by the shape alone, in a net or outside one
-  (`StartedText`, text that carries the same types, outside one): what is told it is held to its events, what work
-  asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape says
-  nothing, it takes any event, since an address does not carry its definition.
+- **An address `child` gave is not a name, and is no text, in a net or outside one.** `child` gives a `Started`, a
+  value that holds the address as `started`, which a field may hold, an event may carry and any handler may tell, and
+  it gives the same value whether the state has a net or not. Text is a name in a net, whoever is handed it and
+  however it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes
+  one: its type has a key no handler can write. Where the shape says what the state starts, the address is typed as
+  that state, by the shape alone, `Started<shape, events, asks, name>`: what is told it is held to its events, what
+  work asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape
+  says nothing, it takes any event, since an address does not carry its definition.
+- **Where a child is meant, text is refused; where an address is meant, text may be one.** The boundary, exactly:
+  in a definition a child is always what `child` gave, and text is never put in its place nor taken for it, so text
+  assigned to what holds a child, and a child given where text is typed, do not compile. Outside a net text is an
+  address held to nothing, which is how a definition writes its own system's addresses and other states where the
+  contract takes text (`tell('s/kid', …)`, a system's `tell(handle, …)`); a program that means a child's address as
+  text reads it, `child('kid').started`, and is then held to nothing, as any text is. In a net text is a name. At run
+  time the door adds no refusal: text is handed to the kernel as it is, which takes it as the address it spells and
+  holds it as it holds any address nothing is known of: a tell to one nothing runs at is ignored and traced, and an
+  ask of it is `unavailable`. On a program's side a child is the handle `sys.child` and a window's `child` give.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
@@ -795,17 +803,28 @@ What reading apack for them found:
   starts the shape says, where it says them.
 - **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
   ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
-  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Whom it asks is named as
-  the definition is built, where there is no `child`, so it never asks a state another started; text that carries one's
-  types is refused there, as by every address held to nothing. Work's `ask` passes on what the ask reports, so a call
-  written as one has a `progress`, typed as the ask's progress. Each update reaches it in the order it was reported, in
-  one step for each batch the host hands on, so a host with a frame gives one step a frame, and each is handed on as it
-  was reported, `undefined` included. The ask's progress is its `progress` as `Required` reads it: marking it optional
-  adds no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is kept as declared. An ask that
-  names none, or names only `undefined`, reports nothing and gives its call no `progress`. A call has no `from` and no
-  `each` field: it is asked by a handler rather than by a field changing, and its key is what the handler names, so its
-  `args` reads the data whole, through `Read`, and what it was called with as read too.
-  `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
+  an ask names whom it asks and the ask, and its `done` is given the ask's answer or how it failed. Whom it asks is
+  named as the definition is built, or worked out as the call is made (below). Work's `ask` passes on what the ask
+  reports, so a call written as one has a `progress`, typed as the ask's progress. Each update reaches it in the order
+  it was reported, in one step for each batch the host hands on, so a host with a frame gives one step a frame, and each
+  is handed on as it was reported, `undefined` included. The ask's progress is its `progress` as `Required` reads it:
+  marking it optional adds no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is kept as
+  declared. An ask that names none, or names only `undefined`, reports nothing and gives its call no `progress`. A call
+  has no `from` and no `each` field: it is asked by a handler rather than by a field changing, and its key is what the
+  handler names, so its `args` reads the data whole, through `Read`, and what it was called with as read too. `pending`
+  and `armed` are typed by the shape: a reader of a state that declares none sees neither.
+- **A call that asks may work out whom it asks as it is made**, `each((from) => from.child('tab', from.key), 'SAVE',
+  { … })`. `from` gives the data as the change of the handler that called it left it, read-only, the key of one for
+  each key, what it was called with where the shape names something, and `child`, which gives what a handler's `child`
+  gives for a state this state or one above it starts. It is worked out with `args`, once the handler has returned and
+  its change is made, in the step that called it, because only a step has the data the handler left; a call that
+  waits for a slot asks whom it worked out then. What it gives is asked as a fixed `to` is, so one naming nothing
+  running is `unavailable`, as any ask of nothing is; `child` given a name none starts, and a `to` that throws, fail
+  the handler that called it, as an `args` that throws does. The ask is typed against every target `to` may give: its
+  name is one each of them answers, what it is given a value each takes, and it ends and reports as any of them does,
+  so two children of different shapes, or two peers, may both be asked what both answer. What would be unsound is
+  refused, as it is for a fixed `to`: a child beside text or a peer outside a net, where one target carries types and
+  the other none, and in a net text that may be any text, which is no name of it. A fixed `to` is written as before.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
   each other that share a name as one and for each key compile, and `pending` types that name as either. Loads on a
@@ -932,7 +951,10 @@ What it reads:
   every return a run can end at is one. What it returns in more than one place is each read, and an entry written the
   same way in two is listed once. A `return` no run ends at is not read, as below. An entry of `calls` and of `arms`
   is read where the helper the builder is handed makes it: `single`, `each` or `many` with its options, or for a call
-  that asks, `single(to, ASK, options)`, whose ask is an edge. An `each` timer is keyed.
+  that asks, `single(to, ASK, options)`, whose ask is an edge. One whose `to` is a function asks each target the type
+  of what it gives allows: a name or a peer, an edge to it, and a state this one starts, an edge to that child by the
+  name it starts it under, which composing leaves inside the state. One whose type allows what names none, as text
+  that may be any text, is an edge with no target, said as uncertain. An `each` timer is keyed.
 - **What `call` and `arm` name**: a call's `args`, `progress` and `done` run once something that can run calls it,
   and a timer's `expired` once something arms it, named as the shape names them; `cancel` and `disarm` reach the call
   or the timer and make nothing run. A call or a timer named by a value that could not be read may be any the state
@@ -960,10 +982,10 @@ What it reads:
   written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n: number` reads both.
   A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
-  `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
-  an edge that names its target, and whether that is a state of this system or a
-  peer of it (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a backend, and the backend
-  wired as `<name>` from a window.
+  `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is an
+  edge that names its target, and whether that is a state of this system, a peer of it or, for a call that works out
+  whom it asks, a state this one starts (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a
+  backend, and the backend wired as `<name>` from a window.
 
 **What it says is complete is sound.** A graph that says it is complete names every move the kernel can make of its
 definition, as long as the program's values are what their types say. What it cannot read it says, as an `uncertain`
@@ -1076,15 +1098,17 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
   same address is a defect and holds nothing. It is one that could not be started, so it is asked again when what
   it is asked from changes, and not when the address is free.
-- **In a net, what `child` gives is a value of its own and not text.** An address and a name are both text to a
-  kernel, and no rule over the text tells a state's address from a name once one is handed to another state: the
-  door would resolve a sibling's address. So the door gives a handler in a net the address in a value only `child`
-  makes, and resolves all text. A state with no net is given text.
+- **What `child` gives is a value of its own and not text, in a net and outside one.** An address and a name are
+  both text to a kernel, and no rule over the text tells a state's address from a name once one is handed to another
+  state: the door would resolve a sibling's address. So the door gives a handler the address in a value only `child`
+  makes, and in a net resolves all text. Outside a net no text is resolved, but text given for a child would let text
+  stand where a child is meant, and a definition would hold another value for the same child once it moved into a
+  net. One value everywhere costs a definition with no net a copy of its scope for each handler run, as a net's does.
 - **Addresses are compared by what they hold.** `child` makes a value each time it is asked, so two of one state
   are equal by `started` and not by `===`. One value for each address would hold only for as long as nothing
   copied it, and what an event carries to another system is a copy.
 - **What is told is an address or a peer, and anything else fails the handler.** A kernel took whatever was not
-  text as a peer and sent to no name. A state with no net that is handed a net's address is told so, as a defect.
+  text as a peer and sent to no name.
 - **A name `resolve` refuses fails the work that asked it, as it fails a handler.** A name there is none of is a
   mistake in the definition and no way an ask ends, so it is not an outcome work could take a fallback from: the
   ask throws, and work that catches it has failed all the same once it ends. An ask that was made always ends
@@ -1179,17 +1203,14 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   (`work.signal-aborts-on-close`), so it would be a second name for the same signal on work, and a signal on a step
   would be aborted only after the step left. apack uses it nowhere.
 - **`read` of a started state is typed by its value**, which what `child` gives carries from the shape that started
-  it, a `Started` in a net and `StartedText` outside one, or `undefined`. One whose starter's shape says nothing of it
+  it, a `Started` in a net and outside one, or `undefined`. One whose starter's shape says nothing of it
   reads as the contract's `Value`.
-- **Outside a net, a typed child is text that carries its state's types.** No text is resolved there, so a name and
-  an address are the same text, and the kernel takes it as it is. A value of its own, as in a net, would need every
-  definition without a net to have its scope wrapped and would make `child` give text or a value by what the shape
-  says, which nothing at run time knows. A plain string carries no types, so it is still told and asked as any address.
 - **What `child` gave, beside text or a peer, is refused, even where the state it started would take it.** A call is
   held to one target's types, and `early ? child('kid') : 'x'` is two targets, one of which carries none. A net
   refuses the same union, since none of its overloads takes it, and outside one it is refused rather than taken as
-  any address. Two children are refused as well. A program that means text says so, `child('kid') as string`, and
-  is then held to nothing, as any text is.
+  any address. Two children are refused as well where the form is held to one target, as a tell and a `forward`
+  are; a call that works out whom it asks is held to each of them instead. A program that means text says so,
+  `child('kid').started`, and is then held to nothing, as any text is.
 - **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
   peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
   with no peers need not be given the record, and one given it names none. A record is a value, and one wider than

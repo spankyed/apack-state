@@ -113,6 +113,8 @@ const buildResolver = (
     // A peer is the state of that name on the other side of the system: a window's state is wired `surface:<name>`,
     // and the state of the other side is wired by its name alone.
     if (edge.targetKind === 'peer') return matchSingle(fromRef.startsWith('surface:') ? target : `surface:${target}`)
+    // A state this one starts runs under it, and is no state of the system wired by a name of its own
+    if (edge.targetKind === 'child') return undefined
     const candidates = findCandidates(target)
     if (!candidates.length) return undefined
     if (candidates.length === 1) return candidates[0]
@@ -411,8 +413,9 @@ export function composeGraphs(
       if (edge.fromAsk && reachableAsks && !reachableAsks.has(`${edge.fromState}\0${edge.fromAsk}`)) continue
       const toRef = resolveTarget(fromRef, edge)
       if (!toRef) {
-        // A peer not composed here is another system's, which the set need not hold.
-        if (options.closed && edge.targetKind !== 'peer') {
+        // A peer not composed here is another system's, which the set need not hold, and a state this one starts is
+        // its own.
+        if (options.closed && edge.targetKind !== 'peer' && edge.targetKind !== 'child') {
           findings.push({
             kind: 'defect',
             file: edge.file,

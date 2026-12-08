@@ -155,37 +155,28 @@ type In<S, N extends Net> = S & { readonly [NET]?: N }
 type NetOf<R> = R extends { readonly [NET]?: infer N extends Net } ? N : never
 
 declare const STARTED: unique symbol
-/** What `child` gives carries of the state the shape says runs there: its shape, its events and its asks. */
-interface Carries<S extends Shape, E extends AnyEvent, A extends Asks> {
-  readonly [STARTED]: { readonly shape: S; readonly events: E; readonly asks: A }
+/**
+ * What `child` gives carries of the state the shape says runs there: its shape, its events, its asks, and the name it
+ * is started under.
+ */
+interface Carries<S extends Shape, E extends AnyEvent, A extends Asks, N extends string> {
+  readonly [STARTED]: { readonly shape: S; readonly events: E; readonly asks: A; readonly name: N }
 }
 
 /**
- * A state another started, as `child` gives it in a net: its address, held apart from a name, and the shape, the
- * events and the asks of the state the shape says runs there. Text is always a name, whoever is handed it, and this
- * is always an address. One whose starter's shape says nothing of it takes any event, answers any ask, and reading it
- * gives any value.
+ * A state another started, as `child` gives it, in a net and outside one alike: its address, held apart from text,
+ * and the shape, the events and the asks of the state the shape says runs there, with the name it is started under.
+ * Text is never one: only `child` makes one. One whose starter's shape says nothing of it takes any event, answers any
+ * ask, and reading it gives any value.
  */
-export interface Started<S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks> extends Carries<
-  S,
-  E,
-  A
-> {
+export interface Started<
+  S extends Shape = Shape,
+  E extends AnyEvent = AnyEvent,
+  A extends Asks = Asks,
+  N extends string = string,
+> extends Carries<S, E, A, N> {
   readonly started: string
 }
-
-/**
- * A state another started, as `child` gives it outside a net, where nothing is resolved and a name and an address
- * are the same text: the address, typed as the state the shape says runs there, as a `Started` is.
- */
-export type StartedText<S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks> = string &
-  Carries<S, E, A>
-
-/**
- * `T` where nothing it may be carries a started state's types: what any address or peer is, outside a net, that
- * `child` did not give. A union that holds what `child` gave is not loose, whatever else it holds.
- */
-type Loose<T> = [Extract<T, Carries<Shape, AnyEvent, Asks>>] extends [never] ? unknown : never
 
 /**
  * What a reader is shown of a state: where it is, the fields of the states on the way there, frozen through, so
@@ -203,7 +194,8 @@ type Bare<S> = (<X>() => X extends S ? 1 : 2) extends <X>() => X extends Shape ?
  * What `read` gives of what it is handed where something runs there: a started state's value, as the shape that
  * started it says, or any value where it says nothing or the address is text.
  */
-export type ReadOf<T> = T extends Carries<infer S, AnyEvent, Asks> ? (Bare<S> extends true ? Value : Shown<S>) : Value
+export type ReadOf<T> =
+  T extends Carries<infer S, AnyEvent, Asks, string> ? (Bare<S> extends true ? Value : Shown<S>) : Value
 
 /**
  * `K` where it is one name. One of several is refused: the event would be held to what any of them takes, and the
@@ -220,9 +212,9 @@ type Named<N extends Net, K> = K extends keyof N['here'] ? N['here'][K] : PeerAt
 type Tell<N extends Net> = [N] extends [never]
   ? {
       /** A state this one started takes what the shape that started it says it takes. */
-      <CE extends AnyEvent>(to: StartedText<Shape, CE, Asks>, event: NoInfer<Read<CE>>): void
+      <CE extends AnyEvent>(to: Started<Shape, CE, Asks>, event: NoInfer<Read<CE>>): void
       /** Anything else, by its address or as a peer, takes any event. */
-      <T extends string | Peer>(to: T & Loose<T>, event: AnyEvent): void
+      <T extends string | Peer>(to: T, event: AnyEvent): void
     }
   : {
       /** By its name, whichever it is: a state of this system, or a peer of it. */
@@ -313,13 +305,13 @@ type Ask<N extends Net> = [N] extends [never]
   ? {
       /** A state this one started answers what the shape that started it says it answers. */
       <CA extends Asks, Q extends keyof CA & string>(
-        to: StartedText<Shape, AnyEvent, CA>,
+        to: Started<Shape, AnyEvent, CA>,
         name: Q,
         ...given: AskGiven<CA[Q], ProgressOf<CA[Q]>>
       ): PromiseLike<AnsweredBy<CA, Q>>
       /** Anything else, by its address or as a peer, answers any ask. */
       <T extends string | Peer>(
-        to: T & Loose<T>,
+        to: T,
         name: string,
         args: unknown,
         progress?: (updates: readonly unknown[]) => void,
@@ -702,20 +694,17 @@ export type StartKey<C> = [C] extends [Each<AnyState>]
   : [Extract<C, Each<AnyState>>] extends [never]
     ? []
     : [key?: string]
-/** What `child` gives for a state a shape says is started: the address with what runs there. */
-type StartedOf<C> =
-  C extends Each<infer X> ? StartedOf<X> : C extends State<infer S, infer E, infer A> ? Started<S, E, A> : never
-/** What `child` gives outside a net for a state a shape says is started: the address as text, typed as that state. */
-type StartedTextOf<C> =
-  C extends Each<infer X> ? StartedTextOf<X> : C extends State<infer S, infer E, infer A> ? StartedText<S, E, A> : never
+/** What `child` gives for a state a shape says is started under `K`: the address with what runs there. */
+type StartedOf<C, K extends string> =
+  C extends Each<infer X> ? StartedOf<X, K> : C extends State<infer S, infer E, infer A> ? Started<S, E, A, K> : never
 
-/** What a handler of the state at `H` reaches a state it started by. */
+/** What a handler of the state at `H` reaches a state it started by: in a net or outside one, the same. */
 type Child<R, H extends string> = [keyof StartsAlong<R, H>] extends [never]
-  ? (name: string, key?: string) => [NetOf<R>] extends [never] ? string : Started
+  ? (name: string, key?: string) => Started
   : <K extends keyof StartsAlong<R, H> & string>(
       name: K,
       ...key: AnyName<K, keyof StartsAlong<R, H>, []> | StartKey<StartsAlong<R, H>[K]>
-    ) => [NetOf<R>] extends [never] ? StartedTextOf<StartsAlong<R, H>[K]> : StartedOf<StartsAlong<R, H>[K]>
+    ) => StartedOf<StartsAlong<R, H>[K], K>
 
 export interface AnswerScope<
   R,
@@ -799,9 +788,9 @@ type Forward<N extends Net, K extends string, Q extends AskShape> = [N] extends 
        * A state this one started answers what the shape that started it says it answers, and what it reports is
        * this ask's progress.
        */
-      <CA extends Asks>(to: StartedText<Shape, AnyEvent, CA> & FitsStarted<CA, K, Q>): Awaiting<Q>
+      <CA extends Asks>(to: Started<Shape, AnyEvent, CA> & FitsStarted<CA, K, Q>): Awaiting<Q>
       /** Anything else, by its address or as a peer, as whatever it answers. */
-      <T extends string | Peer>(to: T & Loose<T>): Awaiting<Q>
+      <T extends string | Peer>(to: T): Awaiting<Q>
     }
   : {
       /**
@@ -1248,7 +1237,7 @@ type AskLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent, N ext
       From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
       T extends string | Peer = string | Peer,
     >(
-      to: T & Loose<T>,
+      to: T,
       name: string,
       load: Asking<From, Many> & AskingLoad<R, H, E, I, From, Many, AnyAsk> & Pace<Many>,
     ) => Built<[Many] extends [string] ? 'load each' : 'load single'>
@@ -1350,6 +1339,68 @@ type AskCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, 
 /** How an ask of a state whose definition the net does not carry ends: with an answer, or a failure of any kind. */
 type AnyEnded = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly failure: AskFailure }
 
+/**
+ * What a call that asks works out whom it asks from, as it is made: the data as the change of the handler that called
+ * it left it, its key where it is one for each key, what it was called with where it is called with something, and
+ * `child`, which gives a state this state or one above it starts as `child` in a handler does.
+ */
+export type CallFrom<R, H extends string, Kind, In> = {
+  readonly data: Read<DataAt<R, H>>
+  readonly child: Child<R, H>
+} & (Kind extends 'each' ? { readonly key: string } : unknown) &
+  ([In] extends [Nothing] ? unknown : { readonly input: Read<In> })
+
+/** Asks of every name, each taking anything, answering anything and refusing as any kind: what is held to nothing. */
+type AnyAsks = Readonly<Record<string, AnyAsk>>
+
+/**
+ * The asks of one target a call may work out, by what it is: what `child` gave answers what the shape that started
+ * it says; in a net a name answers what the net says of it and a peer what the net says of that peer; outside a net
+ * text and a peer are held to nothing, and answer any ask.
+ */
+type AsksAt<N extends Net, T> =
+  T extends Carries<Shape, AnyEvent, infer A, string>
+    ? string extends keyof A
+      ? AnyAsks
+      : A
+    : [N] extends [never]
+      ? AnyAsks
+      : T extends { readonly peer: infer K }
+        ? AsksOfPeer<N, K & keyof PeersOf<N>>
+        : AsksNamed<N, T>
+
+/**
+ * Whether `T` is what a worked-out `to` may give: what `child` gave, or in a net a name of it or `{ peer }` of one of
+ * its peers, or outside a net text or a peer. What `child` gave beside text or a peer outside a net is not, as for
+ * every form that is held to one target's types; nor is text in a net that is no name of it, any text among it.
+ */
+type Reachable<N extends Net, T> = [N] extends [never]
+  ? [T] extends [Carries<Shape, AnyEvent, Asks, string>]
+    ? unknown
+    : [T] extends [string | Peer]
+      ? unknown
+      : never
+  : [T] extends [Carries<Shape, AnyEvent, Asks, string> | NameIn<N> | { readonly peer: keyof PeersOf<N> & string }]
+    ? unknown
+    : never
+
+/** The names of the asks every target `to` may give answers: one none of them answers is refused. */
+type AskedOfAll<N extends Net, T> = Inside<Meet<T extends unknown ? [keyof AsksAt<N, T> & string] : never>> & string
+/** What a call's ask is given, where `to` may give any of several targets: a value each of them takes. */
+type ArgsOfAll<N extends Net, T, Q extends string> = Inside<
+  Meet<T extends unknown ? [Shaped<AsksAt<N, T>[Q & keyof AsksAt<N, T>]>['args']] : never>
+>
+/** What a list of one holds, where the lists of each of a union are met: what each of them holds, at once. */
+type Inside<L> = L extends readonly [infer X] ? X : never
+/** How the ask ends, where `to` may give any of several targets: as any of them ends it. */
+type EndedOfAll<N extends Net, T, Q extends string> = T extends unknown
+  ? AnsweredBy<AsksAt<N, T>, Q & keyof AsksAt<N, T>>
+  : never
+/** What the ask reports, where `to` may give any of several targets: what any of them reports. */
+type ProgressOfAll<N extends Net, T, Q extends string> = T extends unknown
+  ? ProgressOf<AsksAt<N, T>[Q & keyof AsksAt<N, T>]>
+  : never
+
 /** A call, as the builder of its kind made it, called with `In`. */
 export interface Called<Kind extends string, In> extends Built<`call ${Kind}`> {
   readonly [TYPED]?: (input: In) => In
@@ -1357,7 +1408,8 @@ export interface Called<Kind extends string, In> extends Built<`call ${Kind}`> {
 
 /**
  * Builds a call of one kind: work of the state's own, given what `args` makes or else what it was called with, or an
- * ask of a state its net names, whose `done` is given how the ask ended.
+ * ask of a state its net names, whose `done` is given how the ask ended. Whom an ask asks may be worked out as the
+ * call is made, by a function of what it is made from: a state this one started, a peer chosen from data, or a name.
  */
 type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends string> = {
   // What its work is handed is what `args` makes, inferred from `args` and from what the work says it takes alike
@@ -1368,9 +1420,25 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
   <In = Nothing, Out = unknown, P = never>(
     call: OwnCall<R, H, E, I, Kind, In, CallHanded<In>, Out, P> & { readonly args?: undefined },
   ): Called<Kind, In>
+  // An ask of whom a function of what the call is made from gives, held to every target it may give
+  <T, Q extends AskedOfAll<NetOf<R>, T>, In = Nothing>(
+    to: (this: void, from: CallFrom<R, H, Kind, In>) => T & Reachable<NetOf<R>, T>,
+    name: Q,
+    call: AskCall<
+      R,
+      H,
+      E,
+      I,
+      Kind,
+      In,
+      ArgsOfAll<NetOf<R>, T, Q>,
+      EndedOfAll<NetOf<R>, T, Q>,
+      ProgressOfAll<NetOf<R>, T, Q>
+    >,
+  ): Called<Kind, In>
 } & ([NetOf<R>] extends [never]
   ? <In = Nothing, T extends string | Peer = string | Peer>(
-      to: T & Loose<T>,
+      to: T,
       name: string,
       call: AskCall<R, H, E, I, Kind, In, unknown, AnyEnded, unknown>,
     ) => Called<Kind, In>
@@ -1755,51 +1823,76 @@ const timer =
  */
 type Box = readonly unknown[]
 
+/**
+ * What a call whose ask works out whom it asks is handed to a kernel: the address of the state that called it, which
+ * a child is named under, beside the box it was called with.
+ */
+interface Aimed {
+  readonly ref: string
+  readonly given: Box
+}
+
+/** The box a call was called with, whether it was handed to a kernel bare or beside the address that called it. */
+const boxOf = (input: unknown): Box => (Array.isArray(input) ? input : (input as Aimed).given)
+
 /** A handler of a call's, given what it was called with as its shape says: under `input`, or not at all. */
 const unboxed =
   (fn: Fn): Fn =>
   (update: unknown, scope: unknown): unknown => {
     const { input, ...rest } = scope as Table
-    const box = input as Box
+    const box = boxOf(input)
     return fn(update, box.length > 0 ? { ...rest, input: box[0] } : rest)
   }
 
+/** Where a key is written in a child's address, as the contract says a kernel writes it. */
+const part = (key: string): string => key.replaceAll('%', '%25').replaceAll('/', '%2F')
+
+/** What a call whose ask works out whom it asks hands its work: whom it asks, and what with. */
+interface Aim {
+  readonly to: unknown
+  readonly args: unknown
+}
+
 /**
  * The builder of a call of one kind: `kind(options)` for work of the state's own, and `kind(to, ask, options)` for
- * an ask, whose work asks and whose `done` is given how the ask ended. What is no table of options is handed on as
- * it is, for a kernel to refuse.
+ * an ask, whose work asks and whose `done` is given how the ask ended. A `to` that is a function works out whom the
+ * ask goes to as its `args` is worked out, from the data as the change left it, the key, what it was called with
+ * and the children of the states `along` names. What is no table of options is handed on as it is, for a kernel to
+ * refuse.
  */
 const calling =
-  (kind: 'single' | 'each' | 'many') =>
+  (kind: 'single' | 'each' | 'many', along: readonly string[]) =>
   (...built: unknown[]): unknown => {
     const own = built.length < 2
+    const aimed = !own && typeof built[0] === 'function'
     const options = own ? built[0] : built[2]
     if (options === null || typeof options !== 'object') return options
     const { args, work, progress, done, ...policy } = options as Table
+    // Given the key first for an `each`, then what it was called with where it was called with anything. Where its
+    // `args` is no function, left out or written `undefined`, an ask called with nothing asks with `{}`, as every
+    // form that has none does, and its own work is given nothing. What is neither is handed on as it is, for a
+    // kernel to refuse
+    const asked: unknown = noArgs(args)
+      ? (input: unknown): unknown => {
+          const box = boxOf(input)
+          return box.length > 0 ? box[0] : own ? undefined : {}
+        }
+      : typeof args === 'function'
+        ? (input: unknown, data: unknown, key: unknown): unknown =>
+            (args as Fn)(...(kind === 'each' ? [key] : []), ...boxOf(input), data)
+        : args
     const made: Record<string, unknown> = {
       ...present(policy),
       kind,
-      // Given the key first for an `each`, then what it was called with where it was called with anything. Where
-      // its `args` is no function, left out or written `undefined`, an ask called with nothing asks with `{}`, as
-      // every form that has none does, and its own work is given nothing. What is neither is handed on as it is, for
-      // a kernel to refuse
-      args: noArgs(args)
-        ? (input: unknown): unknown => {
-            const box = input as Box
-            return box.length > 0 ? box[0] : own ? undefined : {}
-          }
-        : typeof args === 'function'
-          ? (input: unknown, data: unknown, key: unknown): unknown =>
-              (args as Fn)(...(kind === 'each' ? [key] : []), ...(input as Box), data)
-          : args,
+      args: aimed && typeof asked === 'function' ? aim(built[0] as Fn, asked as Fn, kind, along) : asked,
       // An ask's work reports what the ask reports, each update as its own, where the call has a step for it
       work: own
         ? work
         : (input: unknown, scope: WorkScope) =>
             scope.ask(
-              built[0] as string | Peer,
+              (aimed ? (input as Aim).to : built[0]) as string | Peer,
               built[1] as string,
-              input,
+              aimed ? (input as Aim).args : input,
               typeof progress === 'function'
                 ? (updates: readonly unknown[]) => {
                     for (const update of updates) scope.progress(update)
@@ -1807,6 +1900,7 @@ const calling =
                 : undefined,
             ),
     }
+    if (typeof made['args'] === 'function' && aimed) TARGETED.add(made['args'])
     if (typeof progress === 'function') made['progress'] = unboxed(progress as Fn)
     if (typeof done === 'function') {
       // An ask's work gives how the ask ended, which is what its `done` is given; work that failed is a failure of it
@@ -1819,8 +1913,42 @@ const calling =
     return made
   }
 
+/**
+ * The `args` of each call whose ask works out whom it asks, which a handler hands the address it calls from. The
+ * `args` is what is kept of an entry as each layer of the door copies it.
+ */
+const TARGETED = new WeakSet<object>()
+
+/**
+ * The `args` of a call whose ask works out whom it asks: what it asks with, as `asked` works it out, beside whom,
+ * as `to` works it out from the data, the key of an `each`, what it was called with, and a child of a state `along`
+ * names, at the address of the state that called it. What `to` gives is asked as it is, to be refused as an ask to it
+ * would be.
+ */
+const aim =
+  (to: Fn, asked: Fn, kind: 'single' | 'each' | 'many', along: readonly string[]): Fn =>
+  (input: unknown, data: unknown, key: unknown): Aim => {
+    const { ref, given } = input as Aimed
+    const child = (name: string, at?: string): Started => {
+      if (!along.includes(name)) throw new Error(`${ref}: it starts no ${name}, and nor does a state above it`)
+      return Object.freeze({ started: at === undefined ? `${ref}/${name}` : `${ref}/${name}/${part(at)}` }) as Started
+    }
+    const from = {
+      data,
+      child,
+      ...(kind === 'each' ? { key } : {}),
+      ...(given.length > 0 ? { input: given[0] } : {}),
+    }
+    return { to: to(from), args: asked(input, data, key) }
+  }
+
 const ARMS = { single: timer(false), each: timer(true) }
-const CALLS = { single: calling('single'), each: calling('each'), many: calling('many') }
+/** The builders of calls of a state whose children, its own and those of the states above it, `along` names. */
+const callsAlong = (along: readonly string[]): Table => ({
+  single: calling('single', along),
+  each: calling('each', along),
+  many: calling('many', along),
+})
 
 /** The tables a builder makes each entry of, and what the builder makes of what it is given. */
 const BUILDERS: Readonly<Record<string, (...given: readonly never[]) => unknown>> = {
@@ -1832,18 +1960,25 @@ const BUILDERS: Readonly<Record<string, (...given: readonly never[]) => unknown>
   loads: load,
 }
 
-/** The contract's definition of a typed one: each table a builder made is built, and the rest is as written. */
-const plain = (typed: Table): Def => {
+/**
+ * The contract's definition of a typed one: each table a builder made is built, and the rest is as written. `along`
+ * names the children the states above it start.
+ */
+const plain = (typed: Table, along: readonly string[] = []): Def => {
   const def: Record<string, unknown> = { ...typed }
   if (typeof typed['answers'] === 'function') def['answers'] = (typed['answers'] as (build: unknown) => unknown)(named)
   for (const [key, build] of Object.entries(BUILDERS)) {
     if (typeof typed[key] === 'function') def[key] = (typed[key] as (build: unknown) => unknown)(build)
   }
-  if (typeof typed['calls'] === 'function') def['calls'] = (typed['calls'] as (build: unknown) => unknown)(CALLS)
+  const starts = def['starts']
+  const here = starts !== null && typeof starts === 'object' ? [...along, ...Object.keys(starts)] : along
+  if (typeof typed['calls'] === 'function') {
+    def['calls'] = (typed['calls'] as (build: unknown) => unknown)(callsAlong(here))
+  }
   if (typeof typed['arms'] === 'function') def['arms'] = (typed['arms'] as (build: unknown) => unknown)(ARMS)
   const states = typed['states'] as Readonly<Record<string, Table>> | undefined
   if (states !== undefined) {
-    def['states'] = Object.fromEntries(Object.keys(states).map((name) => [name, plain(states[name] ?? {})]))
+    def['states'] = Object.fromEntries(Object.keys(states).map((name) => [name, plain(states[name] ?? {}, here)]))
   }
   return def as Def
 }
@@ -1948,11 +2083,14 @@ const byKind = (def: Def): Def => {
   // A name is declared alike wherever it is, or the definition is not started: so its kind is the name's
   const each = new Set<string>()
   const keyed = new Set<string>()
+  // A call whose ask works out whom it asks is handed the address of the state that calls it
+  const aimed = new Set<string>()
   let calls = false
   const read = (state: Def): void => {
     for (const [name, entry] of Object.entries(state.calls ?? {})) {
       calls = true
       if (entry?.kind === 'each') each.add(name)
+      if (typeof entry?.args === 'function' && TARGETED.has(entry.args)) aimed.add(name)
     }
     for (const [name, entry] of Object.entries(state.arms ?? {})) if (entry?.each === true) keyed.add(name)
     for (const inner of Object.values(state.states ?? {})) read(inner)
@@ -1964,8 +2102,11 @@ const byKind = (def: Def): Def => {
     const scope = handed[at] as StepScope
     handed[at] = {
       ...scope,
-      call: (name: string, ...rest: unknown[]) =>
-        each.has(name) ? scope.call(name, rest.slice(1), rest[0] as string) : scope.call(name, rest),
+      call: (name: string, ...rest: unknown[]) => {
+        const box = each.has(name) ? rest.slice(1) : rest
+        const input = aimed.has(name) ? { ref: scope.ref, given: box } : box
+        return each.has(name) ? scope.call(name, input, rest[0] as string) : scope.call(name, input)
+      },
       arm: (name: string, ...rest: unknown[]) =>
         keyed.has(name) ? scope.arm(name, rest[1] as number, rest[0] as string) : scope.arm(name, rest[0] as number),
     }
@@ -1980,7 +2121,10 @@ const byKind = (def: Def): Def => {
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<S, '', S, E, A, I>>(def: D & OnlyStarts<D, S> & Unshadowed<S>): State<S, E, A> =>
-    define(byKind(forms(plain(def as Table)))) as State<S, E, A>
+    define(naming(byKind(forms(plain(def as Table))), undefined, NO_PEERS)) as State<S, E, A>
+
+/** The peers of a definition that says nothing of its net: none, so text is an address and nothing is a peer by name. */
+const NO_PEERS: ReadonlySet<string> = new Set()
 
 // ---- A definition that says what it can reach ----
 
@@ -2023,10 +2167,13 @@ const whom = (to: unknown, named: (name: string) => string, peers: ReadonlySet<s
 }
 
 /**
- * The same definition, with every name a handler tells, every name its work asks and every feature it follows
- * handed through `resolve` first. What `child` gives is an address and no text, and is told as it is.
+ * The same definition, with what `child` gives an address and no text, which a handler tells, reads and forwards to
+ * and its work asks as the address it holds. In a net, every name a handler tells, every name its work asks and
+ * every feature it follows is handed through `resolve` first; a definition with no net is given none, and its text
+ * is the address it spells.
  */
-const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<string>): Def => {
+const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers: ReadonlySet<string>): Def => {
+  const resolving = resolve ?? ((name: string): string => name)
   /** A handler whose scope is the argument at `at`, given a scope that resolves what it tells. */
   const scoped =
     (fn: Fn, at: number): Fn =>
@@ -2036,7 +2183,7 @@ const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<
       let refused: { readonly error: unknown } | undefined
       const named = (name: string): string => {
         try {
-          return resolve(name)
+          return resolving(name)
         } catch (error) {
           refused ??= { error }
           throw error
@@ -2080,7 +2227,7 @@ const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<
       let refused: { readonly error: unknown } | undefined
       const named = (name: string): string => {
         try {
-          return resolve(name)
+          return resolving(name)
         } catch (error) {
           refused ??= { error }
           throw error
@@ -2103,8 +2250,12 @@ const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<
     }
   return through(def, scoped, {
     worked: work,
-    followed: (follow) =>
-      typeof follow['feature'] === 'string' ? { ...follow, feature: resolve(follow['feature']) } : follow,
+    ...(resolve === undefined
+      ? {}
+      : {
+          followed: (follow: Table) =>
+            typeof follow['feature'] === 'string' ? { ...follow, feature: resolve(follow['feature']) } : follow,
+        }),
     awaited: (made) => (forwarded.has(made) ? made.work : work(made.work as Fn)),
   })
 }

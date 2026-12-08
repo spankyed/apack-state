@@ -65,10 +65,11 @@ export interface GraphEdge {
   /** Static target ref, or `undefined` when dynamic or unresolvable (e.g. a handle or variable). */
   readonly target?: string
   /**
-   * Whether `target` names a state of this system (`'system'`) or a peer of it (`'peer'`, written `{ peer }`), which
-   * is a state of another system; omitted for `follow`.
+   * Whether `target` names a state of this system (`'system'`), a peer of it (`'peer'`, written `{ peer }`), which
+   * is a state of another system, or a state this one starts (`'child'`), by the name it starts it under, which a
+   * call that works out whom it asks may ask; omitted for `follow`.
    */
-  readonly targetKind?: 'system' | 'peer'
+  readonly targetKind?: 'system' | 'peer' | 'child'
   /** Event type (`tell`), ask name (`ask`/`load`/`call`), or view name (`follow`), when statically known. */
   readonly name?: string
   /** State path (`''` for root) where this call or declaration appears. */

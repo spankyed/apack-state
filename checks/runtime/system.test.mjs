@@ -392,10 +392,23 @@ for (const [name, kernel] of kernels) {
       'a peer that is told never answers',
     )
     equal(asked.length, before, 'and no system is asked for it')
-    for (const nobody of [{ peer: 5 }, {}, null, 5, { started: 's' }]) {
+    for (const nobody of [{ peer: 5 }, {}, null, 5]) {
       const said = await got(`bad ${JSON.stringify(nobody)}`, page(nobody))
       ok(String(said).includes('neither a name nor a peer'), `work that asks ${JSON.stringify(nobody)} has failed`)
     }
+    // The door reads what `child` gives as the address it holds, with or without a net, and nothing runs at `s`
+    equal((await got('started', page({ started: 's' }))).failure?.kind, 'unavailable', 'it asks the address it holds')
+    // A definition the door did not make has its work asked as it is, and that is neither a name nor a peer
+    const raw = define({
+      data: { got: null },
+      loads: {
+        got: {
+          work: (_input, { ask }) => ask({ started: 's' }, 'GET', { n: 1 }),
+          done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.message } }),
+        },
+      },
+    })
+    ok(String(await got('raw', raw)).includes('neither a name nor a peer'), 'so work that asks one there has failed')
     equal([window.defects, backend.defects, faults], [[], [], []], 'with no defect, and no fault')
   })
 

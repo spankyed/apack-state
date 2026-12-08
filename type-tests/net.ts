@@ -250,16 +250,16 @@ export const refusedByAStarted = stateIn<Pack>({ peers })<Keeps, { type: 'KEEP' 
   }),
 })
 
-// A state that says nothing of what it can reach is as it was: an address is text, and text is told
+// A state that says nothing of what it can reach is held to nothing, but what `child` gives is no text there either
 export const open = [
   state<{ data: { n: number } }, { type: 'GO' }>()({
     data: { n: 0 },
     on: {
       GO: (_event, { child, tell }) => {
         let to = child('kid')
+        // @ts-expect-error so text is not put in its place, outside a net as in one
         if (Math.random() > 0.5) to = 'elsewhere'
         tell(to, { type: 'X' })
-        tell({ peer: 'anyone' }, { type: 'Y' })
       },
     },
   }),

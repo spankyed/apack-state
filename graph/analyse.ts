@@ -344,6 +344,12 @@ const computeDeadCauses = (
   return caused
 }
 
+/** A target a call that works out whom it asks may give: a name, a peer, or a state its state starts. */
+interface WorkedOut {
+  readonly target: string
+  readonly kind: 'system' | 'peer' | 'child'
+}
+
 const analyseState = (
   env: GraphEnv,
   options: GraphOptions | undefined,
@@ -1151,6 +1157,47 @@ const analyseState = (
       return peer !== undefined ? { target: peer, kind: 'peer' } : undefined
     }
     return undefined
+  }
+  /**
+   * Whom a call whose ask works out whom it asks may ask, read from the type of what its function gives: each name
+   * and each peer it may give, by any of its signatures, and each state this one starts, by the name it is started
+   * under. `'unread'` where any of what it may give is none of these, as text that may be any text, or where it gives
+   * nothing at all; `undefined` where whom it asks is no function.
+   */
+  const workedOut = (to: TS.Node): readonly WorkedOut[] | 'unread' | undefined => {
+    const signatures = checker.getTypeAtLocation(to).getCallSignatures()
+    if (signatures.length === 0) return undefined
+    const found: WorkedOut[] = []
+    const literals = (type: TS.Type): readonly string[] | undefined => {
+      const each = real(env, type)
+      return each.length > 0 && each.every((m) => m.isStringLiteral())
+        ? each.map((m) => (m as TS.StringLiteralType).value)
+        : undefined
+    }
+    const gives = signatures.flatMap((signature) => real(env, checker.getReturnTypeOfSignature(signature)))
+    for (const given of gives) {
+      const started = given
+        .getProperties()
+        .find(
+          (prop) => prop.name.startsWith('__@STARTED@') && inLibrary(prop.declarations?.[0]?.getSourceFile(), library),
+        )
+      const name = started && typeOf(env, started).getProperty('name')
+      const peer = given.getProperty('peer')
+      const names = given.isStringLiteral()
+        ? [given.value]
+        : name
+          ? literals(typeOf(env, name))
+          : peer
+            ? literals(typeOf(env, peer))
+            : undefined
+      if (names === undefined) return 'unread'
+      const kind = given.isStringLiteral() ? undefined : name ? ('child' as const) : ('peer' as const)
+      for (const target of names) {
+        const at = { target, kind: kind ?? (peers.has(target) ? ('peer' as const) : ('system' as const)) }
+        if (!found.some((each) => each.target === at.target && each.kind === at.kind)) found.push(at)
+      }
+    }
+    return found.length > 0 ? found : 'unread'
   }
   /** Reads the single event `type` literal from an event argument expression, when statically known. */
   const staticEventType = (node: TS.Node | undefined): string | undefined => {
@@ -2374,7 +2421,9 @@ const analyseState = (
             : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`
     const detail = [what, depends].filter(Boolean).join(', ')
     if (name === 'follows' || !own) {
-      const asked = name === 'follows' || !first ? undefined : staticTargetOf(first)
+      // A call that works out whom it asks asks each target its function may give, or one not read
+      const aimed = name === 'calls' && first ? workedOut(first) : undefined
+      const asked = name === 'follows' || !first || aimed ? undefined : staticTargetOf(first)
       const edgeTarget = name === 'follows' ? feature && staticString(feature) : asked?.target
       const askedKind =
         asked?.kind ?? (first && checker.getTypeAtLocation(first).getProperty('peer') ? 'peer' : 'system')
@@ -2384,17 +2433,24 @@ const analyseState = (
         doneEntry?.entry.kind === 'prop' && !doneEntry.overwrittenByUnread
           ? readHandledRefusals(doneEntry.entry.node)
           : undefined
-      const edge: GraphEdge = {
-        kind: name === 'follows' ? 'follow' : name === 'loads' ? 'load' : 'call',
-        ...(edgeTarget !== undefined ? { target: edgeTarget } : {}),
-        ...(name !== 'follows' ? { targetKind: askedKind } : {}),
-        ...(edgeName !== undefined ? { name: edgeName } : {}),
-        fromState: path,
-        ...(handledRefusals !== undefined ? { handledRefusals } : {}),
-        ...atNode(call),
+      if (aimed === 'unread') noteUncertain(`dynamic target in ${entryLabel} ${first!.getText()}`, first)
+      const targets: readonly (WorkedOut | undefined)[] =
+        aimed === undefined || aimed === 'unread'
+          ? [edgeTarget !== undefined ? { target: edgeTarget, kind: askedKind } : undefined]
+          : aimed
+      for (const each of targets) {
+        const edge: GraphEdge = {
+          kind: name === 'follows' ? 'follow' : name === 'loads' ? 'load' : 'call',
+          ...(each !== undefined ? { target: each.target } : {}),
+          ...(name !== 'follows' ? { targetKind: each?.kind ?? askedKind } : {}),
+          ...(edgeName !== undefined ? { name: edgeName } : {}),
+          fromState: path,
+          ...(handledRefusals !== undefined ? { handledRefusals } : {}),
+          ...atNode(call),
+        }
+        edges.push(edge)
+        if (name === 'calls') edgeCalls.set(edge, timerKey(path, entryName))
       }
-      edges.push(edge)
-      if (name === 'calls') edgeCalls.set(edge, timerKey(path, entryName))
     }
     // An entry a builder returns in more than one place is listed once for each way it is written.
     const listed = name === 'follows' ? follows : name === 'loads' ? loads : undefined

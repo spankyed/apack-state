@@ -23,7 +23,10 @@ export interface Host {
   readonly idle: () => boolean
 }
 
-export const host = (kernel: Kernel, unit?: Unit): Host => {
+/** The peers a host joins: each answers what it is asked with what it gives, and one not here is unavailable. */
+export type Peers = Readonly<Record<string, (name: string, args: unknown) => unknown>>
+
+export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
   let config: Config = kernel.create()
   let now = 0
   let asked = 0
@@ -72,8 +75,10 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
               progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
               ask: (to, name, args, progress) =>
                 new Promise((resolve) => {
-                  // This host joins no other system, so a peer is one nothing asks
+                  // A peer this host does not join is one nothing asks
                   if (typeof to !== 'string') {
+                    const peer = Object.hasOwn(peers, to.peer) ? peers[to.peer] : undefined
+                    if (peer !== undefined) return resolve({ ok: true, value: peer(name, args) })
                     const message = `${to.peer} is a peer nothing asks`
                     return resolve({ ok: false, failure: { kind: 'unavailable', message } })
                   }
