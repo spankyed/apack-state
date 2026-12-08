@@ -299,8 +299,11 @@ interface Working {
   /** Past the limit on steps: no handler runs. A stop is still taken, and what is owed is still settled. */
   readonly refusing: boolean
   readonly out: Output[]
-  /** Calls the step launched and then took back itself: what it would send of them is not sent, so none is run. */
-  readonly unlaunched: number[]
+  /**
+   * What the step began and then ended itself, by id: work it launched, timers it set and holds it began to acquire.
+   * Neither the beginning nor the end of any of it is sent, so nothing runs for it.
+   */
+  readonly withdrawn: number[]
   readonly queue: Queued[]
   head: number
   readonly handled: Handled[]
@@ -844,7 +847,7 @@ const leave = (w: Working, ref: string, leaving: readonly number[], stopping: bo
     exit(w, ref, entry)
 
     for (const timer of w.cfg.timers.filter((timer) => timer.entry === entry)) {
-      w.out.push({ kind: 'untimer', timer: timer.id })
+      untimer(w, timer.id)
     }
     w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => timer.entry !== entry) }
 
@@ -856,7 +859,8 @@ const leave = (w: Working, ref: string, leaving: readonly number[], stopping: bo
       if (work.kind === 'answer') {
         const what = `${work.where}'s answer ${work.name}`
         if (stopping) gaveUp.push(what)
-        else {
+        // Work this step launched is taken back below and never runs, so no `done` of it is missed
+        else if (!begunHere(w, work.id)) {
           defect(
             w,
             `${work.where} was left before the work of its answer ${work.name} had settled, so its done will not run`,
@@ -882,22 +886,27 @@ const leave = (w: Working, ref: string, leaving: readonly number[], stopping: bo
       // A call waiting for a slot was never launched, and is owed nothing
       waiting: w.cfg.waiting.filter((waiting) => waiting.entry !== entry),
     }
-    // Nor is a call this step launched: a step that leaves the state of its own call takes it back
-    for (const work of dropped) if (work.kind === 'call') unlaunch(w, work.id)
+    // Nor is work this step launched: a step that leaves the state of its own work takes it back
+    for (const work of dropped) unlaunch(w, work.id)
 
     w.cfg = {
       ...w.cfg,
-      holds: w.cfg.holds.map((hold): HoldEntry => {
-        if (hold.entry !== entry) return hold
+      holds: w.cfg.holds.flatMap((hold): HoldEntry[] => {
+        if (hold.entry !== entry) return [hold]
         if (hold.status === 'held') {
           w.out.push({ kind: 'release', hold: hold.id, fn: hold.release })
-          return { ...hold, status: 'releasing' }
+          return [{ ...hold, status: 'releasing' }]
         }
         if (hold.status === 'acquiring') {
+          // One this step began to acquire is never acquired, and is owed nothing
+          if (begunHere(w, hold.id)) {
+            w.withdrawn.push(hold.id)
+            return []
+          }
           w.out.push({ kind: 'abort', id: hold.id })
-          return { ...hold, status: 'leaving' }
+          return [{ ...hold, status: 'leaving' }]
         }
-        return hold
+        return [hold]
       }),
     }
 
@@ -1224,11 +1233,26 @@ const takeBack = (w: Working, calls: readonly WorkEntry[]): void => {
   for (const work of calls) unlaunch(w, work.id)
 }
 
+/** Whether this step began what `id` names: launched its work, set its timer or began to acquire its hold. */
+const begunHere = (w: Working, id: number): boolean =>
+  w.out.some(
+    (output) =>
+      (output.kind === 'launch' && output.work === id) ||
+      (output.kind === 'timer' && output.timer === id) ||
+      (output.kind === 'acquire' && output.hold === id),
+  )
+
 /** Forgets dropped work this step launched: it leaves the step neither launched nor aborted, and is owed nothing. */
 const unlaunch = (w: Working, id: number): void => {
-  if (!w.out.some((output) => output.kind === 'launch' && output.work === id)) return
-  w.unlaunched.push(id)
+  if (!begunHere(w, id)) return
+  w.withdrawn.push(id)
   settled(w, id, { ok: true, value: undefined })
+}
+
+/** Takes a timer back: one this step set is neither set nor taken back, so it never expires. */
+const untimer = (w: Working, id: number): void => {
+  w.out.push({ kind: 'untimer', timer: id })
+  if (begunHere(w, id)) w.withdrawn.push(id)
 }
 
 /**
@@ -1381,7 +1405,7 @@ function within<T>(
     )
     if (set.length === 0) return
     w.cfg = { ...w.cfg, timers: w.cfg.timers.filter((timer) => !set.includes(timer)) }
-    for (const timer of set) w.out.push({ kind: 'untimer', timer: timer.id })
+    for (const timer of set) untimer(w, timer.id)
   }
   /** What a handler says is an event, or the handler has failed. */
   const said = (event: unknown): void => {
@@ -1573,7 +1597,7 @@ const run = (
   const saved = {
     cfg: w.cfg,
     out: w.out.length,
-    unlaunched: w.unlaunched.length,
+    withdrawn: w.withdrawn.length,
     queue: w.queue.length,
     changes: w.changes.length,
     reloads: w.reloads.length,
@@ -1619,7 +1643,7 @@ const run = (
     const error = thrown.error
     w.cfg = saved.cfg
     w.out.length = saved.out
-    w.unlaunched.length = saved.unlaunched
+    w.withdrawn.length = saved.withdrawn
     w.queue.length = saved.queue
     w.changes.length = saved.changes
     w.reloads.length = saved.reloads
@@ -2440,7 +2464,7 @@ const end = (w: Working, d: Decl, live: Live): void => {
     const timers = w.cfg.timers.filter(
       (timer) => timer.poll && timer.entry === d.entry && timer.name === d.name && timer.key === live.key,
     )
-    for (const timer of timers) w.out.push({ kind: 'untimer', timer: timer.id })
+    for (const timer of timers) untimer(w, timer.id)
     w.cfg = {
       ...w.cfg,
       waiting: w.cfg.waiting.filter((one) => one.id !== live.id),
@@ -2677,12 +2701,17 @@ const flown = (w: Working, before: Cfg): Map<string, { pending: boolean; armed: 
   return flight
 }
 
-/** What the step sends: without the launch, nor the abort, of a call it took back itself. */
+/** What the step sends: nothing of what it began and ended itself, neither its beginning nor its end. */
 const unsent = (w: Working): void => {
-  if (w.unlaunched.length === 0) return
-  const ids = new Set(w.unlaunched)
+  if (w.withdrawn.length === 0) return
+  const ids = new Set(w.withdrawn)
   const kept = w.out.filter(
-    (output) => !(output.kind === 'launch' && ids.has(output.work)) && !(output.kind === 'abort' && ids.has(output.id)),
+    (output) =>
+      !(output.kind === 'launch' && ids.has(output.work)) &&
+      !(output.kind === 'abort' && ids.has(output.id)) &&
+      !(output.kind === 'timer' && ids.has(output.timer)) &&
+      !(output.kind === 'untimer' && ids.has(output.timer)) &&
+      !(output.kind === 'acquire' && ids.has(output.hold)),
   )
   w.out.length = 0
   w.out.push(...kept)
@@ -2871,7 +2900,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
-    unlaunched: [],
+    withdrawn: [],
     queue: [],
     head: 0,
     handled: [],

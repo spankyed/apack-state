@@ -509,6 +509,14 @@ type ArmRest<C> = [C] extends [never]
           ? [ms: number]
           : never
 
+/**
+ * What a name typed `any` takes beside the rest the door gives `any`, which is the rest of one for each key: a timer's
+ * key and then how long, or a call's key alone. `Rest` is the other forms, so a name typed `any` takes what any name
+ * takes. Where the shape names its own `Names`, `K` is `string` only where it is `any`. Where it names them by an index
+ * signature, any text is one of them and is of the kind that signature declares, so it takes that kind's form alone.
+ */
+type AnyName<K, Names, Rest> = string extends K ? (string extends Names ? never : Rest) : never
+
 /** What taking back or launching again is given after a name: a key or none where every name is one for each key. */
 type KeyOrNone<C, Each> = [C] extends [never] ? [] : [C] extends [Each] ? [key?: string] : []
 
@@ -520,7 +528,9 @@ interface ByName<R, H extends string> {
    */
   readonly call: <K extends keyof DeclaredAt<R, 'calls', H> & string>(
     name: K,
-    ...rest: CallRest<DeclaredAt<R, 'calls', H>[K]>
+    ...rest:
+      | AnyName<K, keyof DeclaredAt<R, 'calls', H>, [input?: unknown] | [key: string, input: unknown]>
+      | CallRest<DeclaredAt<R, 'calls', H>[K]>
   ) => void
   /** Takes a call back, once the handler has returned: for an `each` the key named, or every key where none is. */
   readonly cancel: <K extends keyof DeclaredAt<R, 'calls', H> & string>(
@@ -533,7 +543,7 @@ interface ByName<R, H extends string> {
    */
   readonly arm: <K extends keyof DeclaredAt<R, 'arms', H> & string>(
     name: K,
-    ...rest: ArmRest<DeclaredAt<R, 'arms', H>[K]>
+    ...rest: AnyName<K, keyof DeclaredAt<R, 'arms', H>, [ms?: number]> | ArmRest<DeclaredAt<R, 'arms', H>[K]>
   ) => void
   /** Takes a timer back: for an `each` the key named, or every key where none is. */
   readonly disarm: <K extends keyof DeclaredAt<R, 'arms', H> & string>(
@@ -674,7 +684,7 @@ type Child<R, H extends string> = [keyof StartsAlong<R, H>] extends [never]
   ? (name: string, key?: string) => [NetOf<R>] extends [never] ? string : Started
   : <K extends keyof StartsAlong<R, H> & string>(
       name: K,
-      ...key: StartKey<StartsAlong<R, H>[K]>
+      ...key: AnyName<K, keyof StartsAlong<R, H>, []> | StartKey<StartsAlong<R, H>[K]>
     ) => [NetOf<R>] extends [never] ? StartedTextOf<StartsAlong<R, H>[K]> : StartedOf<StartsAlong<R, H>[K]>
 
 export interface AnswerScope<

@@ -151,6 +151,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'step.withdraws-what-it-ends',
+    says: 'A step never begins outside what it ends itself, and so nothing runs for it. Work it launches and then drops, by leaving the state of an answer, a `run` or a call or by a cancel or a restart, is not launched; a timer it sets and then takes back, by leaving its state, setting it again, taking it back or no longer asking for the read it polls, is not set; and what a state it enters and then leaves holds is not acquired. Neither the beginning of any of these nor its end is sent, and nothing is owed for it: an asker whose answer’s work it was is answered `abandoned`, which is no defect, since nothing of the answer is left in flight, and no `done`, expiry or acquire is ever handled for it.',
+    from: 'review of pull request 220',
+    needs: { ...BEHAVIOUR, real: 5 },
+  },
+  {
     id: 'step.replays-on-conflict',
     says: 'A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed.',
     from: `${RFC} §11.1`,
@@ -421,7 +427,7 @@ export const CLAIMS = [
   // ---- Work ----
   {
     id: 'work.declared',
-    says: 'Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, and what it gives is applied in a step of its own.',
+    says: 'Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, unless that step has also dropped it, and what it gives is applied in a step of its own.',
     from: `${RFC} §2.6 rule 2`,
     needs: BEHAVIOUR,
   },
@@ -515,7 +521,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.prepare-is-a-step',
-    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers; one that answers at once may move as any answerer may.',
+    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers, and where a handler its step goes on to run leaves it, the work is taken back and never launched, and the asker is answered `abandoned`; one that answers at once may move as any answerer may.',
     from: `${RFC} §2.3`,
     needs: BEHAVIOUR,
   },
@@ -533,7 +539,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.unsettled-exit-is-a-defect',
-    says: 'An answering state left after `prepare` committed and before `done` ran is reported as a defect that names the write, and `done` does not run.',
+    says: 'An answering state left while the work of its answer is in flight, launched by a step before the one that leaves, is reported as a defect that names the answer, and `done` does not run. Work the leaving step launched itself is taken back and never runs, and a leaving that leaves nothing of the answer in flight is no defect: work that ran before has settled, and its `then` may be what left.',
     from: `${RFC} §2.1`,
     needs: BEHAVIOUR,
   },
@@ -675,7 +681,7 @@ export const CLAIMS = [
   },
   {
     id: 'reconcile.reload-named-by-shape',
-    says: 'A handler launches again only a read its shape names on its state or one above it: one that is one with no key, and one for each key with a key or none. A name that may be either takes no key, a read whose shape does not name it is not launched again, and a read is built as the shape names it, with `concurrency` only on one for each key and `every` as a number or `{ ms, first }`.',
+    says: 'A handler launches again only a read its shape names on its state or one above it: one that is one with no key, and one for each key with a key or none. A name that may be either takes no key, a read whose shape does not name it is not launched again, and a read is built as the shape names it, with `concurrency` only on one for each key and `every` as a number or `{ ms, first }`. A name typed `any` is launched again with a key or none. Where the shape names its reads by an index signature, any text is one of them, of the kind it declares, and is launched again as that kind is.',
     from: 'legacy type-tests, loads.ts',
     needs: TYPES,
   },
@@ -707,7 +713,7 @@ export const CLAIMS = [
   // ---- What a state holds ----
   {
     id: 'held.declared',
-    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left.',
+    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, unless that step has also left it, and released when the state is left.',
     from: `${RFC} §11.2, what is left 1`,
     needs: { ...PROTOCOL, exemplar: 2 },
   },
@@ -739,7 +745,7 @@ export const CLAIMS = [
   },
   {
     id: 'timer.taken-back-with-its-handler',
-    says: 'Setting and taking back a timer happen in the order the handler wrote them, and are undone with the handler if it throws.',
+    says: 'Setting and taking back a timer happen in the order the handler wrote them, and are undone with the handler if it throws. A timer a step sets and then takes back is neither set nor taken back.',
     from: `${GUARANTEES}, Cancellation`,
     needs: BEHAVIOUR,
   },
@@ -758,7 +764,7 @@ export const CLAIMS = [
   },
   {
     id: 'timer.named-by-shape',
-    says: 'A handler sets only a timer its shape names on its state or one above it: one for each key with its key first, and with how long only where its shape says each setting says, which it then must; and takes one back with a key only where it is one for each key. What expires is given the key and a scope that sets timers.',
+    says: 'A handler sets only a timer its shape names on its state or one above it: one for each key with its key first, and with how long only where its shape says each setting says, which it then must; and takes one back with a key only where it is one for each key. A name typed `any` is set with how long or none, or with a key and then how long or none, and taken back with a key or none. Where the shape names its timers by an index signature, any text is one of them, of the kind it declares, and is set and taken back as that kind is, typed as text or as `any`. What expires is given the key and a scope that sets timers.',
     from: 'legacy type-tests, arms.ts',
     needs: TYPES,
   },
@@ -808,7 +814,7 @@ export const CLAIMS = [
   },
   {
     id: 'call.named-by-shape',
-    says: 'A handler calls only a call its shape names on its state or one above it, with what its shape says it is called with and nothing else: for one for each key its key first, then its input where the shape names one. It takes one back with a key only where it is one for each key.',
+    says: 'A handler calls only a call its shape names on its state or one above it, with what its shape says it is called with and nothing else: for one for each key its key first, then its input where the shape names one. It takes one back with a key only where it is one for each key. A name typed `any` is called with an input or none, or with a key and then an input or none, and taken back with a key or none. Where the shape names its calls by an index signature, any text is one of them, of the kind it declares, and is called and taken back as that kind is, typed as text or as `any`.',
     from: 'legacy type-tests, calls.ts',
     needs: TYPES,
   },
@@ -1043,9 +1049,9 @@ export const CLAIMS = [
   },
   {
     id: 'door.effect-held',
-    says: 'An `effect` is a hold the door declares on its state. It runs after the step that enters the state, with the data the state was entered with, a way to raise an event of the state’s own, a signal, and `onExit` and `defer` for what to undo. Leaving the state aborts the signal, then undoes what it set up, last first, the cleanup it gave first of all. One that throws is undone at once and is a defect, and one that gives what is no function is a defect. A step has no signal and defers nothing.',
+    says: 'An `effect` is a hold the door declares on its state. It runs after the step that enters the state, with the data the state was entered with, a way to raise an event of the state’s own, a signal, and `onExit` and `defer` for what to undo. Leaving the state aborts the signal, then undoes what it set up, last first, the cleanup it gave first of all. One that throws is undone at once and is a defect, and one that gives what is no function is a defect. The effect of a state left in the step that enters it never runs, and nothing of it is undone. A step has no signal and defers nothing.',
     from: `${API}, setup`,
-    needs: { ...TYPES, exemplar: 2 },
+    needs: { ...TYPES, exemplar: 2, real: 1 },
   },
   {
     id: 'door.work-defers',
@@ -1061,7 +1067,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.children-typed',
-    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives an address typed as that state, by the shape alone: in a net a `Started`, held apart from a name, and outside one the address as text, which carries the same types. What is told it, what work asks of it, with what and for what answer, and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. What `child` gave beside text or a peer is refused, in a net or outside one, even where that state would take it. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads; each gives a handle that is its starter’s to stop, which a system’s `stop` refuses. A call or a load written as an ask names whom it asks as the definition is built, where there is no `child`, so neither asks a state another started: in a net whom it asks is a name of the net or a peer, and outside one text that carries a started state’s types is refused there, as by every address held to nothing.',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives an address typed as that state, by the shape alone: in a net a `Started`, held apart from a name, and outside one the address as text, which carries the same types. A name typed `any` may be any of them, so it takes a key or none, and gives an address typed as no state in particular. Where the shape names what it starts by an index signature, any text is one of them, of the kind it declares, and takes that kind’s key, typed as text or as `any`. What is told it, what work asks of it, with what and for what answer, and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. What `child` gave beside text or a peer is refused, in a net or outside one, even where that state would take it. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, a name typed `any` included, and so is what each reads; each gives a handle that is its starter’s to stop, which a system’s `stop` refuses. A call or a load written as an ask names whom it asks as the definition is built, where there is no `child`, so neither asks a state another started: in a net whom it asks is a name of the net or a peer, and outside one text that carries a started state’s types is refused there, as by every address held to nothing.',
     from: `${API}, starts`,
     needs: TYPES,
   },

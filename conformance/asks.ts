@@ -1,5 +1,5 @@
 // Asks: each ends once, and what a write's answer keeps.
-import { answered, define, prepared, type Outcome } from '../contract/index.ts'
+import { answered, awaits, define, prepared, type Outcome } from '../contract/index.ts'
 import { answersTo, bench, logOf, of, only, rows, type Case } from './bench.ts'
 import { equal, ok } from './expect.ts'
 
@@ -353,6 +353,65 @@ export const asks: readonly Case[] = [
       equal(answersTo(out, 'asker').map(kindOf), ['abandoned'], 'and its asker is told')
       equal(logOf(b.settle(work)), undefined, 'the work settling later takes no step')
       equal(dones, 0, 'and done never runs')
+    },
+  },
+
+  // holds: answer.prepare-is-a-step
+  // holds: answer.unsettled-exit-is-a-defect
+  // holds: step.withdraws-what-it-ends
+  {
+    name: 'an answer whose state its own step leaves launches no work, is no defect, and its asker is told',
+    run: (kernel) => {
+      const ran: string[] = []
+      const given: unknown[] = []
+      const work = (): void => {}
+      const away = { AWAY: () => ({ at: 'b' }) }
+      const state = define({
+        initial: 'a',
+        on: { BACK: () => ({ at: 'a' }) },
+        states: {
+          a: {
+            answers: {
+              PREPARED: {
+                prepare: (args, { raise }) => (raise({ type: 'AWAY' }), args),
+                work,
+                done: () => void ran.push('done'),
+              },
+              AWAITS: (_args, { raise }) => (raise({ type: 'AWAY' }), awaits(work)),
+              THEN: () =>
+                awaits(work, (value, { raise }) => {
+                  given.push(value)
+                  raise({ type: 'AWAY' })
+                  return awaits(work, () => ran.push('then'))
+                }),
+            },
+            internal: away,
+          },
+          b: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      for (const name of ['PREPARED', 'AWAITS']) {
+        const out = b.ask('s', name, 'asker', 1)
+        equal(
+          [of(out, 'launch').length, of(out, 'abort').length, of(out, 'defect'), answersTo(out, 'asker').map(kindOf)],
+          [0, 0, [], ['abandoned']],
+          `${name}: a leave its handler raised takes the work back, so it is not launched, and its asker is told`,
+        )
+        ok(kernel.idle(b.config) && b.read('s')?.at === 'b', `${name}: and nothing is owed for it`)
+        b.event('s', 'BACK')
+      }
+      const first = only(b.ask('s', 'THEN', 'asker'), 'launch').work
+      const out = b.settle(first, { ok: true, value: 'first' })
+      equal(given, ['first'], 'the work launched a step before ran and settled, and its then, which left, was given it')
+      equal(
+        [of(out, 'launch').length, of(out, 'abort').length, of(out, 'defect'), answersTo(out, 'asker').map(kindOf)],
+        [0, 0, [], ['abandoned']],
+        'what that then awaits next is taken back, so nothing of the answer is left in flight and that is no defect',
+      )
+      ok(kernel.idle(b.config), 'and is owed nothing')
+      equal(ran, [], 'no done or then of any of it runs')
     },
   },
 

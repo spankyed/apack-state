@@ -1,7 +1,7 @@
 // Timers: each belongs to the state that set it, and is set and taken back with the handler that wrote it.
-import { define, type AnyEvent } from '../contract/index.ts'
+import { define, type AnyEvent, type Output } from '../contract/index.ts'
 import { bench, logOf, of, only, type Case } from './bench.ts'
-import { equal } from './expect.ts'
+import { equal, ok } from './expect.ts'
 
 export const timers: readonly Case[] = [
   // holds: timer.belongs-to-its-state
@@ -65,10 +65,11 @@ export const timers: readonly Case[] = [
           u: { after: 7, expired: () => void fired.push('u') },
         },
         on: {
+          SET: (_event, { arm }) => arm('t'),
           ORDER: (_event, { arm, disarm }) => {
-            arm('t')
             disarm('t')
             arm('u')
+            arm('t')
           },
           THROW: (_event, { arm, disarm }) => {
             disarm('u')
@@ -79,23 +80,99 @@ export const timers: readonly Case[] = [
       })
       const b = bench(kernel)
       b.start('s', state)
+      const set = only(b.event('s', 'SET'), 'timer')
       const ordered = b.event('s', 'ORDER').filter((output) => output.kind === 'timer' || output.kind === 'untimer')
       equal(
         ordered.map((output) => output.kind),
-        ['timer', 'untimer', 'timer'],
-        'the outputs are in the order the handler set and took back',
+        ['untimer', 'timer', 'timer'],
+        'the outputs are in the order the handler took back and set',
       )
-      const [t, u] = of(ordered, 'timer')
+      const [u, t] = of(ordered, 'timer')
       equal(
-        [only(ordered, 'untimer').timer, t?.after, u?.after],
-        [t?.timer, 5, 7],
-        'the one taken back is the one first set',
+        [only(ordered, 'untimer').timer, u?.after, t?.after],
+        [set.timer, 7, 5],
+        'the one taken back is the one set before',
       )
 
       const thrown = b.event('s', 'THROW')
       equal([of(thrown, 'timer'), of(thrown, 'untimer')], [[], []], 'a handler that throws sets and takes back nothing')
       b.step({ kind: 'expired', timer: u?.timer as number })
       equal(fired, ['u'], 'so the timer it took back is still set')
+    },
+  },
+
+  // holds: timer.taken-back-with-its-handler
+  // holds: step.withdraws-what-it-ends
+  {
+    name: 'a timer its own step sets and takes back is neither set nor taken back, and one set before is taken back',
+    run: (kernel) => {
+      const fired: string[] = []
+      const expired = (name: string) => () => void fired.push(name)
+      const state = define({
+        initial: 'a',
+        on: { BACK: () => ({ at: 'a' }) },
+        arms: { t: { after: 5, expired: expired('t') }, k: { each: true, after: 3, expired: expired('k') } },
+        states: {
+          a: {
+            arms: { inner: { after: 2, expired: expired('inner') } },
+            on: {
+              OFF: (_event, { arm, raise }) => (arm('t'), arm('k', undefined, 'x'), raise({ type: 'DISARM' })),
+              AGAIN: (_event, { arm }) => (arm('t'), arm('t', 7)),
+              LEAVE: (_event, { arm, raise }) => (arm('inner'), raise({ type: 'AWAY' })),
+              GO: () => ({ at: 'b' }),
+              DROP: (_event, { disarm }) => disarm('t'),
+            },
+            internal: {
+              DISARM: (_event, { disarm }) => (disarm('t'), disarm('k')),
+              AWAY: () => ({ at: 'b' }),
+            },
+          },
+          b: {
+            arms: { set: { after: 4, expired: expired('set') } },
+            setup: ({ arm, raise }) => (arm('set'), raise({ type: 'AWAY' })),
+            internal: { AWAY: () => ({ at: 'c' }) },
+          },
+          c: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const timers = (outputs: readonly Output[]): string[] =>
+        outputs.flatMap((output) =>
+          output.kind === 'timer' ? [`timer ${output.after}`] : output.kind === 'untimer' ? ['untimer'] : [],
+        )
+      equal(timers(b.event('s', 'OFF')), [], 'set and taken back by a handler its step raised: neither is sent')
+      equal(timers(b.event('s', 'LEAVE')), [], 'set and its state left in one step: neither is sent')
+      b.event('s', 'BACK')
+      equal(timers(b.event('s', 'GO')), [], 'set as its state is entered, and left in that step: neither is sent')
+      b.event('s', 'BACK')
+      ok(kernel.idle(b.config) && b.read('s')?.armed['t'] === false, 'and nothing of them is left')
+      const again = b.event('s', 'AGAIN')
+      equal(timers(again), ['timer 7'], 'set again in its step: only the last is set')
+      equal(
+        of(b.event('s', 'DROP'), 'untimer'),
+        [{ kind: 'untimer', timer: only(again, 'timer').timer }],
+        'and one set before is taken back',
+      )
+      equal(fired, [], 'and none of them expires')
+
+      const polled = define({
+        data: { on: true },
+        loads: {
+          read: {
+            from: ['on'],
+            args: (data) => data['on'] || null,
+            every: 5,
+            work: () => {},
+            done: (_outcome, { raise }) => raise({ type: 'OFF' }),
+          },
+        },
+        internal: { OFF: () => ({ data: { on: false } }) },
+      })
+      const p = bench(kernel)
+      const read = only(p.start('p', polled), 'launch').work
+      equal(timers(p.settle(read)), [], 'a read asked again later, and no longer asked for in that step: neither')
+      ok(kernel.idle(p.config), 'and nothing is left of it')
     },
   },
 

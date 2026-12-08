@@ -628,6 +628,91 @@ export const passing = [
   }),
 ]
 
+/** A name typed `any`, which may be any name the shape says it starts. */
+declare const anyName: any
+/** Any text, which a shape that names what it starts by an index signature takes as one of them. */
+declare const text: string
+
+// A name typed any may be any of them: it is given a key or none, and gives an address typed as no state in particular
+// holds: door.children-typed
+export const childByAny = [
+  outside({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    on: {
+      GO: (_event, { child, tell, read }) => {
+        const one: StartedText = child(anyName)
+        const each: StartedText = child(anyName, 'k')
+        tell(one, { type: 'ANYTHING' })
+        void read(each)?.data
+        const typed: IsAny<typeof one> = false
+        void typed
+        // @ts-expect-error a key is text
+        void child(anyName, 5)
+        // @ts-expect-error and nothing follows it
+        void child(anyName, 'k', 'more')
+        // A name the shape says still takes only what it takes
+        // @ts-expect-error one for each key needs its key
+        void child('kids')
+        // @ts-expect-error and one that is one takes none
+        void child('kid', 'k')
+      },
+    },
+  }),
+  stateIn<{ here: {}; peers: {}; views: {} }>()<Starting, E, A>()({
+    ...starting,
+    starts: (start) => ({
+      kid: start({ state: kidState }),
+      kids: start({ each: 'ids', state: kidState }),
+      loud: start({ state: loudState }),
+      quiet: start({ state: quietState }),
+    }),
+    on: {
+      GO: (_event, { child, tell }) => {
+        const one: Started = child(anyName)
+        const each: Started = child(anyName, 'k')
+        tell(each, { type: 'ANYTHING' })
+        const typed: IsAny<typeof one> = false
+        void typed
+        // @ts-expect-error a key is text
+        void child(anyName, 5)
+      },
+    },
+  }),
+  // Where the shape names what it starts by an index signature, any text is one of them, of the kind it declares
+  state<{ data: { ids: readonly string[] }; starts: Record<string, typeof kidState> }, E, A>()({
+    data: { ids: [] },
+    starts: (start) => ({ kid: start({ state: kidState }) }),
+    on: {
+      GO: (_event, { child }) => {
+        void child(text)
+        void child(anyName)
+        // @ts-expect-error so one that is one takes no key
+        void child(text, 'k')
+        // @ts-expect-error nor where the name is typed any
+        void child(anyName, 'k')
+      },
+    },
+  }),
+  state<{ data: { ids: readonly string[] }; starts: Record<string, Each<typeof kidState>> }, E, A>()({
+    data: { ids: [] },
+    starts: (start) => ({ kids: start({ each: 'ids', state: kidState }) }),
+    on: {
+      GO: (_event, { child }) => {
+        void child(text, 'k')
+        void child(anyName, 'k')
+        // @ts-expect-error and one for each key needs its key
+        void child(text)
+      },
+    },
+  }),
+]
+
 // What is told a state this one started, and what its work asks of it, outside a net as in one
 // holds: door.children-typed
 export const reachingOutside = [

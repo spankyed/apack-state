@@ -32,8 +32,11 @@ export const named = [
 ]
 
 const above = useState('parent')
+/** A name typed `any`, which may be any name the shape says it starts. */
+declare const anyName: any
 const kid = useState(() => above.child('kid', 'key'))
 // holds: handle.component-reads-and-sends
+// holds: door.children-typed
 export const started = [
   kid.send({ type: 'INC' }),
   useState(() => above.child('one')).send({ type: 'INC' }),
@@ -43,6 +46,11 @@ export const started = [
   above.child('one', 'key'),
   // @ts-expect-error a name the state does not start
   above.child('nobody'),
+  // A name typed any may be any it starts, and is given a key or none
+  above.child(anyName),
+  above.child(anyName, 'key'),
+  // @ts-expect-error a key is text
+  above.child(anyName, 5),
   // @ts-expect-error a state another started may not be running
   kid.state.value.data.n,
   kid.state.value?.data.n satisfies number | undefined,
