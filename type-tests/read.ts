@@ -281,6 +281,17 @@ export const undeclared = [
   () => void (loose.p.x = 1),
 ]
 
+// A plain object whose fields may all be left out is frozen as any other is, and a field typed `object`, which has no
+// field to assign, is still taken where an object is
+declare const optional: Read<{ p: { x?: number }; o: object }>
+// holds: data.read-only-through
+export const leftOut = [
+  // @ts-expect-error a field that may be left out is not assigned either
+  () => void (optional.p.x = 1),
+  (): number | undefined => optional.p.x,
+  (): object => optional.o,
+]
+
 /** Whether two types are one, rather than each assignable to the other. */
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 
