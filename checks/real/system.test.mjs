@@ -323,7 +323,6 @@ for (const [name, kernel] of kernels) {
     await sleep(10)
     equal(defects, [], 'nothing is reported while the work runs')
     sys.send(s, { type: 'LET_GO' })
-    while (defects.length === 0) await sleep(2)
     await sys.settled()
     equal(defects.length, 1, defects.join('; '))
     ok(/the work of lock failed outside its outcome: could not unlock/.test(String(defects[0])), String(defects[0]))
