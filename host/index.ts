@@ -472,7 +472,7 @@ export const host = (ports: Ports): Host => {
       for (const settles of table.values()) for (const settle of settles) settle([])
       table.clear()
     }
-    deliveries.clear()
+    // Each open ask was ended above, which let its delivery go; the work it began is let go here
     working.clear()
     batches.clear()
     for (const waiter of leaving.splice(0)) released(waiter)

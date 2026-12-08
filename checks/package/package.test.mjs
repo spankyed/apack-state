@@ -3,8 +3,11 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, rejects, throws } from 'node:assert'
 import { spawn } from 'node:child_process'
+import { setImmediate as turn } from 'node:timers/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
 import { defined, given, isRefusal, state, system, windowFrame, within } from '../../package/index.ts'
 import { connect, defectGuard, fromEvents, manualClock, waitFor } from '../../package/testing.ts'
@@ -221,9 +224,12 @@ test('a wait settles when the state is so, and listens no longer', async () => {
   sys.send(s, { type: 'INC' })
   equal((await at2).data.n, 2, 'and settles when it comes to be so')
   equal(listening.size, 0, 'and listens no more')
-  const gone = waitFor(watched, sys.at('nowhere'), () => true)
-  sys.start('nowhere', counter)
-  equal((await gone).data.n, 0, 'a state that does not run yet is waited for')
+  await rejects(
+    waitFor(watched, sys.at('nowhere'), () => true),
+    /nowhere was waited for, and it is not running/,
+    'a state that does not run yet is not waited for: the wait is given up at once',
+  )
+  equal(listening.size, 0, 'having never listened')
   sys.close()
 })
 
@@ -390,7 +396,7 @@ test('what is sent settles once its step has left, so what is read after it is t
 })
 
 // holds: package.wait-ends
-test('a wait is given up when its state stops, its system closes, its signal aborts or its steps run out', async () => {
+test('a wait is given up when its state is not running or stops, its system closes, its signal aborts or its steps run out', async () => {
   const made = system()
   const { sys, held } = counted(made)
   const s = made.start('s', counter)
@@ -400,13 +406,19 @@ test('a wait is given up when its state stops, its system closes, its signal abo
   await made.stop(s)
   await rejects(stops, /s was waited for, and it stopped/, 'a state that ran and stops gives it up')
   none()
+  await rejects(
+    waitFor(sys, s, () => true),
+    /s was waited for, and it is not running/,
+    'as a state not running as the wait begins does, at once',
+  )
+  none()
 
   made.start('s', counter)
   const bounded = waitFor(sys, s, (shown) => shown.data.n === 5, { steps: 2 })
   await made.send(s, { type: 'INC' })
   equal(held.subscribe, 1, 'one step of two has left, and it goes on')
   await made.send(s, { type: 'INC' })
-  await rejects(bounded, /2 step\(s\) left with it not so/, 'and once the second has, it is given up')
+  await rejects(bounded, /2 step\(s\) of it left with it not so/, 'and once the second has, it is given up')
   none()
   await rejects(
     waitFor(sys, s, () => false, { steps: 0 }),
@@ -414,6 +426,12 @@ test('a wait is given up when its state stops, its system closes, its signal abo
     'no steps at all is now or never',
   )
   equal((await waitFor(sys, s, (shown) => shown.data.n === 2, { steps: 0 })).data.n, 2, 'and now is enough')
+  const other = made.start('other', counter)
+  const own = waitFor(sys, s, (shown) => shown.data.n === 3, { steps: 1 })
+  await made.send(other, { type: 'INC' })
+  await made.send(other, { type: 'INC' })
+  await made.send(s, { type: 'INC' })
+  equal((await own).data.n, 3, 'the steps it is bounded by are its state’s own: another state’s do not count')
   for (const steps of [-1, 1.5, Number.NaN]) {
     await rejects(
       waitFor(sys, s, () => true, { steps }),
@@ -424,7 +442,7 @@ test('a wait is given up when its state stops, its system closes, its signal abo
   none()
 
   const thrown = waitFor(sys, s, (shown) => {
-    if (shown.data.n === 3) throw new Error('it broke')
+    if (shown.data.n === 4) throw new Error('it broke')
     return false
   })
   await made.send(s, { type: 'INC' })
@@ -464,6 +482,78 @@ test('a wait narrows what it settles with to what its test says', async () => {
   const shown = await waitFor(sys, s, (value) => value.data.n === 0)
   equal(shown.data.n, 0)
   sys.close()
+})
+
+/** Collects what nothing holds, and says how many of `refs` something still holds. */
+const stillHeld = async (refs) => {
+  v8.setFlagsFromString('--expose-gc')
+  const gc = vm.runInNewContext('gc')
+  // A WeakRef keeps what it was made for until the turn it was made in ends, so collect over a few turns
+  for (let i = 0; i < 3; i++) {
+    await turn()
+    gc()
+  }
+  return refs.filter((ref) => ref.deref() !== undefined).length
+}
+
+/** An answer that is done at once, or never, after reporting once what it was asked, each report kept by `made`. */
+const saving = (forever, made) =>
+  state()({
+    data: {},
+    answers: (answer) => ({
+      SAVE: answer('SAVE', {
+        prepare: (args) => args,
+        work: (args, { progress }) => {
+          progress(made({ args }))
+          return forever ? new Promise(() => {}) : Promise.resolve(args)
+        },
+        done: (outcome) => outcome.value,
+      }),
+    }),
+  })
+
+// holds: host.keeps-nothing-for-what-ended
+test('the host keeps nothing for what has ended: the delivery of an answered ask, nor anything once it closes', async () => {
+  const deliveries = []
+  const updates = []
+  /** Asks under a delivery made here, so that only the system and the ask can hold it. */
+  const asked = (sys, s, n) => {
+    const delivery = { window: n }
+    deliveries.push(new WeakRef(delivery))
+    return sys.ask(s, 'SAVE', n, undefined, { delivery })
+  }
+
+  const answering = system({ clock: manualClock(), deliver: (_delivery, run) => run() })
+  const s = answering.start(
+    's',
+    saving(false, (update) => update),
+  )
+  for (let n = 0; n < 10; n++) await asked(answering, s, n)
+  await answering.settled()
+  equal(await stillHeld(deliveries), 0, 'an ask answered and its work settled, nothing of its delivery is kept')
+  equal(answering.closed(), false, 'while the system that answered it runs on')
+  answering.close()
+  deliveries.length = 0
+
+  const framed = system({
+    clock: manualClock(),
+    deliver: (_delivery, run) => run(),
+    frame: () => {},
+  })
+  const working = framed.start(
+    's',
+    saving(true, (update) => (updates.push(new WeakRef(update)), update)),
+  )
+  let asks = Array.from({ length: 10 }, (_, n) => asked(framed, working, n))
+  await turn()
+  equal(await stillHeld(deliveries), 10, 'work still running is done inside its delivery, which is kept for it')
+  equal(await stillHeld(updates), 10, 'and what it reported is gathered for a frame that has not come')
+  framed.close('the test is over')
+  await Promise.all(asks)
+  asks = []
+  equal(await stillHeld(deliveries), 0, 'once the system closes, no delivery is kept')
+  equal(await stillHeld(updates), 0, 'nor anything gathered for a frame')
+  equal(framed.closed(), true)
 })
 
 // holds: package.real-clock
@@ -824,6 +914,38 @@ test('runs of events drawn from a seed: each sent once the one before has left, 
     /: Run 2, from seed 6, failed after sending INC: the second$/,
     'each run is drawn from a seed of its own, which names it',
   )
+})
+
+// holds: package.from-events
+test('a run of events is the run a test makes by sending each once the step the one before began has left', async () => {
+  // Work that settles at once lands between two events only where each is sent once the one before has left
+  const working = state()({
+    data: { order: [], n: 0 },
+    on: { GO: (_event, { data }) => ({ data: { order: [...data.order, 'GO'], n: data.n + 1 } }) },
+    run: (run) =>
+      run({
+        args: (data) => data.n,
+        work: async (n) => n,
+        done: (outcome, { data }) => ({ data: { order: [...data.order, `done ${outcome.value}`] } }),
+      }),
+  })
+  let last = { order: [], sent: [] }
+  await fromEvents({
+    state: working,
+    events: { GO: () => ({ type: 'GO' }) },
+    always: (shown, sent) => void (last = { order: shown.data.order, sent: [...sent] }),
+    steps: 3,
+    runs: 1,
+    seed: 1,
+  })
+  const sys = system({ clock: manualClock() })
+  const s = sys.start('under test', working)
+  for (const event of last.sent) await sys.send(s, event)
+  await sys.settled()
+  const byHand = sys.read(s)?.data.order
+  sys.close()
+  ok(byHand.includes('done 0'), 'by hand, work lands between two events')
+  equal(last.order, byHand)
 })
 
 // holds: package.from-events-given

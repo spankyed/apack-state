@@ -640,6 +640,12 @@ export const CLAIMS = [
     needs: HOSTED,
   },
   {
+    id: 'host.keeps-nothing-for-what-ended',
+    says: 'The host keeps nothing for what has ended: once an ask is answered and its work has settled, nothing of its delivery is kept, and once the system closes, no delivery and nothing gathered for a frame is, while the system itself is still held.',
+    from: 'review of the runtime’s delivery and frames',
+    needs: PACKAGE,
+  },
+  {
     id: 'host.progress-once-a-frame',
     says: 'Given a frame, one is asked for at a time, and what each piece of work reports before it comes is one input, its updates in the order reported, taken when the frame comes; what settles hands over what it reported first, and what is aborted reports nothing more, what it had reported for the frame included. A frame that cannot be asked for is a fault, and what was reported is handed over at once. Without a frame, each update is an input of its own.',
     from: PARITY,
@@ -675,7 +681,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.wait-ends',
-    says: 'A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state it saw running stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed a state as it is bounded by have left with the test not holding. Once it has settled it holds nothing of the system’s or the signal’s.',
+    says: 'A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state is not running as it begins or stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed that state as it is bounded by have left with the test not holding; steps that changed only other states do not count. Once it has settled it holds nothing of the system’s or the signal’s.',
     from: PARITY,
     needs: PACKAGE,
   },

@@ -67,17 +67,17 @@ export interface WaitForOptions {
   /** Gives the wait up as it aborts, with its reason. */
   readonly signal?: Aborting
   /**
-   * How many steps that changed a state may leave with `is` not so before the wait is given up: a whole number, or
-   * `Infinity`, which is what it is without one.
+   * How many steps that changed the state waited for may leave with `is` not so before the wait is given up: a whole
+   * number, or `Infinity`, which is what it is without one. Steps that changed only other states do not count.
    */
   readonly steps?: number
 }
 
 /**
  * Settles with what the state shows once `is` says it is so: now, or when a step that changed a state has left.
- * It is given up, as a rejection that says why, when the state has run and stops, when the system closes, when
- * `is` throws, when the signal aborts, or once the steps it is bounded by have left. Once it has settled it holds
- * nothing of the system's or the signal's.
+ * It is given up, as a rejection that says why, when the state is not running as the wait begins, when it stops,
+ * when the system closes, when `is` throws, when the signal aborts, or once the steps it is bounded by have left.
+ * Once it has settled it holds nothing of the system's or the signal's.
  */
 export function waitFor<S extends Shape, V extends Shown<S>>(
   system: System,
@@ -107,8 +107,6 @@ export function waitFor<S extends Shape>(
       reject(signal.reason)
       return
     }
-    /** Whether the state was seen running, so that reading nothing there now is its having stopped. */
-    let ran = false
     let left = steps
     let over = false
     const stops: (() => void)[] = []
@@ -118,7 +116,8 @@ export function waitFor<S extends Shape>(
       settle()
     }
     const giveUp = (why: string): void => end(() => reject(new Error(`${of.ref} was waited for, and ${why}`)))
-    const look = (stepped: boolean): void => {
+    /** Looks at the state: as the wait begins, or once a step that changed the states `changed` names has left. */
+    const look = (changed?: readonly string[]): void => {
       let shown: Shown<S> | undefined
       try {
         shown = system.read(of)
@@ -131,15 +130,14 @@ export function waitFor<S extends Shape>(
         end(() => reject(error))
         return
       }
-      if (shown !== undefined) ran = true
-      else if (ran) return giveUp('it stopped')
       if (system.closed()) return giveUp('the system has closed')
-      if (stepped) left -= 1
-      if (left <= 0) giveUp(`${steps} step(s) left with it not so`)
+      if (shown === undefined) return giveUp(changed === undefined ? 'it is not running' : 'it stopped')
+      if (changed?.includes(of.ref) === true) left -= 1
+      if (left <= 0) giveUp(`${steps} step(s) of it left with it not so`)
     }
-    look(false)
+    look()
     if (over) return
-    stops.push(system.subscribe(() => look(true)))
+    stops.push(system.subscribe((changed) => look(changed)))
     if (over) return
     stops.push(system.onClose((why) => giveUp(`the system closed: ${why}`)))
     if (signal === undefined || over) return

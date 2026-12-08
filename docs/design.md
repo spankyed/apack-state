@@ -201,11 +201,14 @@ What a system adds for a program, each held by a claim:
   `afterTransact`; the queue in its window shell is the code this makes unnecessary.
 - **The package's `system` runs on the real clock unless given one.** The runtime layer is compiled against no
   platform, so `runtime(kernel)` keeps requiring a clock; the package, which runs on one, gives it.
-- **A test waits for a state, bounded.** `waitFor` is given up when the state stops, the system closes, a signal
-  aborts or a number of steps pass, so a test is not left waiting for its own deadline. `fromEvents` sends a
-  state runs of events drawn from a seed, each once the one before has left, and holds what must hold after each.
-  It runs one order: the package does not see `@apackdev/orderings`, which a test that wants every order uses on
-  the simulated host.
+- **A test waits for a state, bounded.** `waitFor` is given up at once when the state is not running, as legacy's
+  was, and later when it stops, the system closes, a signal aborts or a number of that state's own steps pass, so
+  a test is not left waiting for its own deadline and how busy other states are does not decide it. A wait begun
+  before its state starts is given up, since it could not tell a state not yet started from one that has stopped.
+  `fromEvents` sends a state runs of events drawn from a seed, each once the step the one before began has left,
+  so work that settles at once lands between two events, and holds what must hold after each. It runs that one
+  order: the package does not see `@apackdev/orderings`, which a test that wants every order uses on the
+  simulated host.
 - **A component's template is checked.** `type-tests/vue-templates` is a component as the app writes one, and
   vue-tsc refuses each line marked as an error. vue-tsc reads a template through the compiler's JavaScript API,
   which TypeScript 7 does not have, so it runs on TypeScript 6, installed beside it (`tools/templates.mjs`).
