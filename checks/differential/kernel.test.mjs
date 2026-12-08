@@ -445,6 +445,7 @@ const kid = define({
 // holds: reconcile.kept-identity
 // holds: reconcile.args-that-throw
 // holds: reconcile.circle-refused
+// holds: reconcile.circle-kept
 const host = define({
   data: { n: 0, plan: null, want: null, bad: false },
   initial: 'out',

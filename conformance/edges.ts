@@ -500,12 +500,18 @@ export const edges: readonly Case[] = [
       equal(asked(Number.NaN, Number.NaN), [], 'and one that is no number, and then no number, has not')
       equal(asked(1, 1), [], 'as one that holds what it held has not')
 
-      /** What a delivery that sets the field it is asked from to `to` is handled as. */
+      /** What a delivery that sets the field it is asked from, and its args give, to `to` is handled as. */
       const delivered = (one: number, to: number): string[] => {
         const state = define({
           data: { x: one },
           follows: {
-            rows: { feature: 'f', view: 'v', from: ['x'], updated: () => ({ data: { x: to } }) },
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['x'],
+              args: (data) => ({ x: data['x'] }),
+              updated: () => ({ data: { x: to } }),
+            },
           },
         })
         const b = bench(kernel)

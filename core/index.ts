@@ -2781,7 +2781,32 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
   }
 }
 
-/** Runs the handler of something a declaration has live. One that sets a field it is asked from is a circle. */
+/**
+ * Whether the data as it is now asks a declaration again under the key `live` is under: its `each` still gives that
+ * key, and its `args` gives something to ask for, and not what `live` was asked with. A key that is gone, args that
+ * ask for nothing or for the same, and an `each` or `args` that throws ask nothing again here; what throws is the
+ * defect of asking it, which reports it.
+ */
+const asksAgain = (w: Working, d: Decl, live: Live): boolean => {
+  const { r, declaration } = declarationOf(w, d)
+  const data = visible(r, d.depth)
+  const { each } = declaration.declared
+  try {
+    if (each !== undefined) {
+      const keys: unknown = each(data)
+      if (!Array.isArray(keys) || !keys.includes(live.key)) return false
+    }
+    const item = askFor(declaration, data, live.key)
+    return item !== undefined && !same(item.args, live.args)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Runs the handler of something a declaration has live. One whose change asks that declaration again under its own
+ * key, by setting a field it is asked from while its state stays, is a circle.
+ */
 const deliver = (
   w: Working,
   place: number,
@@ -2791,7 +2816,8 @@ const deliver = (
   call: (scope: KeyedScope) => Next | void,
 ): void => {
   const d = must(get(w.s.decls, place))
-  const { key } = must(get(d.live, id))
+  const live = must(get(d.live, id))
+  const { key } = live
   const { r, level, declaration, where } = declarationOf(w, d)
   const { from, name } = declaration
   const record = { ref: d.ref, kind, name, ...(since === undefined ? {} : { since }) } as const
@@ -2808,6 +2834,7 @@ const deliver = (
       const after = get(w.s.running, d.ref)
       if (after === undefined || after.levels[d.depth]?.entry !== level.entry) return
       if (from.every((field) => Object.is(after.data[field], r.data[field]))) return
+      if (!asksAgain(w, d, live)) return
       circle = true
       throw new Refused(
         `it set a field its ${declaration.kind} ${name} is asked from, which would ask it again without end`,

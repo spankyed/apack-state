@@ -1,6 +1,6 @@
 // What a state declares under `starts`, `follows` and `loads` follows from its data: asked when the state is
 // entered and when a field it is asked from is set to another value, begun and ended by the kernel.
-import { define, given, type AnyEvent, type Data, type Def, type Output } from '../contract/index.ts'
+import { define, given, type AnyEvent, type Data, type Def, type Follows, type Output } from '../contract/index.ts'
 import { bench, logOf, of, only, type Bench, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
 
@@ -924,6 +924,170 @@ export const reconcile: readonly Case[] = [
         [handledOf(moved), c.read('m')],
         [['updated m rows ok'], { at: 'b', data: { page: 2 }, pending: {}, armed: {} }],
         'a delivery that leaves the state that declares it asks nothing again, so it is no circle',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-kept
+  {
+    name: 'a delivery whose change asks its own declaration nothing again is kept, and is no circle',
+    run: (kernel) => {
+      /**
+       * A state that follows a view asked from `x` as `declared` says, with the fields `data`; what the rows it is
+       * handed are handled as, the data after, the follows the step began and ended, and its defects.
+       */
+      const once = (data: Data, declared: Omit<Follows, 'feature' | 'view'>, on: Def['on'] = {}) => {
+        const b = bench(kernel)
+        const follows = { rows: { feature: 'f', view: 'v', ...declared } }
+        const started = b.start('s', define({ data, follows, on }))
+        const follow = of(started, 'follow')[0]?.follow ?? -1
+        const out = b.step({ kind: 'view', follow, rows: 'rows' })
+        return {
+          handled: handledOf(out),
+          data: b.read('s')?.data,
+          follows: of(out, 'follow').length,
+          unfollows: of(out, 'unfollow').length,
+          defects: of(out, 'defect').length,
+        }
+      }
+      const byX = (data: Data): unknown => (data['x'] === null || data['x'] === undefined ? null : { x: data['x'] })
+      equal(
+        once({ x: 1 }, { from: ['x'], args: byX, updated: () => ({ data: { x: null } }) }),
+        { handled: ['updated s rows ok'], data: { x: null }, follows: 0, unfollows: 1, defects: 0 },
+        'one that clears the field to `null`, for which args asks for nothing, is kept, and what it followed is ended',
+      )
+      equal(
+        once({ x: 1 }, { from: ['x'], args: byX, updated: () => ({ data: { x: undefined } }) }),
+        { handled: ['updated s rows ok'], data: { x: undefined }, follows: 0, unfollows: 1, defects: 0 },
+        'and to `undefined`',
+      )
+      equal(
+        once(
+          { x: 1 },
+          { from: ['x'], args: (data) => (data['x'] as number) > 0 && {}, updated: () => ({ data: { x: 0 } }) },
+        ),
+        { handled: ['updated s rows ok'], data: { x: 0 }, follows: 0, unfollows: 1, defects: 0 },
+        'and one that sets it to a value args gives `false` for',
+      )
+      equal(
+        once(
+          { x: 1 },
+          { from: ['x'], args: (data) => ({ some: (data['x'] as number) > 0 }), updated: () => ({ data: { x: 2 } }) },
+        ),
+        { handled: ['updated s rows ok'], data: { x: 2 }, follows: 0, unfollows: 0, defects: 0 },
+        'one after which args gives what it gave asks nothing again, so it is kept and what it follows goes on',
+      )
+      equal(
+        once({ x: 1 }, { from: ['x'], updated: () => ({ data: { x: 2 } }) }),
+        { handled: ['updated s rows ok'], data: { x: 2 }, follows: 0, unfollows: 0, defects: 0 },
+        'as one with no args, which asks for the same whatever its fields hold',
+      )
+      equal(
+        once({ x: 1 }, { from: ['x'], args: (data) => ({ x: data['x'] }), updated: () => ({ data: { x: 2 } }) }),
+        { handled: ['updated s rows refused'], data: { x: 1 }, follows: 0, unfollows: 1, defects: 1 },
+        'one after which args gives something else would ask it again, and is refused as a circle',
+      )
+      equal(
+        once(
+          { x: 1 },
+          {
+            from: ['x'],
+            args: (data) => {
+              if (data['x'] === 2) throw new Error('two')
+              return { x: data['x'] }
+            },
+            updated: () => ({ data: { x: 2 } }),
+          },
+        ),
+        { handled: ['updated s rows ok'], data: { x: 2 }, follows: 0, unfollows: 0, defects: 1 },
+        'one after which args throws asks nothing: it is kept, and the defect is asking it, which goes on as it was',
+      )
+      equal(
+        once(
+          { x: 1 },
+          { from: ['x'], args: (data) => ({ x: data['x'] }), updated: (_rows, { raise }) => raise({ type: 'X' }) },
+          { X: () => ({ data: { x: 2 } }) },
+        ),
+        { handled: ['updated s rows ok', 'event s X ok'], data: { x: 2 }, follows: 1, unfollows: 1, defects: 0 },
+        'and what its handler raises is no delivery: what that sets asks it again, and no circle',
+      )
+
+      /**
+       * A state that follows a view for each of its `keys`, asked from `x`, as `declared` says; what the rows its
+       * key `a` is handed are handled as, the keys after, and what the step began and ended, by key.
+       */
+      const keyed = (declared: Omit<Follows, 'feature' | 'view' | 'each' | 'from'>) => {
+        const b = bench(kernel)
+        const follows = { rows: { feature: 'f', view: 'v', each: keysOf, from: ['keys', 'x'], ...declared } }
+        const started = b.start('s', define({ data: { keys: ['a', 'b'], x: 1 }, follows }))
+        const ids = new Map(of(started, 'follow').map((follow) => [follow.follow, follow.args]))
+        const [follow] = of(started, 'follow')
+        const out = b.step({ kind: 'view', follow: follow?.follow ?? -1, rows: 'rows' })
+        return {
+          handled: handledOf(out),
+          keys: b.read('s')?.data['keys'],
+          follows: of(out, 'follow').map((one) => one.args),
+          unfollows: of(out, 'unfollow').map((one) => ids.get(one.follow)),
+        }
+      }
+      equal(
+        keyed({ args: (_data, key) => ({ key }), updated: () => ({ data: { keys: ['b'] } }) }),
+        { handled: ['updated s rows ok'], keys: ['b'], follows: [], unfollows: [{ key: 'a' }] },
+        'for each key: one that drops its own key is kept, and what that key followed is ended',
+      )
+      equal(
+        keyed({ args: (_data, key) => ({ key }), updated: () => ({ data: { keys: ['a', 'b', 'c'] } }) }),
+        { handled: ['updated s rows ok'], keys: ['a', 'b', 'c'], follows: [{ key: 'c' }], unfollows: [] },
+        'one that adds a key is kept, and the key added is followed',
+      )
+      equal(
+        keyed({
+          args: (data, key) => (key === 'a' ? { key } : { key, x: data['x'] }),
+          updated: () => ({ data: { x: 2 } }),
+        }),
+        {
+          handled: ['updated s rows ok'],
+          keys: ['a', 'b'],
+          follows: [{ key: 'b', x: 2 }],
+          unfollows: [{ key: 'b', x: 1 }],
+        },
+        'one that asks another key again and not its own is kept, and that key is asked again',
+      )
+      equal(
+        keyed({ args: (data, key) => ({ key, x: data['x'] }), updated: () => ({ data: { x: 2 } }) }),
+        {
+          handled: ['updated s rows refused'],
+          keys: ['a', 'b'],
+          follows: [],
+          unfollows: [
+            { key: 'a', x: 1 },
+            { key: 'b', x: 1 },
+          ],
+        },
+        'one that asks its own key again is refused as a circle, and its declaration asks nothing more',
+      )
+
+      // A start delivers nothing: what its state reports is an event of its starter's, which may start it anew
+      const reporter: Def = { data: { id: given }, setup: ({ report }) => report({ type: 'X' }) }
+      const parent = define({
+        data: { x: 1 },
+        starts: {
+          kid: {
+            from: ['x'],
+            args: (data) => ({ id: String(data['x']) }),
+            state: reporter,
+          },
+        },
+        internal: {
+          X: (_event, { data }) => ((data['x'] as number) < 3 ? { data: { x: (data['x'] as number) + 1 } } : undefined),
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', parent)
+      equal(
+        [of(started, 'defect').length, b.read('s')?.data['x'], b.read('s/kid')?.data['id']],
+        [0, 3, '3'],
+        'a started state that reports what sets the field it is asked from is started anew, and is no circle',
       )
     },
   },

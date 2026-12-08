@@ -552,7 +552,7 @@ const leavesAsWritten = (
  * Whether an expression is given a value where it is: the left of an assignment, counted up or down, or named in the
  * pattern of a destructuring assignment or of the head of a `for ... of` or `for ... in`.
  */
-const isWritten = (ts: TsModule, node: TS.Node): boolean => {
+export const isWritten = (ts: TsModule, node: TS.Node): boolean => {
   let top = node
   while (
     top.parent &&
