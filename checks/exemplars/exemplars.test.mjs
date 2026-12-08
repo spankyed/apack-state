@@ -3,6 +3,7 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
+import { define } from '../../contract/index.ts'
 import { state, stateIn } from '../../door/index.ts'
 import { host } from '../../exemplars/host.ts'
 import { exemplars } from '../../exemplars/index.ts'
@@ -48,18 +49,19 @@ test('the host the exemplars run on asks a name of a net as a root, which a stat
 test('the host the exemplars run on refuses a root that is no text, and asks a peer before a root', async () => {
   const h = host(reference, undefined, { svc: () => 'peer' })
   h.start('b', state()({ data: {}, answers: { GET: () => 'root' } }))
+  // Not made by the door, so what work asks reaches the host as it was written
   const asking = (to) =>
-    state()({
+    define({
       data: { got: null },
-      loads: (load) => ({
-        got: load({
+      loads: {
+        got: {
           work: async (_input, { ask }) => {
             const asked = await ask(to, 'GET', undefined)
             return asked.ok ? asked.value : asked.failure.kind
           },
           done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.message } }),
-        }),
-      }),
+        },
+      },
     })
   h.start('bad', asking({ root: 5 }))
   h.start('both', asking({ peer: 'svc', root: 'b' }))

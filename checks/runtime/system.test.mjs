@@ -392,20 +392,43 @@ for (const [name, kernel] of kernels) {
       'a peer that is told never answers',
     )
     equal(asked.length, before, 'and no system is asked for it')
+    // What a definition the door did not make asks is handed to the host as it is, so these read the host's reading
+    const asIs = (to) =>
+      define({
+        data: { got: null },
+        loads: {
+          got: {
+            work: (_input, { ask }) => ask(to, 'GET', { n: 1 }),
+            done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.message } }),
+          },
+        },
+      })
     for (const nobody of [{ peer: 5 }, {}, null, 5, { root: 5 }, { peer: 5, root: 's' }]) {
-      const said = await got(`bad ${JSON.stringify(nobody)}`, page(nobody))
-      ok(
-        String(said).includes('neither a name, a peer nor a root'),
-        `work that asks ${JSON.stringify(nobody)} has failed`,
-      )
+      for (const [how, made] of [
+        ['by the door', page],
+        ['as it is', asIs],
+      ]) {
+        const said = await got(`bad ${how} ${JSON.stringify(nobody)}`, made(nobody))
+        ok(
+          String(said).includes('neither a name, a peer nor a root'),
+          `work that asks ${JSON.stringify(nobody)} ${how} has failed`,
+        )
+      }
     }
-    // A root's address is read once, so one that reads as text and then as something else is the text it read as
-    let reads = 0
-    const shifting = Object.defineProperty({}, 'root', { get: () => (reads++ === 0 ? 's' : 5), enumerable: true })
+    // A peer, and a root, is read once, so one that reads as text and then as something else is the text it read as
+    const shifting = (field, first) => {
+      let reads = 0
+      return Object.defineProperty({}, field, { get: () => (reads++ === 0 ? first : 5), enumerable: true })
+    }
     equal(
-      (await got('shifting', page(shifting))).failure?.kind,
+      (await got('shifting root', asIs(shifting('root', 's')))).failure?.kind,
       'unavailable',
       'a root read once is asked at the address it read as, where nothing runs',
+    )
+    equal(
+      (await got('shifting peer', asIs(shifting('peer', 'nobody')))).failure?.kind,
+      'unavailable',
+      'and a peer read once is asked by the name it read as, which nothing runs under',
     )
     // The door reads what `child` gives as the address it holds, with or without a net, and nothing runs at `s`
     equal((await got('started', page({ started: 's' }))).failure?.kind, 'unavailable', 'it asks the address it holds')
