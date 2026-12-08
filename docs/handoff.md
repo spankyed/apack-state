@@ -45,9 +45,9 @@ Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mj
 input by input, `gate.test.mjs` the two gates, and `host.test.mjs` the simulated host under every order. Each mark
 there was placed with a mutant of `core/` or of the host that only its check kills.
 
-Stage 6 lists nothing because no kind of evidence is needed at stage 6: the kinds are needed at stages 1 to 5, so
-`npm run gate -- 6` is the needs of stages 1 to 5 again. apack's move is not a claim of this ledger and nothing here
-can hold it; it is the pull request left for the owner, below, and its evidence is apack's own chain.
+Stage 6's own needs are the graph analyser's claims, each held by a case of `checks/graph/` (the kind `graph`); the
+rest of `npm run gate -- 6` is the needs of stages 1 to 5 again. apack's move is not a claim of this ledger and nothing
+here can hold it; it is the pull request left for the owner, below, and its evidence is apack's own chain.
 
 ## What is left
 

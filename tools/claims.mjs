@@ -676,7 +676,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.ask-cycles',
-    says: 'Composed, a cycle of asks between systems is a defect that names each ask in it where it is written. Asks that meet without a cycle are not one, and nor is a cycle through a state that cannot be entered.',
+    says: 'Composed, a cycle of asks between systems is a defect that names each ask in it, from the first in order of their names, and is said where that ask is written, however the cycle is come into. Asks that meet without a cycle are not one, and nor is a cycle through a state that cannot be entered.',
     from: GRAPH,
     needs: ANALYSED,
   },

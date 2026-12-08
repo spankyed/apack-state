@@ -17,7 +17,7 @@ await run([
     'detects 2-hop and 3-hop cross-system ask cycles with exact locations while accepting non-cyclic diamonds',
     () => {
       // 1. 2-hop cycle: alpha.SYNC -> beta.REFRESH -> alpha.SYNC
-      const twoHopSource = `
+      const twoHop = graphsIn(`
         type Net = {
           here: {
             alpha: { events: never; asks: { SYNC: { args: {}; answer: string } } }
@@ -49,21 +49,59 @@ await run([
             }),
           }),
         })
-      `
-      const twoHop = graphsIn(twoHopSource)
+      `)
       const composed2 = composeGraphs(twoHop)
       strictEqual(composed2.findings.length, 1)
       strictEqual(composed2.findings[0]!.kind, 'defect')
       strictEqual(composed2.findings[0]!.message, 'ask cycle: alpha.SYNC -> beta.REFRESH -> alpha.SYNC')
-      // Where the cycle is said is the ask it names first, alpha's of beta, whichever state the search began at.
-      written(twoHopSource, {}, (file) => {
-        const read = analyseGraphs([file], { tsconfig }).get(file)!
-        for (const order of [read, [...read].reverse()]) {
-          const [finding] = composeGraphs(order).findings
-          const line = readFileSync(finding!.file, 'utf8').split('\n')[finding!.line - 1]!
-          strictEqual(line.slice(finding!.column - 1).startsWith("ask('beta', 'REFRESH', {})"), true, line)
+      // A cycle is said at the ask it names first, even where the search comes into it at another: a asks c, which
+      // is in the cycle b.B -> c.C -> b.B and is reached before b.
+      const asker = (name: string, ask: string, to: string, theirs: string) => `
+        export const ${name} = net<{}, never, Net['here']['${name}']['asks']>()({
+          answers: (answer) => ({
+            ${ask}: answer('${ask}', {
+              work: async (_: {}, { ask }) => {
+                const r = await ask('${to}', '${theirs}', {})
+                return r.ok ? r.value : 'err'
+              },
+              done: (outcome) => (outcome.ok ? outcome.value : 'err'),
+            }),
+          }),
+        })`
+      written(
+        `
+        type Net = {
+          here: {
+            a: { events: never; asks: { A: { args: {}; answer: string } } }
+            b: { events: never; asks: { B: { args: {}; answer: string } } }
+            c: { events: never; asks: { C: { args: {}; answer: string } } }
+          }
+          peers: {}
+          views: {}
         }
-      })
+        const net = stateIn<Net>()
+        ${asker('a', 'A', 'c', 'C')}
+        ${asker('b', 'B', 'c', 'C')}
+        ${asker('c', 'C', 'b', 'B')}
+      `,
+        {},
+        (file) => {
+          const findings = composeGraphs(analyseGraphs([file], { tsconfig }).get(file)!).findings
+          deepStrictEqual(
+            findings.map((f) => f.message),
+            ['ask cycle: b.B -> c.C -> b.B'],
+          )
+          const lines = readFileSync(file, 'utf8').split('\n').slice(0, findings[0]!.line)
+          strictEqual(lines.at(-1)!.slice(findings[0]!.column - 1), "ask('c', 'C', {})")
+          strictEqual(
+            lines
+              .findLast((line) => line.includes('export const'))!
+              .trim()
+              .split(' ')[2],
+            'b',
+          )
+        },
+      )
       ok(composed2.text.includes('alpha -> beta (ask REFRESH)'))
       ok(composed2.text.includes('beta -> alpha (ask SYNC)'))
 
@@ -463,6 +501,7 @@ await run([
       deepStrictEqual(dynComposed.findings, [])
     },
   ],
+  // holds: graph.ask-cycles
   [
     'skips unreachable ask cycles, accepts StateGraph[] arrays, self-loops, scoped suffix resolution, object-form refuses, and closed missing endpoints on registered targets',
     () => {
