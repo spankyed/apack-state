@@ -739,7 +739,7 @@ test('what a store runs once a step has committed sends in its turn: after that 
 })
 
 // holds: package.called-unbound
-test('every function a program gives the system or the testing kit is called unbound', async () => {
+test('every function a program gives the system or the testing kit is called unbound, a peer that is a function among them', async () => {
   const seen = {}
   /** A function that says whether it was called with a `this`, under its name. */
   const see = (what, does = () => {}) =>
@@ -754,17 +754,12 @@ test('every function a program gives the system or the testing kit is called unb
   })
   sys.onClose(see('onClose'))
   sys.peer('log', see('peer'))
-  sys.peer('window', { tell: see('port tell') })
   const s = sys.start(
     's',
     state()({
       data: { n: 0 },
       on: {
-        INC: (_event, { data, tell }) => (
-          tell({ peer: 'log' }, { type: 'LINE' }),
-          tell({ peer: 'window' }, { type: 'HELLO' }),
-          { data: { n: data.n + 1 } }
-        ),
+        INC: (_event, { data, tell }) => (tell({ peer: 'log' }, { type: 'LINE' }), { data: { n: data.n + 1 } }),
       },
       answers: (answer) => ({
         SAVE: answer('SAVE', {
@@ -810,7 +805,6 @@ test('every function a program gives the system or the testing kit is called unb
         'frame',
         'onClose',
         'peer',
-        'port tell',
         'waitFor is',
         'maker',
         'around',

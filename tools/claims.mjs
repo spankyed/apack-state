@@ -862,9 +862,9 @@ export const CLAIMS = [
   },
   {
     id: 'package.called-unbound',
-    says: 'Every function a program gives the system or the testing kit is called unbound and typed `this: void`, so one that declares a `this` does not compile: what a step is run inside and the frame, a peer and a port’s `tell`, what is told the system closed, what a wait asks of a state, how a run makes its events, what it is set up with and what holds after each step, and what a window gives a frame. What a run has sent is handed over read.',
+    says: 'Every function a program gives the system or the testing kit is called unbound and typed `this: void`, so one that declares a `this` does not compile: what a step is run inside and the frame, a peer that is a function, what is told the system closed, what a wait asks of a state, how a run makes its events, what it is set up with and what holds after each step, and what a window gives a frame. What a run has sent is handed over read. A port is an object, and its members are called as its methods, by `peer` and `attach` alike, on either kernel: a port written as a class is a port to both.',
     from: 'the door’s rule for what a definition gives, held of what a program gives the system',
-    needs: { ...PACKAGE, ...PACKAGE_TYPES },
+    needs: { ...PACKAGE, ...PACKAGE_TYPES, real: 5 },
   },
   {
     id: 'package.typed-system-is-a-system',

@@ -2,7 +2,7 @@
 // `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
 import { state } from '../door/index.ts'
-import { address, system, windowFrame, type System } from '../package/index.ts'
+import { address, system, windowFrame, type Port, type System } from '../package/index.ts'
 import { connect, fromEvents, waitFor } from '../package/testing.ts'
 import type { Child } from '../package/vue.ts'
 
@@ -26,6 +26,22 @@ const window = system<App>()
 const untyped = system()
 const alone = system<Alone>()
 const empty = system<Empty>()
+
+/** A port written as a class, whose members read the port they are called on. */
+class Recorder {
+  readonly seen: string[] = []
+  tell(this: Recorder, to: string, event: { readonly type: string }): void {
+    this.seen.push(`${to} ${event.type}`)
+  }
+  ask(this: Recorder, to: string, name: string): () => void {
+    this.seen.push(`${to} ${name}`)
+    return () => {}
+  }
+  follow(this: Recorder, feature: string, view: string): () => void {
+    this.seen.push(`${feature} ${view}`)
+    return () => {}
+  }
+}
 
 // holds: package.typed-peers
 export const peers = [
@@ -54,12 +70,8 @@ export const peers = [
   typed.peer('audit', function (this: { n: number }) {
     void this.n
   }),
-  typed.peer('audit', {
-    // @ts-expect-error nor does a port's `tell`
-    tell(this: { n: number }) {
-      void this.n
-    },
-  }),
+  // A port is an object whose members are called as its methods, so one written as a class is a peer
+  typed.peer('audit', new Recorder()),
   // @ts-expect-error a net that says nothing of peers has none, and takes no peer
   alone.peer('runHistory', () => {}),
   // @ts-expect-error as one that declares none takes none
@@ -67,6 +79,13 @@ export const peers = [
   // A system held to no net takes any name, as a callback or a port
   untyped.peer('anything', (event) => event.type satisfies string),
   untyped.peer('anything', { tell: (name, event) => [name, event.type] }),
+]
+
+// holds: package.called-unbound
+export const ports = [
+  // A port written as a class is attached as it is, its members reading the port as `this`
+  untyped.attach(new Recorder()),
+  new Recorder() satisfies Port,
 ]
 
 // holds: package.typed-system-is-a-system

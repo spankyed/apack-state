@@ -192,9 +192,11 @@ What a system adds for a program, each held by a claim:
   takes any name. A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a
   net is a `System` for whatever takes one.
 - **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
-  step is run inside, the frame, a peer and a port's `tell`, what is told the system closed, and in the testing kit
+  step is run inside, the frame, a peer that is a function, what is told the system closed, and in the testing kit
   what a wait asks, how a run makes its events, what it is set up with and what holds after each step, and what a
-  window gives `windowFrame`. Each is typed `this: void` and called through a local.
+  window gives `windowFrame`. Each is typed `this: void` and called through a local. **A port is an object, not a
+  function**: `peer` and `attach` alike call its members as its methods, so a port written as a class is one, and
+  `Port`'s members declare no `this`.
 - **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
   for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
 - **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran

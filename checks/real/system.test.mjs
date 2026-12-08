@@ -342,6 +342,99 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  // holds: package.called-unbound
+  test(`${name}: a port is an object, and a peer and an attached system alike call its members as its methods`, async (t) => {
+    /** A port written as a class: each member reads what it keeps from the port it is called on. */
+    class Window {
+      told = []
+      asked = []
+      followed = []
+      tell(to, event, how) {
+        this.told.push([to, event.type, how?.origin?.system])
+      }
+      ask(to, name, args, _progress, done) {
+        this.asked.push([to, name, args])
+        queueMicrotask(() => done({ ok: true, value: this.asked.length }))
+        return () => {}
+      }
+      follow(feature, view, _args, rows) {
+        this.followed.push([feature, view])
+        queueMicrotask(() => rows(this.followed.length))
+        return () => {}
+      }
+    }
+    const defects = []
+    // A member called without its port throws, which is a fault, or a defect where a step saw it: the wait below ends
+    // on the first of either
+    const faulted = Promise.withResolvers()
+    const make = (side) =>
+      runtime(kernel)({
+        name: side,
+        clock,
+        transact: (run) => run(),
+        onDefect: (defect) => (defects.push(defect.message), faulted.reject(new Error(defect.message))),
+        onFault: (error, what) => faulted.reject(new Error(`a fault in ${what}`, { cause: error })),
+      })
+    const [peered, attached] = [make('peered'), make('attached')]
+    t.after(() => (peered.close(), attached.close()))
+    const [asPeer, asAttached] = [new Window(), new Window()]
+    peered.peer('window', asPeer)
+    attached.attach(asAttached)
+    const telling = { TELL: (_event, { tell }) => (tell({ peer: 'window' }, { type: 'HELLO' }), {}) }
+    const told = peered.start('told', state()({ data: {}, on: telling }))
+    const using = attached.start(
+      'using',
+      state()({
+        data: { answer: null, rows: null },
+        initial: 'open',
+        states: {
+          open: {
+            on: telling,
+            loads: (load) => ({
+              answer: load({
+                work: async (_input, { ask }) => ask({ peer: 'window' }, 'GET', 7),
+                done: (outcome) => ({ data: { answer: outcome.ok ? outcome.value : outcome.failure.kind } }),
+              }),
+            }),
+            follows: (follow) => ({
+              rows: follow({ feature: 'notes', view: 'all', updated: (rows) => ({ data: { rows } }) }),
+            }),
+          },
+        },
+      }),
+    )
+    await peered.send(told, { type: 'TELL' })
+    await attached.send(using, { type: 'TELL' })
+    await Promise.race([
+      shownOnce(attached, using, (shown) => shown?.data.answer !== null && shown?.data.rows !== null),
+      faulted.promise,
+    ])
+    equal(asPeer.told, [['window', 'HELLO', 'peered']], 'a peer that is a port is told through its own method')
+    equal(
+      [asAttached.told, asAttached.asked, asAttached.followed],
+      [[['window', 'HELLO', 'attached']], [['window', 'GET', 7]], [['notes', 'all']]],
+      'and an attached port is told, asked and followed through its own',
+    )
+    equal(attached.read(using)?.data, { answer: { ok: true, value: 1 }, rows: 1 }, 'its answer and its rows arrived')
+    equal(defects, [], 'with no defect')
+  })
+
+  // holds: package.called-unbound
+  test(`${name}: a peer that is a function is called with no \`this\``, async (t) => {
+    const sys = runtime(kernel)({ clock, transact: (run) => run() })
+    t.after(() => sys.close())
+    const seen = []
+    sys.peer('log', function (event) {
+      seen.push([event.type, this])
+    })
+    const s = sys.start(
+      's',
+      state()({ data: {}, on: { TELL: (_event, { tell }) => (tell({ peer: 'log' }, { type: 'LINE' }), {}) } }),
+    )
+    await sys.send(s, { type: 'TELL' })
+    equal(seen, [['LINE', undefined]])
+  })
+
   // holds: log.carries-no-payload
   test(`${name}: two systems joined by their ports tie their logs by system and step, and nothing they said`, async (t) => {
     const logs = { window: [], backend: [] }

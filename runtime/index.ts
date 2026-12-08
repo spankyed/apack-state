@@ -95,12 +95,13 @@ export interface Port {
 export type ViewHost = (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
 
 /**
- * A peer: something that is told and never answers. As a function it is given the step that told it; as a port, the
- * name it was told by and that step, as `origin`, so a full `Port` is a peer too. Either is called unbound.
+ * A peer: something that is told and never answers. As a function it is given the step that told it, and is called
+ * unbound, as every function a program gives is; as a port, the name it was told by and that step, as `origin`, so a
+ * full `Port` is a peer too. A port is an object, and its `tell` is called as its method, as `attach` calls a port's.
  */
 export type Peer<E extends AnyEvent = AnyEvent> =
   | ((this: void, event: E, tie: Tie) => void)
-  | { readonly tell: (this: void, to: string, event: E, how?: Sending) => void }
+  | { readonly tell: (to: string, event: E, how?: Sending) => void }
 
 /**
  * The names a system held to `N` gives its peers: those `N` declares, none where it declares no peers, or any where
@@ -284,11 +285,7 @@ export const runtime =
         peer: (name, event, tie) => {
           const peer = peers.get(name)
           if (typeof peer === 'function') return peer(event, tie)
-          if (peer !== undefined) {
-            // A port is called unbound, as every function a program gives is
-            const { tell } = peer
-            return tell(name, event, { origin: tie })
-          }
+          if (peer !== undefined) return peer.tell(name, event, { origin: tie })
           if (attached.size === 0)
             return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })
