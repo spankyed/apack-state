@@ -240,7 +240,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.names-checked-by-door',
-    says: 'The door refuses at the declaration what the kernel would not start: a call, read or timer whose name a state above declares, and a name states declare in more than one way, each refused on the state that declares it. A read that is one in one state and one for each key in a state beside it is not refused.',
+    says: 'The door refuses at the declaration what the kernel would not start: a call, read or timer whose name a state above declares, and a name states declare in more than one way, each refused on the state that declares it. A read that is one in one state and one for each key in a state beside it is not refused. A read on a state whose shape names none is checked against the shape all the same: it is refused under a name the shape gives a call anywhere, or a read above or below it. Two reads no shape names are not checked against each other; the kernel refuses those as it starts the definition.',
     from: 'legacy type-tests, calls.ts, arms.ts and loads.ts',
     needs: TYPES,
   },
@@ -350,7 +350,7 @@ export const CLAIMS = [
   },
   {
     id: 'publish.in-flight',
-    says: 'A reader sees, by name, every call and read a state’s definition declares, in any of its states, under `pending`, and every timer under `armed`: whether a single call, a read with no `each` or a timer has one in flight, the keys that have for one for each key, and how many a `many` call has, those waiting for a slot included. One whose state is not active has nothing in flight. A step that changes only what is in flight names the state as changed, and work that settles with no handler to run is shown to readers in a step that logs nothing.',
+    says: 'A reader sees, by name, every call and read a state’s definition declares, in any of its states, under `pending`, and every timer under `armed`: whether a single call, a read that is one or a timer that is one has one in flight, the keys that have for one for each key, and how many a `many` call has, those waiting for a slot included. A read that states beside each other declare as one and for each key is shown as `data.names-shared-alike` says: as the state that has it in flight declares it, and with nothing in flight as the first state to declare it does. Keys are listed in the order they were called, asked or set, one called or set anew counting from then, and those that are array indices first, smallest first; both kernels list them so. One whose state is not active has nothing in flight. A step that changes only what is in flight, or only the order of its keys, names the state as changed, and work that settles with no handler to run is shown to readers in a step that logs nothing.',
     from: `${API}, Value`,
     needs: BEHAVIOUR,
   },
@@ -685,7 +685,7 @@ export const CLAIMS = [
   // ---- Calls ----
   {
     id: 'call.after-the-handler',
-    says: 'A call is made once the handler that calls it has returned and its change is made: its `args` is given the data as the change left it, in the handler’s unit, so args that throw fail the handler; it is launched when the step leaves, and undone with a handler that fails.',
+    says: 'A call is made once the handler that calls it has returned and its change is made: its `args` is given the data as the change left it, in the handler’s unit, so args that throw fail the handler; it is launched when the step leaves, and undone with a handler that fails. What the step itself takes back, by a cancel or a restart, is never launched, so no work runs for it.',
     from: `${API}, Def keys`,
     needs: BEHAVIOUR,
   },

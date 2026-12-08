@@ -37,7 +37,9 @@ export type Armed = boolean | Readonly<Record<string, true>>
  * What a reader sees of one running state: where it is, as a path from its root (`''` at the root), its data, and
  * what it has in flight. `pending` names every call and every load its definition declares, in any of its states,
  * and `armed` every timer; one whose state is not active has nothing in flight. The tables of names and of keys
- * have no prototype, so a name or a key is never read as something an object inherits.
+ * have no prototype, so a name or a key is never read as something an object inherits. A table of keys lists them
+ * in the order they were called, asked or set, a key called or set anew counting from then, by every kernel alike;
+ * keys that are indices of an array come first, smallest first, as any table orders them.
  */
 export interface Value {
   readonly at: string
@@ -617,9 +619,9 @@ export interface Changed {
   readonly moved: boolean
   /** Where the state is now, or `undefined` once it has stopped. */
   readonly at: string | undefined
-  /** Whether what its calls and loads have in flight is other than it was before the step. */
+  /** Whether what its calls and loads have in flight is other than it was before the step, its keys' order included. */
   readonly pending: boolean
-  /** Whether the timers it has set are other than they were before the step. */
+  /** Whether the timers it has set are other than they were before the step, its keys' order included. */
   readonly armed: boolean
 }
 

@@ -266,6 +266,8 @@ interface Working {
   /** Past the limit on steps: no handler runs. A stop is still taken, and what is owed is still settled. */
   readonly refusing: boolean
   readonly out: Output[]
+  /** Calls the step launched and then took back itself: what it would send of them is not sent, so none is run. */
+  readonly unlaunched: number[]
   readonly queue: Queued[]
   head: number
   readonly handled: Handled[]
@@ -482,7 +484,7 @@ const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): str
       ? 'a timer for each key'
       : 'a timer'
     : kind === 'calls'
-      ? `a ${(declared as Call).kind} call`
+      ? `${(declared as Call).kind === 'each' ? 'an' : 'a'} ${(declared as Call).kind} call`
       : 'a load'
 
 /** Where a reader sees a name: timers apart from calls and loads. */
@@ -662,10 +664,15 @@ const statesOf = (def: Def): Def[] => [
   ...Object.keys(decl(def, 'states') ?? {}).flatMap((name) => statesOf(must(own(decl(def, 'states'), name)))),
 ]
 
-/** The keys some of what is in flight is for, as a table of `true` with no prototype. */
-const keysOf = (keys: readonly (string | undefined)[]): Readonly<Record<string, true>> => {
+/**
+ * The keys some of what is in flight is for, as a table of `true` with no prototype, in the order they were called,
+ * asked or set: by the id of each, which is given as it is.
+ */
+const keysOf = (
+  held: readonly { readonly id: number; readonly key: string | undefined }[],
+): Readonly<Record<string, true>> => {
   const table: Record<string, true> = Object.create(null)
-  for (const key of keys) table[must(key)] = true
+  for (const { key } of [...held].sort((a, b) => a.id - b.id)) table[must(key)] = true
   return Object.freeze(table)
 }
 
@@ -677,30 +684,25 @@ const keysOf = (keys: readonly (string | undefined)[]): Readonly<Record<string, 
 const valueOf = (cfg: Cfg, r: Running): Value => {
   const pending: Record<string, Pending> = Object.create(null)
   const armed: Record<string, Armed> = Object.create(null)
-  const held = (kind: 'call' | 'load', name: string): { readonly key: string | undefined }[] => [
+  const held = (kind: 'call' | 'load', name: string): { readonly id: number; readonly key: string | undefined }[] => [
     ...cfg.work.filter((work) => work.ref === r.ref && work.flying && work.kind === kind && work.name === name),
     ...cfg.waiting.filter((waiting) => waiting.ref === r.ref && waiting.kind === kind && waiting.name === name),
   ]
   for (const def of statesOf(r.def)) {
     for (const [name, arm] of Object.entries(decl(def, 'arms') ?? {})) {
       const set = cfg.timers.filter((timer) => !timer.poll && timer.ref === r.ref && timer.name === name)
-      armed[name] = arm.each ? keysOf(set.map((timer) => timer.key)) : set.length > 0
+      armed[name] = arm.each ? keysOf(set) : set.length > 0
     }
     for (const [name, call] of Object.entries(decl(def, 'calls') ?? {})) {
       const calls = held('call', name)
-      pending[name] =
-        call.kind === 'many'
-          ? calls.length
-          : call.kind === 'each'
-            ? keysOf(calls.map((one) => one.key))
-            : calls.length > 0
+      pending[name] = call.kind === 'many' ? calls.length : call.kind === 'each' ? keysOf(calls) : calls.length > 0
     }
     for (const [name, load] of Object.entries(decl(def, 'loads') ?? {})) {
       // What is in flight is the active state's, and shown as it declares it: one is for no key. Where nothing is,
       // the name is shown as the first state to declare it does, as states beside each other may differ in that
       const loads = held('load', name)
       const first = loads[0]
-      if (first !== undefined) pending[name] = first.key === undefined ? true : keysOf(loads.map((one) => one.key))
+      if (first !== undefined) pending[name] = first.key === undefined ? true : keysOf(loads)
       else if (!(name in pending)) pending[name] = load.each === undefined ? false : keysOf([])
     }
   }
@@ -713,26 +715,27 @@ const valueOf = (cfg: Cfg, r: Running): Value => {
 }
 
 /**
- * What a running state has in flight, as one list for its calls and loads and one for its timers, each in an order
- * of its own: two configurations show a state the same `pending` (or `armed`) where they give it the same list. A
- * state that is not running has nothing in flight.
+ * What a running state has in flight, as one list for its calls and loads and one for its timers, by name and under
+ * each name in the order a reader is shown its keys: two configurations show a state the same `pending` (or `armed`)
+ * where they give it the same list. A state that is not running has nothing in flight.
  */
 const flightOf = (cfg: Cfg, ref: string): { readonly pending: string[]; readonly armed: string[] } => {
   const r = cfg.running[ref]
   if (r === undefined) return { pending: [], armed: [] }
   const value = valueOf(cfg, r)
   const listed = (table: Readonly<Record<string, Pending | Armed>>): string[] =>
-    Object.entries(table)
-      .flatMap(([name, held]) =>
-        typeof held === 'object'
+    Object.keys(table)
+      .sort()
+      .flatMap((name) => {
+        const held = table[name]
+        return typeof held === 'object'
           ? Object.keys(held).map((key) => JSON.stringify([name, key]))
           : typeof held === 'number'
             ? Array.from({ length: held }, () => JSON.stringify([name]))
             : held
               ? [JSON.stringify([name])]
-              : [],
-      )
-      .sort()
+              : []
+      })
   return { pending: listed(value.pending), armed: listed(value.armed) }
 }
 
@@ -1146,6 +1149,19 @@ const drop = (w: Working, dropped: readonly WorkEntry[]): void => {
 }
 
 /**
+ * Takes calls back. One this step launched has not left it, so it is not launched at all, and is owed nothing: what
+ * a step takes back of its own is never run. One launched before is dropped.
+ */
+const takeBack = (w: Working, calls: readonly WorkEntry[]): void => {
+  drop(w, calls)
+  for (const work of calls) {
+    if (!w.out.some((output) => output.kind === 'launch' && output.work === work.id)) continue
+    w.unlaunched.push(work.id)
+    settled(w, work.id, { ok: true, value: undefined })
+  }
+}
+
+/**
  * Does what handlers asked of calls since `from`, in the order they asked, once the handler has returned and its
  * change is made. A call whose state the change left is not made. What it throws, the handler has thrown.
  */
@@ -1181,13 +1197,13 @@ const dispatch = (w: Working, from: number): void => {
       if (thenable(given)) throw new Error(`the args of ${name} is synchronous, and gives what could be awaited`)
       freeze(given)
       if (held) {
-        drop(w, flying)
+        takeBack(w, flying)
         w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => !waiting.includes(one)) }
       }
       queue(w, { id: nextId(w), kind: 'call', ref, entry, name, key, input: calling.input, given })
       continue
     }
-    drop(w, flying)
+    takeBack(w, flying)
     w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => !waiting.includes(one)) }
     fill(w, ref, entry, 'call', name)
   }
@@ -1410,6 +1426,7 @@ const handle = (
   const saved = {
     cfg: w.cfg,
     out: w.out.length,
+    unlaunched: w.unlaunched.length,
     queue: w.queue.length,
     changes: w.changes.length,
     reloads: w.reloads.length,
@@ -1439,6 +1456,7 @@ const handle = (
     const error = thrown.error
     w.cfg = saved.cfg
     w.out.length = saved.out
+    w.unlaunched.length = saved.unlaunched
     w.queue.length = saved.queue
     w.changes.length = saved.changes
     w.reloads.length = saved.reloads
@@ -2424,7 +2442,19 @@ const flown = (w: Working, before: Cfg): Map<string, { pending: boolean; armed: 
   return flight
 }
 
+/** What the step sends: without the launch, nor the abort, of a call it took back itself. */
+const unsent = (w: Working): void => {
+  if (w.unlaunched.length === 0) return
+  const ids = new Set(w.unlaunched)
+  const kept = w.out.filter(
+    (output) => !(output.kind === 'launch' && ids.has(output.work)) && !(output.kind === 'abort' && ids.has(output.id)),
+  )
+  w.out.length = 0
+  w.out.push(...kept)
+}
+
 const finish = (w: Working, before: Config): Stepped => {
+  unsent(w)
   const flight = flown(w, open(before))
   if (w.handled.length === 0) {
     const config = w.cfg === open(before) ? before : close(w.cfg)
@@ -2598,6 +2628,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
+    unlaunched: [],
     queue: [],
     head: 0,
     handled: [],

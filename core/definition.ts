@@ -138,7 +138,7 @@ const sortOf = (kind: (typeof NAMED)[number], declared: Arm | Call | Loads): str
       ? 'a timer for each key'
       : 'a timer'
     : kind === 'calls'
-      ? `a ${(declared as Call).kind} call`
+      ? `${(declared as Call).kind === 'each' ? 'an' : 'a'} ${(declared as Call).kind} call`
       : 'a load'
 
 /** The names a definition reads by, as far as it has been read. */

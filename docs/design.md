@@ -328,6 +328,8 @@ Settled in it, each a claim in [claims.md](claims.md):
   for each key it is set for, each restarted or left as its `whenArmed` says, and its `expired` is given the key.
 - **A call is launched once its handler has returned** and the change it returned is made, so its `args` is given the
   data as the change left it, and it is launched as the step leaves. A handler that fails takes its calls with it.
+  What the step itself takes back, by a `cancel` or by a `restart`, is never launched: no work runs for a call its
+  own step ended, and only what the step leaves in flight is launched, in the order it was called.
 - **A call belongs to the state that declares it.** Leaving that state, or entering it again, takes back what it has
   in flight and drops what waits for a slot, and their `done` never runs. A `cancel` does the same for the call it
   names, in the order the handler wrote it among its calls, and is undone with the handler as a call is.
@@ -345,6 +347,10 @@ Settled in it, each a claim in [claims.md](claims.md):
   name is shown as the state that has it in flight declares it, and with nothing in flight as the first state to
   declare it does. `pending` and `armed` name everything the definition declares, and what a state that is not
   active declared has nothing in flight.
+- **Keys are shown in the order they were called, asked or set**, by every kernel alike, so a reader that serializes
+  what is in flight, or compares two by their text, gets one answer. A key called, asked or set anew, by a restart or
+  a timer set again, counts from then and goes last, and a reader is told its `pending` or `armed` changed, since what
+  it is shown did. Keys that are indices of an array come first, smallest first, as any table orders them.
 - **Past the limit on steps a failure nothing handles is still a defect.** No handler runs for it.
 - **A definition is checked whole before anything is started**: every table is a table, every function a
   function, a timer's `after` a time to wait. A start of one that is wrong is a step that says it was refused, and
@@ -587,7 +593,10 @@ What reading apack for them found:
   `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
-  each other that share a name as one and for each key compile, and `pending` types that name as either.
+  each other that share a name as one and for each key compile, and `pending` types that name as either. Loads on a
+  state whose shape names none are free of the shape, so they are checked against it as they are built: one named as
+  a call anywhere, or as a load above or below, does not compile. Two such loads are not checked against each other;
+  the kernel refuses that pair as it starts.
 
 ## The models
 

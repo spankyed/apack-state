@@ -222,7 +222,10 @@ const hold = {
 const bare = { acquire, release }
 const expired = (scope) => run(scope.data.plan?.expired, scope)
 const setup = (scope) => void run(scope.data.plan?.setup, scope)
-/** What a reader is shown in flight, as text with its names and keys in order, which no kernel need keep. */
+/**
+ * What a reader is shown in flight, as text: its names sorted, which no kernel need keep in order, and under each
+ * its keys in the order the reader is shown them, which every kernel keeps alike.
+ */
 const flightShown = (value) =>
   JSON.stringify(
     ['pending', 'armed'].map((under) =>
@@ -230,7 +233,7 @@ const flightShown = (value) =>
         .sort()
         .map((name) => {
           const held = value[under][name]
-          return [name, typeof held === 'object' ? Object.keys(held).sort() : held]
+          return [name, typeof held === 'object' ? Object.keys(held) : held]
         }),
     ),
   )
@@ -1583,6 +1586,8 @@ const sequence = (seed, seen) => {
     for (const ref of [...REFS, ...UNDER.map(([at]) => at)]) {
       const [one, other] = [core.read(ours.config, ref), reference.read(theirs.config, ref)]
       deepStrictEqual(one, other, `${ref} differs: ${where}`)
+      if (one !== undefined)
+        ok(flightShown(one) === flightShown(other), `${ref} shows its keys in another order: ${where}`)
       same(one, other, `${ref} is not as frozen`)
     }
     ok(core.idle(ours.config) === reference.idle(theirs.config), `whether anything is in flight differs: ${where}`)

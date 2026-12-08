@@ -14,6 +14,12 @@ const outcomes = (outputs: readonly Output[]): string[] =>
 const launched = (outputs: readonly Output[]): unknown[] => of(outputs, 'launch').map((launch) => launch.input)
 const aborted = (outputs: readonly Output[]): number[] => of(outputs, 'abort').map((abort) => abort.id)
 const works = (outputs: readonly Output[]): number[] => of(outputs, 'launch').map((launch) => launch.work)
+const ran =
+  (fn: unknown) =>
+  (outputs: readonly Output[]): unknown[] =>
+    of(outputs, 'launch')
+      .filter((launch) => launch.fn === fn)
+      .map((launch) => launch.input)
 const pending = (b: Bench, name: string): unknown => b.read('s')?.pending[name]
 const armed = (b: Bench, name: string): unknown => b.read('s')?.armed[name]
 const must = <T>(value: T | undefined): T => {
@@ -283,6 +289,131 @@ export const calls: readonly Case[] = [
         'a key that waits and restarts is taken out of line and waits again',
       )
       equal(launched(b.settle(flying[0] as number)), [2], 'so it is launched once, with what it was called with last')
+    },
+  },
+
+  // holds: call.cancel
+  {
+    name: 'a call its own step cancels is never launched, and only what is left runs',
+    run: (kernel) => {
+      const state = define({
+        calls: {
+          many: { kind: 'many', concurrency: 2, work },
+          one: { kind: 'single', work: other },
+          line: { kind: 'each', concurrency: 1, work: other },
+          kept: { kind: 'single', work },
+          bad: {
+            kind: 'single',
+            args: () => {
+              throw new Error('no args')
+            },
+            work,
+          },
+        },
+        on: {
+          MANY: (_event, { call, cancel }) => (call('many', 'a'), call('many', 'b'), call('many', 'c'), cancel('many')),
+          ONE: (_event, { call, raise }) => (call('one', 'a'), raise({ type: 'TAKE_BACK' })),
+          LINE: (_event, { call, cancel }) => (call('line', 'a', 'a'), call('line', 'b', 'b'), cancel('line', 'a')),
+          KEEP: (_event, { call, raise }) => (call('kept', 'k'), raise({ type: 'FAIL' })),
+        },
+        internal: {
+          TAKE_BACK: (_event, { cancel }) => cancel('one'),
+          FAIL: (_event, { cancel, call }) => (cancel('kept'), call('bad')),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const many = b.event('s', 'MANY')
+      equal(
+        [of(many, 'launch').length, of(many, 'abort').length, pending(b, 'many')],
+        [0, 0, 0],
+        'calls cancelled in the handler that made them launch nothing and abort nothing, those waiting for a slot too',
+      )
+      ok(kernel.idle(b.config), 'and leave nothing to wait for')
+      const one = b.event('s', 'ONE')
+      equal(
+        [of(one, 'launch').length, of(one, 'abort').length, pending(b, 'one')],
+        [0, 0, false],
+        'and so is one cancelled by a handler of what its step raised',
+      )
+      const line = b.event('s', 'LINE')
+      equal(
+        [ran(other)(line), of(line, 'abort').length],
+        [['b'], 0],
+        'the key a cancel takes back gives its slot to the next in line, in the same step',
+      )
+      equal(Object.keys(pending(b, 'line') as object), ['b'], 'which alone is in flight')
+      const kept = b.event('s', 'KEEP')
+      equal(
+        [ran(work)(kept), of(kept, 'abort').length, pending(b, 'kept')],
+        [['k'], 0, true],
+        'a cancel by a handler that fails is undone with it, and the call it took back is launched',
+      )
+    },
+  },
+
+  // holds: call.when-pending
+  {
+    name: 'a call restarted in its own step is launched once, with what it was called with last',
+    run: (kernel) => {
+      const state = define({
+        calls: {
+          keyed: { kind: 'each', whenPending: 'restart', work },
+          one: { kind: 'single', whenPending: 'restart', work: other },
+          more: { kind: 'many', work: other },
+        },
+        on: {
+          KEYED: (_event, { call }) => (call('keyed', 1, 'k'), call('keyed', 2, 'k'), call('keyed', 3, 'j')),
+          ONE: (_event, { call }) => (call('one', 1), call('one', 2), call('one', 3)),
+          AGAIN: (_event, { call, cancel }) => (
+            call('more', 'm'),
+            call('keyed', 4, 'k'),
+            call('keyed', 5, 'k'),
+            call('more', 'n'),
+            cancel('more')
+          ),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const keyed = b.event('s', 'KEYED')
+      equal(
+        [ran(work)(keyed), of(keyed, 'abort').length],
+        [[2, 3], 0],
+        'a key restarted in its own step launches only its last, and aborts none',
+      )
+      const one = b.event('s', 'ONE')
+      equal([ran(other)(one), of(one, 'abort').length, pending(b, 'one')], [[3], 0, true], 'and a single the same')
+      const launchedBefore = must(works(keyed)[0])
+      const again = b.event('s', 'AGAIN')
+      equal(
+        [ran(work)(again), ran(other)(again), aborted(again)],
+        [[5], [], [launchedBefore]],
+        'one launched by a step before is aborted by a restart beside what its own step takes back, which is not',
+      )
+    },
+  },
+
+  // holds: call.when-pending
+  {
+    name: 'a call ignored in its own step is launched once, with what it was called with first',
+    run: (kernel) => {
+      const state = define({
+        calls: {
+          keyed: { kind: 'each', work },
+          one: { kind: 'single', work: other },
+        },
+        on: {
+          KEYED: (_event, { call }) => (call('keyed', 1, 'k'), call('keyed', 2, 'k'), call('keyed', 3, 'j')),
+          ONE: (_event, { call }) => (call('one', 1), call('one', 2), call('one', 3)),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const keyed = b.event('s', 'KEYED')
+      equal([ran(work)(keyed), of(keyed, 'abort').length], [[1, 3], 0], 'a key ignores what its own step asks again')
+      const one = b.event('s', 'ONE')
+      equal([ran(other)(one), of(one, 'abort').length, pending(b, 'one')], [[1], 0, true], 'and a single the same')
     },
   },
 
@@ -705,6 +836,103 @@ export const calls: readonly Case[] = [
       q.event('was', 'ARM')
       q.event('was', 'DISARM')
       equal(still(q.stop('was'), 'was'), [false, false], 'and one stopped once its timer was taken back says none is')
+
+      const keyed = define({ calls: { c: { kind: 'each', work } } })
+      const called = define({ calls: { c: { kind: 'single', work } }, setup: ({ call }) => call('c') })
+      const parent = define({
+        initial: 'a',
+        states: {
+          a: { starts: { kid: { state: keyed } }, on: { GO: () => ({ at: 'b' }) } },
+          b: { starts: { kid: { state: called } } },
+        },
+      })
+      const p = bench(kernel)
+      p.start('p', parent)
+      equal(p.read('p/kid')?.pending, { c: {} }, 'a child started for each key shows its call so')
+      equal(
+        [logOf(p.event('p', 'GO'))?.changed['p/kid']?.pending, p.read('p/kid')?.pending],
+        [true, { c: true }],
+        'and one started in its place that declares the name as one call, and calls it, says its pending changed',
+      )
+    },
+  },
+
+  // holds: publish.in-flight
+  {
+    name: 'a reader is shown the keys in flight in the order they were called, asked or set, the same by either kernel',
+    run: (kernel) => {
+      const state = define({
+        data: { keys: ['k3', 'k1', 'k2'] },
+        calls: {
+          line: { kind: 'each', concurrency: 1, work: other },
+          restarts: { kind: 'each', whenPending: 'restart', work: other },
+          numbers: { kind: 'each', work: other },
+        },
+        loads: {
+          rows: { from: ['keys'], each: (data) => data['keys'] as string[], concurrency: 1, work, done: () => {} },
+        },
+        arms: {
+          t: { each: true, after: 1, expired: () => {} },
+          once: { each: true, after: 1, whenArmed: 'ignore', expired: () => {} },
+        },
+        on: {
+          LINE: (_event, { call }) => (call('line', 'c', 'c'), call('line', 'a', 'a'), call('line', 'b', 'b')),
+          CALL: (_event, { call }) => (call('restarts', 1, 'k1'), call('restarts', 2, 'k2'), call('restarts', 3, 'k3')),
+          RESTART: (_event, { call }) => call('restarts', 4, 'k1'),
+          ARM: (_event, { arm }) => (
+            arm('t', undefined, 'b'),
+            arm('t', undefined, 'a'),
+            arm('once', undefined, 'b'),
+            arm('once', undefined, 'a')
+          ),
+          REARM: (_event, { arm }) => (arm('t', undefined, 'b'), arm('once', undefined, 'b')),
+          NUMBERS: (_event, { call }) => (call('numbers', 1, 'b'), call('numbers', 2, '10'), call('numbers', 3, '9')),
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      const keys = (under: 'pending' | 'armed', name: string): string[] =>
+        Object.keys((b.read('s')?.[under][name] ?? {}) as object)
+      equal(keys('pending', 'rows'), ['k3', 'k1', 'k2'], 'the keys of a read are in the order they were asked')
+      b.settle(must(works(started)[0]))
+      equal(keys('pending', 'rows'), ['k1', 'k2'], 'and one that settles leaves the rest in their order')
+
+      const line = b.event('s', 'LINE')
+      equal(keys('pending', 'line'), ['c', 'a', 'b'], 'those of a call in the order called, in flight or waiting')
+      b.settle(must(works(line)[0]))
+      equal(keys('pending', 'line'), ['a', 'b'], 'and the next given a slot keeps its place')
+
+      b.event('s', 'CALL')
+      equal(keys('pending', 'restarts'), ['k1', 'k2', 'k3'], 'in the order called whatever the keys are')
+      const restarted = b.event('s', 'RESTART')
+      equal(
+        [keys('pending', 'restarts'), logOf(restarted)?.changed['s']?.pending],
+        [['k2', 'k3', 'k1'], true],
+        'a key restarted is called anew, and goes last, which readers are told',
+      )
+
+      b.event('s', 'ARM')
+      equal(
+        [keys('armed', 't'), keys('armed', 'once')],
+        [
+          ['b', 'a'],
+          ['b', 'a'],
+        ],
+        'a timer’s keys in the order set',
+      )
+      const rearmed = b.event('s', 'REARM')
+      equal(
+        [keys('armed', 't'), keys('armed', 'once'), logOf(rearmed)?.changed['s']?.armed],
+        [['a', 'b'], ['b', 'a'], true],
+        'one set again goes last, and one that ignores it keeps its place',
+      )
+
+      b.event('s', 'NUMBERS')
+      equal(
+        keys('pending', 'numbers'),
+        ['9', '10', 'b'],
+        'keys that are indices of an array come first, smallest first, as a table orders them',
+      )
     },
   },
 
@@ -737,6 +965,10 @@ export const calls: readonly Case[] = [
         'states beside each other that call a name two ways': [
           { initial: 'a', states: { a: { calls: { x: one } }, b: { calls: { x: { kind: 'many', work } } } } },
           '.b declares x as a many call, and r',
+        ],
+        'states beside each other that call a name one and for each key': [
+          { initial: 'a', states: { a: { calls: { x: one } }, b: { calls: { x: { kind: 'each', work } } } } },
+          '.b declares x as an each call, and r',
         ],
         'states beside each other that call and load a name': [
           { initial: 'a', states: { a: { calls: { x: one } }, b: { loads: { x: load } } } },

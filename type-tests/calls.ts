@@ -105,7 +105,21 @@ export const calledByName = [
       E: (_event, { call }) => call('pingSingle', 'extra'),
     },
   }),
+  state<{ calls: { x: { single: { n: number } } | { single: { s: string } } } }, Letters>()({
+    calls: ({ single }) => ({ x: single({ work: () => 1 }) }),
+    on: {
+      // A call whose shape names it two ways is called with what both take
+      A: (_event, { call }) => call('x', { n: 1, s: '' }),
+      // @ts-expect-error and not with what only one takes
+      B: (_event, { call }) => call('x', { n: 1 }),
+    },
+  }),
 ]
+
+const disagreeing = {
+  args: (input: { readonly n: number }) => String(input.n),
+  work: (input: { readonly n: number }) => input.n,
+}
 
 // holds: call.built-by-kind
 export const builtByKind = [
@@ -290,6 +304,34 @@ export const builtByKind = [
       }),
     }),
   }),
+  // What the work is handed is inferred from `args` and from what the work says it takes alike, either annotated
+  state<{ calls: { e: 'each'; m: { many: { n: number } }; s: { single: { n: number } } } }>()({
+    calls: ({ each, many, single }) => ({
+      e: each({ args: (key) => key.length, work: (input: number) => input }),
+      m: many({ args: (input) => [input.n], work: (input: readonly number[]) => input.length }),
+      s: single({ args: (input: { readonly n: number }) => input.n, work: (input) => input.toFixed() }),
+    }),
+  }),
+  state<{ calls: { e: 'each' } }>()({
+    calls: ({ each }) => ({
+      // @ts-expect-error and the two must agree
+      e: each({ args: (key) => key.length, work: (input: string) => input }),
+    }),
+  }),
+  state<{ calls: { f: { single: { n: number } } } }>()({
+    calls: ({ single }) => ({
+      // @ts-expect-error held in a constant too, where work is not handed what it was called with past its args
+      f: single(disagreeing),
+    }),
+  }),
+  inNet<{ calls: { x: 'single'; y: 'single' } }, never>()({
+    calls: ({ single }) => ({
+      // A bare call asks with nothing, so only of an ask that takes nothing it must be given
+      x: single('svc', 'PING', { done: () => {} }),
+      // @ts-expect-error and one that needs args says how it is asked
+      y: single('svc', 'COMMIT', { done: () => {} }),
+    }),
+  }),
 ]
 
 type Deep = {
@@ -397,6 +439,7 @@ type TimersEvent =
   | { type: 'BAD_7' }
   | { type: 'BAD_8' }
   | { type: 'BAD_9' }
+  | { type: 'BAD_10' }
 
 // holds: timer.named-by-shape
 export const setByName = state<TimersShape, TimersEvent>()({
@@ -447,6 +490,8 @@ export const setByName = state<TimersShape, TimersEvent>()({
     BAD_8: (_event, { arm }) => arm('unknown'),
     // @ts-expect-error a timer set for how long it waits is set with nothing more
     BAD_9: (_event, { arm }) => arm('backoff', 250, 'extra'),
+    // @ts-expect-error and a timer that is one is set with no key
+    BAD_10: (_event, { arm }) => arm('pulse', 10, 'k'),
   },
   states: {
     idle: {},
@@ -484,10 +529,16 @@ export const timersBuilt = [
   }),
   state<{
     data: { n: number }
-    arms: { fixed: 'single'; dynamic: { single: 'at arm' }; keyed: 'each'; dynKeyed: { each: 'at arm' } }
+    arms: {
+      fixed: 'single'
+      dynamic: { single: 'at arm' }
+      keyed: 'each'
+      dynKeyed: { each: 'at arm' }
+      dynEach: { each: 'at arm' }
+    }
   }>()({
     data: { n: 0 },
-    arms: ({ single }) => ({
+    arms: ({ single, each }) => ({
       // @ts-expect-error a timer whose shape says how long it waits is built with `after`
       fixed: single(),
       // @ts-expect-error and one each setting of which says is built without
@@ -496,6 +547,8 @@ export const timersBuilt = [
       keyed: single({ after: 100 }),
       // @ts-expect-error whether or not it says how long
       dynKeyed: single(),
+      // @ts-expect-error and one for each key each setting of which says how long is built without
+      dynEach: each({ after: 100 }),
     }),
   }),
   state<{
@@ -836,6 +889,7 @@ declare const sharing: Shown<{
   states: { a: { calls: { save: 'single' } }; b: { calls: { save: { single: { message: string } } } } }
 }>
 declare const loading: Shown<Loading>
+declare const keyed: Shown<{ calls: { x: 'each' } }>
 
 // holds: publish.in-flight-typed
 export const shownInFlight = (): unknown[] => [
@@ -866,6 +920,8 @@ export const shownInFlight = (): unknown[] => [
   plain.pending,
   // @ts-expect-error and what it shows is read, never written
   (timers.armed.pulse = true),
+  // @ts-expect-error nor its keys
+  (keyed.pending.x['k'] = true),
   state<{ data: { n: number }; calls: { save: 'single'; burst: 'many' } }>()({
     data: { n: 0 },
     calls: ({ single, many }) => ({ save: single({ work: () => 1 }), burst: many({ work: () => 1 }) }),
@@ -912,6 +968,17 @@ type DeepShadowArms = {
 type ShadowLoads = { loads: { status: 'single' }; states: { child: { loads: { status: 'single' } } } }
 type CallAndLoad = { calls: { status: 'single' }; loads: { status: 'single' } }
 type CallBesideLoad = { states: { a: { calls: { status: 'single' } }; b: { loads: { status: 'single' } } } }
+type CallsOnly = { calls: { x: 'single' }; states: { a: {} } }
+type CallInA = { states: { a: { calls: { x: 'single' } }; b: {} } }
+type LoadAbove = { loads: { x: 'single' }; states: { a: {} } }
+type LoadBeside = {
+  data: { ids: readonly string[] }
+  states: { a: {}; b: { loads: { x: 'each' } } }
+}
+type LoadBelow = {
+  data: { ids: readonly string[] }
+  states: { a: { states: { inner: { loads: { x: 'single' } } } }; b: { loads: { x: 'each' } } }
+}
 
 // holds: data.names-checked-by-door
 export const declaredOnce = [
@@ -1051,6 +1118,62 @@ export const declaredOnce = [
         // @ts-expect-error each of them
         loads: (load) => ({ status: load({ work: () => 1, done: () => {} }) }),
       },
+    },
+  }),
+  state<CallsOnly>()({
+    calls: ({ single }) => ({ x: single({ work: () => 1 }) }),
+    // @ts-expect-error a read its shape does not name is checked all the same: none is named as a call beside it
+    loads: (load) => ({ x: load({ work: () => 1, done: () => {} }), y: load({ work: () => 1, done: () => {} }) }),
+    initial: 'a',
+    states: {
+      a: {
+        // @ts-expect-error nor as one above it
+        loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }),
+      },
+    },
+  }),
+  state<CallInA>()({
+    initial: 'a',
+    states: {
+      a: { calls: ({ single }) => ({ x: single({ work: () => 1 }) }) },
+      b: {
+        // @ts-expect-error nor as one in a state beside it
+        loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }),
+      },
+    },
+  }),
+  state<LoadAbove>()({
+    loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }),
+    initial: 'a',
+    states: {
+      a: {
+        // @ts-expect-error nor as a read above it
+        loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }),
+      },
+    },
+  }),
+  state<LoadBelow>()({
+    data: { ids: [] },
+    // @ts-expect-error nor as a read below it
+    loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }),
+    initial: 'a',
+    states: {
+      a: {
+        initial: 'inner',
+        states: { inner: { loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }) } },
+      },
+      b: { loads: (load) => ({ x: load({ each: 'ids', work: () => 1, done: () => {} }) }) },
+    },
+  }),
+  state<LoadBeside>()({
+    data: { ids: [] },
+    initial: 'a',
+    states: {
+      a: {
+        // A read beside one the shape names may share its name, one or for each key, as the kernel allows
+        loads: (load) => ({ x: load({ work: () => 1, done: () => {} }) }),
+      },
+      b: { loads: (load) => ({ x: load({ each: 'ids', work: () => 1, done: () => {} }) }) },
     },
   }),
 ]

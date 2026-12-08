@@ -890,9 +890,13 @@ export interface Called<Kind extends string, In> extends Built<`call ${Kind}`> {
  * ask of a state its net names, whose `done` is given how the ask ended.
  */
 type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends string> = {
-  // What its work is handed is what `args` makes, or without one what it was called with: never what work says it takes
-  <In = Nothing, Args = Handed<In>, Out = unknown, P = never>(
-    call: OwnCall<R, H, E, I, Kind, In, NoInfer<Args>, Out, P> & { readonly args?: CallArgs<R, H, Kind, In, Args> },
+  // What its work is handed is what `args` makes, inferred from `args` and from what the work says it takes alike
+  <In = Nothing, Args = unknown, Out = unknown, P = never>(
+    call: OwnCall<R, H, E, I, Kind, In, Args, Out, P> & { readonly args: CallArgs<R, H, Kind, In, Args> },
+  ): Called<Kind, In>
+  // Or without one what it was called with
+  <In = Nothing, Out = unknown, P = never>(
+    call: OwnCall<R, H, E, I, Kind, In, Handed<In>, Out, P> & { readonly args?: undefined },
   ): Called<Kind, In>
 } & ([NetOf<R>] extends [never]
   ? <In = Nothing>(
@@ -1096,15 +1100,31 @@ type ArmsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = [
       }
     : { readonly arms: Why<'timer', R, H, keyof Declares<S, 'arms'> & string, 'armed'> }
 
+/** Every name the states under `S` declare under `T`, `S`'s own included. */
+type Everywhere<S, T extends Named> =
+  | (keyof Declares<S, T> & string)
+  | (S extends { readonly states: infer C } ? { [K in keyof C]: Everywhere<C[K], T> }[keyof C] : never)
+
+/**
+ * The names a read the shape does not name may not take, on the state at `H` whose shape is `S`: a call's, wherever
+ * it is declared, as calls and reads are shown under one `pending`, and a read's declared above or below this state.
+ * A read beside it may share its name, one or for each key.
+ */
+type FreeLoadsNot<R, H extends string, S> = Everywhere<R, 'calls'> | Above<R, 'loads', H> | Everywhere<S, 'loads'>
+
 type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = [keyof Declares<S, 'loads'>] extends [
   never,
 ]
   ? {
-      /** Standing reads, by name. */
+      /** Standing reads, by name, under no name its shape gives a call or a read above or below it. */
       readonly loads?: (
         this: void,
         load: LoadBuilder<R, H, E, I>,
-      ) => Readonly<Record<string, Built<'load single'> | Built<'load each'>>>
+      ) => Readonly<Record<string, Built<'load single'> | Built<'load each'>>> & {
+        readonly [
+          K in FreeLoadsNot<R, H, S>
+        ]?: Refused<`load ${K} is declared as a call, or as a read by a state above or below this one, and a name is declared alike wherever it is`>
+      }
     }
   : [Why<'load', R, H, keyof Declares<S, 'loads'> & string, 'pending'>] extends [never]
     ? {

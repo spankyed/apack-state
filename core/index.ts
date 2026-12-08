@@ -387,6 +387,8 @@ interface Working {
   /** Past the limit on steps: no handler runs. A stop is still taken, and what is owed is still settled. */
   readonly refusing: boolean
   readonly out: Output[]
+  /** Calls the step launched and then took back itself: what it would send of them is not sent, so none is run. */
+  readonly unlaunched: number[]
   /** What the step has queued, taken from `head` on. */
   readonly back: Queued[]
   head: number
@@ -1135,6 +1137,17 @@ const waits = (slot: Slot | undefined, at: string, id: number): InLine | undefin
 }
 
 /**
+ * Takes a call back. One this step launched has not left it, so it is not launched at all, and is owed nothing: what
+ * a step takes back of its own is never run. One launched before is dropped.
+ */
+const takeBack = (w: Working, id: number): void => {
+  dropWork(w, id)
+  if (!w.out.some((output) => output.kind === 'launch' && output.work === id)) return
+  w.unlaunched.push(id)
+  settled(w, id, { ok: true, value: undefined })
+}
+
+/**
  * Does what handlers asked of calls since `from`, in the order they asked, once the handler has returned and its
  * change is made. A call whose state the change left is not made. What it throws, the handler has thrown.
  */
@@ -1179,13 +1192,13 @@ const dispatch = (w: Working, from: number): void => {
       freeze(given)
       if (declared.kind !== 'many') {
         // Oldest first: within one call, what is launched is launched in the order it was called
-        for (const id of flying.sort((a, b) => a - b)) dropWork(w, id)
+        for (const id of flying.sort((a, b) => a - b)) takeBack(w, id)
         unwait(w, ref, depth, name, waiting)
       }
       queue(w, ref, depth, 'call', name, { id: nextId(w), key, input: calling.input, given })
       continue
     }
-    for (const id of flying.sort((a, b) => a - b)) dropWork(w, id)
+    for (const id of flying.sort((a, b) => a - b)) takeBack(w, id)
     unwait(w, ref, depth, name, waiting)
     fill(w, ref, depth, entry, 'call', name)
   }
@@ -1460,6 +1473,7 @@ const handle = (
   const saved = {
     s: { ...w.s },
     out: w.out.length,
+    unlaunched: w.unlaunched.length,
     back: w.back.length,
     changes: w.changes.length,
     handled: w.handled.length,
@@ -1490,6 +1504,7 @@ const handle = (
     const error = thrown.error
     w.s = saved.s
     w.out.length = saved.out
+    w.unlaunched.length = saved.unlaunched
     w.back.length = saved.back
     w.changes.length = saved.changes
     // A handler that moved may have stopped states its own had started, which are running again
@@ -2658,8 +2673,17 @@ const sameHeld = (a: Pending | Armed | undefined, b: Pending | Armed | undefined
   if (typeof one === 'number' && typeof other === 'number') return one === other
   if (typeof one === 'number') return one === 0 && Object.keys(other).length === 0
   if (typeof other === 'number') return other === 0 && Object.keys(one).length === 0
+  // The keys are shown in the order they were called, asked or set, so the same keys in another order show other
   const keys = Object.keys(one)
-  return keys.length === Object.keys(other).length && keys.every((key) => Object.hasOwn(other, key))
+  const others = Object.keys(other)
+  return keys.length === others.length && keys.every((key, at) => key === others[at])
+}
+
+/** The oldest of the ids under one key of a slot. */
+const firstOf = (ids: PMap<number>): number => {
+  let first = Number.POSITIVE_INFINITY
+  each(ids, (_seq, id) => (first = Math.min(first, id as number)))
+  return first
 }
 
 /** What a reader is shown of one name of a running state, read from the level of the state that declares it. */
@@ -2677,8 +2701,11 @@ const shownOf = (r: Running, under: string, name: string, sort: Sort): Pending =
   // flight, which is the active state's, says which it is shown as: one is for no key. What is not is shown as the
   // first state to declare it says
   if (under === 'a' ? sort === 'single' : get(keys, keyOf(undefined)) !== undefined) return true
+  // In the order they were called, asked or set: by the id of each, which is given as it is
+  const order: [id: number, at: string][] = []
+  each(keys, (held, at) => order.push([typeof held === 'number' ? held : firstOf(held as PMap<number>), at as string]))
   const shown: Record<string, true> = Object.create(null)
-  each(keys, (_ids, at) => (shown[(at as string).slice(1)] = true))
+  for (const [, at] of order.sort((a, b) => a[0] - b[0])) shown[at.slice(1)] = true
   return Object.freeze(shown)
 }
 
@@ -2729,7 +2756,19 @@ const refresh = (w: Working, before: Cfg): Map<string, { readonly pending: boole
   return flown
 }
 
+/** What the step sends: without the launch, nor the abort, of a call it took back itself. */
+const unsent = (w: Working): void => {
+  if (w.unlaunched.length === 0) return
+  const ids = new Set(w.unlaunched)
+  const kept = w.out.filter(
+    (output) => !(output.kind === 'launch' && ids.has(output.work)) && !(output.kind === 'abort' && ids.has(output.id)),
+  )
+  w.out.length = 0
+  w.out.push(...kept)
+}
+
 const finish = (w: Working, before: Config): Stepped => {
+  unsent(w)
   const flown = refresh(w, open(before))
   if (w.handled.length === 0) {
     const was = open(before)
@@ -2922,6 +2961,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
+    unlaunched: [],
     back: [],
     head: 0,
     front: [],
