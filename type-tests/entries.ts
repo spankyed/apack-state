@@ -2,9 +2,11 @@
 // refusal under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { state, stateIn } from '../door/index.ts'
 
-type Board = { data: { keys: string[]; page: number; title: string; rows: string[]; counts: number[] } }
+type Board = {
+  data: { keys: string[]; page: number; title: string; rows: string[]; counts: number[]; byId: Record<string, string> }
+}
 const board = state<Board>()
-const data = { keys: [], page: 0, title: '', rows: [], counts: [] }
+const data = { keys: [], page: 0, title: '', rows: [], counts: [], byId: {} }
 const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
 declare const some: boolean
 
@@ -52,14 +54,17 @@ export const each = [
     data,
     starts: (start) => ({
       kid: start({ each: 'keys', state: quiet }),
+      byId: start({ each: 'byId', state: quiet }),
       one: start({ each: undefined, state: quiet }),
     }),
     follows: (follow) => ({
       rows: follow({ each: 'keys', feature: 'f', view: 'v', updated: () => {} }),
+      byId: follow({ each: 'byId', feature: 'f', view: 'v', updated: () => {} }),
       one: follow({ each: undefined, feature: 'f', view: 'v', updated: () => {} }),
     }),
     loads: (load) => ({
       read: load({ each: 'keys', work: () => 1, done: () => {} }),
+      byId: load({ each: 'byId', work: () => 1, done: () => {} }),
       one: load({ each: undefined, work: () => 1, done: () => {} }),
     }),
   }),
@@ -132,9 +137,28 @@ export const each = [
   }),
 ]
 
-// One for each key is handed its key, as text, first
+// One for each key is handed its key, as text, first, whether the field holds a list of them or a table
 // holds: reconcile.entries-typed
 export const keyed = [
+  board({
+    data,
+    starts: (start) => ({
+      kid: start({ each: 'byId', args: (key, data) => (data.byId[key] === undefined ? null : {}), state: quiet }),
+    }),
+    follows: (follow) => ({
+      rows: follow({ each: 'byId', args: (key) => key.toUpperCase(), feature: 'f', view: 'v', updated: () => {} }),
+    }),
+    loads: (load) => ({
+      read: load({ each: 'byId', args: (key) => key.toUpperCase(), work: (key: string) => key, done: () => {} }),
+    }),
+  }),
+  board({
+    data,
+    loads: (load) => ({
+      // @ts-expect-error a key of a table is text as well
+      read: load({ each: 'byId', args: (key) => key * 2, work: (n: number) => n, done: () => {} }),
+    }),
+  }),
   board({
     data,
     starts: (start) => ({

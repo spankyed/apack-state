@@ -238,7 +238,7 @@ export interface Unsaid {
 }
 
 /** What each state under `S` must be given to be the one entered, as one of a union. */
-type EachBelow<T> = { [K in keyof T]: Flat<Given<T[K]> & GivenBelow<T[K]>> }[keyof T]
+type EachBelow<T> = { [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]
 
 /** The fields every state under `S` is given, where they are all given the same, and what cannot be given where not. */
 type Agreed<U> = [U] extends [Meet<U>] ? Meet<U> : Unsaid
@@ -268,8 +268,6 @@ type Needed<S, P extends string, H extends string> = Entered<S, P, H> & GivenBel
 
 /** What the own work of the state `S` reports. */
 type Reports<S> = S extends { readonly progress: infer P } ? P : never
-
-type Flat<T> = { readonly [K in keyof T]: T[K] }
 
 type Plain = null | undefined | void | string | number | boolean | bigint | symbol
 /** What a field named `then` may hold in a value a step gives: anything but a function, which `await` would call. */
