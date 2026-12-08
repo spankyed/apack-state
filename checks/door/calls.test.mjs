@@ -3,7 +3,7 @@
 // given how the ask ended. An `args` that is no function, a call's or any declaration's, is handed on to be refused.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, ok } from 'node:assert'
+import { deepStrictEqual as equal } from 'node:assert'
 import { test } from 'node:test'
 import { bench, of, only } from '../../conformance/bench.ts'
 import { define } from '../../contract/index.ts'
