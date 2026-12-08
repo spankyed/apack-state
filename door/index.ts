@@ -312,6 +312,12 @@ type UndeclaredInNet<N extends Net> =
 /** A field named for the fix that no value has, holding `Names`, where there are any. */
 type NamedForFix<Names> = HeldToFix<Names, { readonly [W in NoArgs]: Names }>
 /**
+ * What a net named outright, as `system<N>()` names it, is held to where it declares arguments of `undefined` or `void`
+ * alone: the field `ArgsDeclared` holds a definition to, holding each ask or view of its states, its peers and its
+ * views that does. `unknown` where none does, and where the net is not yet known (`HeldToFix`).
+ */
+export type NetArgsDeclared<N extends Net> = NamedForFix<UndeclaredInNet<N>>
+/**
  * What a definition is held to where it declares arguments of `undefined` or `void` alone: a field named for the fix
  * that no definition has, holding each ask or view that does. They are refused wherever they are declared: the asks
  * the state answers (`A`), those of each state its shape says it starts (`S`), and those of each state and peer of its

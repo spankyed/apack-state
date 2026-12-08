@@ -20,7 +20,7 @@ import {
   type StartedText,
   type State,
 } from '../door/index.ts'
-import type { Matches } from '../package/index.ts'
+import { system, type Matches } from '../package/index.ts'
 import type { Handle, System } from '../runtime/index.ts'
 
 type Same<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false
@@ -535,9 +535,21 @@ export const generic = [
   // @ts-expect-error where a shape says it is started
   state<{ starts: { kid: typeof madeUndef } }>()({ starts: (start) => ({ kid: start({ state: madeUndef }) }) }),
   (): Check<Same<Matches<typeof madeUndef, { asks: Undef }>, Contracted>> => true,
-  // A net is named only by a definition held to it: one made with `undefined` arguments by a definition generic over
-  // it is refused by each concrete definition of that net, and by nothing where every definition of it is generic
-  genericNet<Netted<Undef>>(undefined as never),
-  // @ts-expect-error
+  // @ts-expect-error a net made with them is refused by each concrete definition of it
   stateIn<Netted<Undef>>()<{}>()({}),
+  // @ts-expect-error and where its system is made, with its options left out
+  system<Netted<Undef>>(),
+  // @ts-expect-error or given, of a peer and a view as well
+  system<Peered<Unset>>({}),
+  // @ts-expect-error
+  system<Viewed<{ args: void; rows: 1 }>>(),
+  system<Nothing>(),
+  system(),
+  // A function generic over the net that makes its system compiles, with its options or without; made with one, it
+  // refuses nothing itself, as no generic definition does
+  genericSystem<Nothing>(),
+  genericSystem<Netted<Undef>>(),
 ]
+export function genericSystem<N extends Net>(options?: {}) {
+  return options === undefined ? system<N>() : system<N>(options)
+}
