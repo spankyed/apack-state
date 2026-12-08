@@ -43,6 +43,7 @@ export const KINDS = {
     dir: 'checks/differential',
   },
   real: { is: 'The runtime on a real store, clock or transport', dir: 'checks/real' },
+  package: { is: 'What a program imports, used as a program uses it', dir: 'checks/package' },
 }
 
 /** A family is the part of an id before its first dot. */
@@ -59,6 +60,7 @@ export const FAMILIES = {
   reconcile: 'What exists follows from data',
   held: 'What a state holds',
   timer: 'Timers',
+  call: 'Calls',
   gate: 'The durability gate',
   drain: 'Drain and stop',
   handle: 'Handles',
@@ -68,6 +70,7 @@ export const FAMILIES = {
   pause: 'Pausing',
   schedule: 'Schedules',
   door: 'The door',
+  package: 'What a program imports',
 }
 
 // What most claims need: a case on every kernel from stage 1, and the kernel held to the reference at stage 4.
@@ -78,6 +81,10 @@ const TYPES = { types: 2 }
 // What only a host can do: queue an input, call back, reach another system. A kernel is a function and has none of
 // these, so no case of the suite could hold it: it is held on the simulated host and then on the real one.
 const HOSTED = { differential: 4, real: 5 }
+// What a program imports and what it is checked by: its behaviour run as a program runs it, and its types compiled.
+const PACKAGE = { package: 5 }
+const PACKAGE_TYPES = { types: 5 }
+const PARITY = 'parity with legacy, docs/design.md, The runtime'
 
 const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
@@ -206,7 +213,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.exit-changes-nothing',
-    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. A leaving that is taken back, a move whose entering fails, has run its exits, and what they did is taken back with it: an exit does nothing outside the system.',
+    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read, call and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. A leaving that is taken back, a move whose entering fails, has run its exits, and what they did is taken back with it: an exit does nothing outside the system.',
     from: 'core-kernel parity, item 5',
     needs: BEHAVIOUR,
   },
@@ -267,6 +274,18 @@ export const CLAIMS = [
     says: 'A definition is not started, and that is a defect, where a state declares a field that a state above it declares or one named `__proto__`, has states and no state to start in, has a state whose name is empty or holds a dot, declares a write under a state that declares one, postpones what is not a list of names, declares work, a hold, an answer, a handler, a timer or an invariant without the functions it is called by, declares a table that is not one, a timer for what is not a time to wait, or is given what is not a table of fields. A start of one is a step that says it was refused, and nothing throws.',
     from: `${API}, Defining states`,
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.names-shared-alike',
+    says: 'A state declares no call, read or timer whose name a state above it declares, and no call named as a read of its own: calls and reads are shown under one `pending`, and timers apart under `armed`, so a call and a timer may share a name. States that share a name declare it alike: a call of one kind, a timer that is one or one for each key, and a read, which may be one in one state and one for each key in a state beside it. A definition that does otherwise is not started, and a reader of a name sees the declaration of the state that is active. A read of such a name is shown as the state that has it in flight declares it, and with nothing in flight as the first state to declare it does.',
+    from: 'review of the calls parity design',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'data.names-checked-by-door',
+    says: 'The door refuses at the declaration what the kernel would not start: a call, read or timer whose name a state above declares, and a name states declare in more than one way, each refused on the state that declares it. A read that is one in one state and one for each key in a state beside it is not refused. A read on a state whose shape names none is checked against the shape all the same: it is refused under a name the shape gives a call anywhere, or a read above or below it. Two reads no shape names are not checked against each other; the kernel refuses those as it starts the definition.',
+    from: 'legacy type-tests, calls.ts, arms.ts and loads.ts',
+    needs: TYPES,
   },
   {
     id: 'data.frozen',
@@ -368,9 +387,21 @@ export const CLAIMS = [
   },
   {
     id: 'publish.reads-are-stable',
-    says: 'A state whose place and data no step changed reads as the same value, from a read and from a snapshot alike, and one that changed reads as another. A snapshot lists its states by name, whatever order they were started in: the names that are array indices, whole numbers below 4294967295 written with no leading zero, first and in their order, and the rest in code-unit order. That is the order an object keeps its keys in once they are entered in code-unit order. Both are so whichever kernel runs them.',
+    says: 'A state whose place, data and what it has in flight no step changed reads as the same value, from a read and from a snapshot alike, and one that changed reads as another. A snapshot lists its states by name, whatever order they were started in: the names that are array indices, whole numbers below 4294967295 written with no leading zero, first and in their order, and the rest in code-unit order. That is the order an object keeps its keys in once they are entered in code-unit order. Both are so whichever kernel runs them.',
     from: 'review of pull request 211',
     needs: HOSTED,
+  },
+  {
+    id: 'publish.in-flight',
+    says: 'A reader sees, by name, every call and read a state’s definition declares, in any of its states, under `pending`, and every timer under `armed`: whether a single call, a read that is one or a timer that is one has one in flight, the keys that have for one for each key, and how many a `many` call has, those waiting for a slot included. A read that states beside each other declare as one and for each key is shown as `data.names-shared-alike` says: as the state that has it in flight declares it, and with nothing in flight as the first state to declare it does. Keys are listed in the order they were called, asked or set, one called or set anew counting from then, and those that are array indices first, smallest first; both kernels list them so. One whose state is not active has nothing in flight. A step that changes only what is in flight, or only the order of its keys, names the state as changed, and work that settles with no handler to run is shown to readers in a step that logs nothing.',
+    from: `${API}, Value`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'publish.in-flight-typed',
+    says: 'What a reader is shown in flight is typed by the shape: `boolean` for a single call, a read that is one and a timer that is one, the keys for one for each key, and a number for a `many` call, read-only. A read states beside each other declare as one and for each key is typed as either. A shape that names no call or read has no `pending`, and one that names no timer no `armed`. An invariant reads them typed the same way.',
+    from: 'legacy type-tests, calls.ts and arms.ts',
+    needs: TYPES,
   },
   {
     id: 'publish.rows-before-messages',
@@ -478,6 +509,12 @@ export const CLAIMS = [
     id: 'answer.prepare-is-a-step',
     says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers; one that answers at once may move as any answerer may.',
     from: `${RFC} §2.3`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.launch-names-its-ask',
+    says: 'The launch of an answer’s work names the ask it answers by its asker’s token, whichever input began the step that launched it, a kept ask released by another included. The launch of no other work names an ask.',
+    from: 'docs/design.md, The runtime',
     needs: BEHAVIOUR,
   },
   {
@@ -617,6 +654,24 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'reconcile.loads-take-turns',
+    says: 'A read for each key with a `concurrency` reads that many keys at once, and the rest wait for a slot in the order they were asked for, each counting as in flight. One no longer asked for while it waits is dropped unread. A read with no `each` takes no `concurrency`, and one is a whole number at least 1.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.loads-poll',
+    says: "A read with `every` is read again that long after each read settles, with what it was asked, for as long as it is asked for: a timer of its own for each key, set as the read’s `done` runs and taken back with its state. With `first: 'after'` it waits before its first read too, and is not in flight while it does. A reload, or args that change, take its timer back and read at once. It is polled at least 1 apart, by a number.",
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.reload-named-by-shape',
+    says: 'A handler launches again only a read its shape names on its state or one above it: one that is one with no key, and one for each key with a key or none. A name that may be either takes no key, a read whose shape does not name it is not launched again, and a read is built as the shape names it, with `concurrency` only on one for each key and `every` as a number or `{ ms, first }`.',
+    from: 'legacy type-tests, loads.ts',
+    needs: TYPES,
+  },
+  {
     id: 'reconcile.circle-refused',
     says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
@@ -685,6 +740,75 @@ export const CLAIMS = [
     says: 'A handler sets only a timer its state or a state above it declares, for the time it gives or else the time declared: a number of milliseconds, not negative and not infinite. Anything else fails the handler.',
     from: `${API}, Def keys`,
     needs: BEHAVIOUR,
+  },
+
+  {
+    id: 'timer.keyed',
+    says: 'A timer declared for each key is one timer for each key it is set for, each restarted or ignored on its own when set again, and expiring with its key. Taking it back with a key takes back that one, and with none every one. A timer that is one is set and taken back with no key, and one for each key with one.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'timer.named-by-shape',
+    says: 'A handler sets only a timer its shape names on its state or one above it: one for each key with its key first, and with how long only where its shape says each setting says, which it then must; and takes one back with a key only where it is one for each key. What expires is given the key and a scope that sets timers.',
+    from: 'legacy type-tests, arms.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'timer.built-by-kind',
+    says: 'A state whose shape names timers defines them, and one that names none defines none. Each is built as its shape names it: `single` or `each`, with an `after` where the shape declares how long and with none where each setting says. Options that may be `undefined`, an `after` that may be, and options of type `any` declare neither. A key that is no option, a `whenArmed` other than restart or ignore, and a bare number or function do not compile, written out or held in a constant.',
+    from: 'legacy type-tests, arms.ts',
+    needs: TYPES,
+  },
+
+  // ---- Calls ----
+  {
+    id: 'call.after-the-handler',
+    says: 'A call is made once the handler that calls it has returned and its change is made: its `args` is given the data as the change left it, in the handler’s unit, so args that throw fail the handler; it is launched when the step leaves, and undone with a handler that fails. What the step itself takes back, by a cancel, a restart or leaving the state that declares it, is never launched, so no work runs for it; a call launched by a step before is aborted. An exit calls as a handler does: what a state that stays declares is launched once the exit has returned, what a state it leaves declares is never launched, and an exit that fails has called nothing.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.when-pending',
+    says: "Calling a `single` call, or an `each` under a key, while one is in flight or waiting does nothing and says so in the trace, or with `whenPending: 'restart'` takes that one back and launches anew. A `many` call is launched each time it is called. A call taken back never runs its `done`.",
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.concurrency',
+    says: 'An `each` or `many` call with a `concurrency` runs that many at once, and the rest wait for a slot in the order called. One waiting counts as in flight.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.cancel',
+    says: 'A cancel takes back what is in flight and drops what waits, once the handler has returned, in the order written among its calls: for an `each` the key named or every key, and for a `many` every one. No `done` runs for what it took back.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.belongs-to-its-state',
+    says: 'A call belongs to the state that declares it, whichever handler on or under it called it: its `progress` and `done` run as handlers of that state while it is active, and leaving it takes back what it has in flight and drops what waits, oldest first. A call with no `done` whose work fails is a defect.',
+    from: `${GUARANTEES}, Cancellation`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.declared',
+    says: 'A handler calls only a call its state or a state above it declares, with a key where it is one for each key and with none where it is not; anything else fails the handler. A call is declared with a kind, work, functions where it has handlers, a `whenPending` only where it is no `many`, and a `concurrency` of a whole number at least 1 only where it is no `single`; a definition that declares one otherwise is not started.',
+    from: `${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'call.named-by-shape',
+    says: 'A handler calls only a call its shape names on its state or one above it, with what its shape says it is called with and nothing else: for one for each key its key first, then its input where the shape names one. It takes one back with a key only where it is one for each key.',
+    from: 'legacy type-tests, calls.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'call.built-by-kind',
+    says: 'A state whose shape names calls defines them, and one that names none defines none. Each is built as its shape names it, `single`, `each` or `many`, as work of the state’s own or as an ask of a state its net names: `whenPending` restarts or ignores and is not on a `many`, `concurrency` is a number and not on a `single`, and `args` is given the key, the input and the data as the kind has them and is needed where the ask does not take the input as it is. Its handlers are given the key only for one for each key, and the input, read-only, only where the shape names one; an ask’s `done` is given how the ask ended, and its `progress` each update the ask reports, in the order reported, in one step for each batch the host hands on, so one step a frame under a frame; each is handed on as reported, `undefined` included; it is typed as the ask’s `progress` as `Required` reads it, so marking that optional adds no `undefined` and a type that includes `undefined` or is `unknown` or `any` is kept as declared, and it is refused where the ask names no progress or names only `undefined`; work with no `args` is given the input. A call is asked by its handler under the key it names, so it names no `from` and no field as `each`.',
+    from: 'legacy type-tests, calls.ts and own-work.ts',
+    needs: TYPES,
   },
 
   // ---- The durability gate ----
@@ -833,6 +957,31 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
 
+  {
+    id: 'host.delivery-wraps-its-steps',
+    says: 'A step an ask given a delivery begins, and each step the settling of its answer’s work begins, is run inside that delivery by `deliver`, and run once whether `deliver` runs it, throws before or after it, runs it twice or never: what an answer reads of its delivery as it prepares is what it reads as its work is done. A step nothing delivered began is run in no delivery. The work of a kept ask is done in its own ask’s delivery, and its `prepare` in that of the input whose step released it.',
+    from: PARITY,
+    needs: HOSTED,
+  },
+  {
+    id: 'host.keeps-nothing-for-what-ended',
+    says: 'The host keeps nothing for what has ended: once an ask is answered and its work has settled, nothing of its delivery is kept, and once the system closes, no delivery, nothing gathered for a frame and no one it told it closed is, while the system itself is still held.',
+    from: 'review of the runtime’s delivery and frames',
+    needs: PACKAGE,
+  },
+  {
+    id: 'host.progress-once-a-frame',
+    says: 'Given a frame, one is asked for at a time, and what each piece of work reports before it comes is one input, its updates in the order reported, taken when the frame comes; what settles hands over what it reported first, and what is aborted reports nothing more, what it had reported for the frame included. A frame that cannot be asked for is a fault, and what was reported is handed over at once. Without a frame, each update is an input of its own.',
+    from: PARITY,
+    needs: HOSTED,
+  },
+  {
+    id: 'host.send-settles-when-its-step-left',
+    says: 'What is sent settles once the step it began has left, so what is read then is what that step left or later; once it is taken where it begins no step; and once the system has closed, taken or not.',
+    from: PARITY,
+    needs: { ...HOSTED, ...PACKAGE },
+  },
+
   // ---- The log ----
   {
     id: 'log.one-for-each-step',
@@ -904,7 +1053,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.children-typed',
-    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives an address typed as that state, by the shape alone: in a net a `Started`, held apart from a name, and outside one the address as text, which carries the same types. What is told it, what work asks of it, with what and for what answer, and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. What `child` gave beside text or a peer is refused, in a net or outside one, even where that state would take it. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives an address typed as that state, by the shape alone: in a net a `Started`, held apart from a name, and outside one the address as text, which carries the same types. What is told it, what work asks of it, with what and for what answer, and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. What `child` gave beside text or a peer is refused, in a net or outside one, even where that state would take it. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads; each gives a handle that is its starter’s to stop, which a system’s `stop` refuses. A call or a load written as an ask names whom it asks as the definition is built, where there is no `child`, so neither asks a state another started: in a net whom it asks is a name of the net or a peer, and outside one text that carries a started state’s types is refused there, as by every address held to nothing.',
     from: `${API}, starts`,
     needs: TYPES,
   },
@@ -925,6 +1074,86 @@ export const CLAIMS = [
     says: 'The package gives the types a program reads a state by: `ShapeOf`, `EventsOf` and `AsksOf`, each exactly what the state declares, `AnyState`, `StateContract`, `Read`, `HandleOf`, `ChildOf` and `BoundTo`.',
     from: 'apack’s imports from the root entry',
     needs: TYPES,
+  },
+
+  // ---- What a program imports ----
+  {
+    id: 'package.asking-is-awaited',
+    says: 'An ask a system makes is a promise of how it ends, the same as its `outcome`, and keeps a way to give it up.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.wait-ends',
+    says: 'A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state is not running as it begins or stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed that state as it is bounded by have left with the test not holding; steps that changed only other states do not count. Once it has settled it holds nothing of the system’s or the signal’s.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.real-clock',
+    says: 'A system the package makes with no clock runs on the real one: a step is given the time of day, a timer runs no sooner than it was set for, one taken back never runs and keeps no program from ending, and one longer than a timer of the platform holds is waited in parts. One made with a clock runs on that clock.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.window-frame',
+    says: 'A window frame runs what it is given once: at the next paint while the window shows, at the next turn while it is hidden, and at a turn for what still waits for a paint when the window is hidden.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.commit-hook-sends-in-turn',
+    says: 'What a store runs once a step has committed, still inside the step, may send: what it sends is taken after that step and in the same turn, before the call that began the step returns, with no step entered inside another and nothing scheduled for later.',
+    from: `${API}, afterTransact`,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.peer-port',
+    says: 'A peer is a function, told the event and the step that told it, or a port, told its name, the event and that step as `origin`, so the port of a transport is a peer as it is.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.typed-peers',
+    says: 'A system held to a net takes as a peer only a name the net declares, and none where it declares none or says nothing of peers, and the peer of a name is told that peer’s events, narrowed by their type and read: nothing in them is written, at any depth, and a list a field holds is not changed in place. A system held to no net takes any name, as a function or a port.',
+    from: PARITY,
+    needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.called-unbound',
+    says: 'Every function a program gives the system or the testing kit is called unbound and typed `this: void`, so one that declares a `this` does not compile: what a step is run inside and the frame, a peer that is a function, what is told the system closed, what a wait asks of a state, how a run makes its events, what it is set up with and what holds after each step, and what a window gives a frame. What a run has sent is handed over read. A port is an object, and its members are called as its methods, by `peer` and `attach` alike, on either kernel: a port written as a class is a port to both.',
+    from: 'the door’s rule for what a definition gives, held of what a program gives the system',
+    needs: { ...PACKAGE, ...PACKAGE_TYPES, real: 5 },
+  },
+  {
+    id: 'package.typed-system-is-a-system',
+    says: 'A system held to a net is a system: whatever takes one, joining two included, takes it.',
+    from: PARITY,
+    needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.stop-takes-its-own',
+    says: 'A system’s stop takes the handle of a state an input started, or none, and does not compile with the handle of a state another started: the one `at` gives for an address `address` made, and the one a component’s `child` gives. That handle is read, sent to and asked as any other.',
+    from: PARITY,
+    needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.from-events',
+    says: 'A run of events sends what it draws from its seed one after another, each once the step the one before began has left, on a system of its own, and holds what must hold after each step that changed anything. A run where it does not hold, or a defect is reported, sends nothing more and fails naming its seed, what it sent and what failed first. Each run is drawn from a seed of its own, one more than the run before. A state that takes an event with no way to make it, or takes none, is refused. The same seed sends the same events.',
+    from: PARITY,
+    needs: PACKAGE,
+  },
+  {
+    id: 'package.from-events-given',
+    says: 'A run of events starts a state whose shape marks fields as given with what it is given, and does not compile without it, with it of another type, or with it for a state given nothing.',
+    from: PARITY,
+    needs: { ...PACKAGE, ...PACKAGE_TYPES },
+  },
+  {
+    id: 'package.template-types',
+    says: 'A component’s template reads a state it took apart without `.value`, reads the field of one state only inside a `v-if` that says the state is there, reads a state another started only inside a `v-if` on it or through `?.`, and sends only events the state takes, with what they carry. Every other such line does not compile.',
+    from: PARITY,
+    needs: PACKAGE,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

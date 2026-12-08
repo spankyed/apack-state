@@ -565,6 +565,8 @@ export const fromOutside = [
   sys.child(parentHandle, 'nobody'),
   // @ts-expect-error an event the state it started does not take
   sys.send(sys.child(parentHandle, 'one'), { type: 'POKE' }),
+  // @ts-expect-error and it is the starter's to stop, typed as it is
+  sys.stop(sys.child(parentHandle, 'one')),
 ]
 
 // What reaches the states another started, and what a window is given of a state, are types of their own
@@ -593,6 +595,7 @@ type Files = {
         READ: { args: { path: string }; answer: string; refuses: 'missing'; progress: { read: number } }
         LIST: { args: undefined; answer: readonly string[] }
         SAVE: { args: { page: number } | undefined; answer: number }
+        PEEK: { args: undefined; answer: string; progress?: { read: number } }
       }
     }
     log: { events: { type: 'LINE'; line: string } }
@@ -756,6 +759,59 @@ export const asking = [
         // @ts-expect-error and in its done
         done: (_outcome, { tell }) => (tell('brain', { type: 'OPENED', path: '' }), ''),
       }),
+    }),
+  }),
+]
+
+// A load that asks is one, or one for each key, as the shape names it, and is asked again as often as it says. What
+// an ask reports is its progress as `Required` reads it, so marking it optional reports it all the same
+// holds: door.load-asks
+type Paced = { data: Reader['data'] & { ids: readonly string[] }; loads: { one: 'single'; many: 'each' } }
+const paced = stateIn<Files>({ resolve: (name) => `pack/${name}`, peers })<Paced, E>()
+const pacedData = { ...text, ids: [] }
+export const pacing = [
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      one: load('files', 'PEEK', {
+        every: 1000,
+        progress: (update) => {
+          const heard: [typeof update] extends [never] ? 'nothing' : 'what was read' = 'what was read'
+          void [heard, update.read satisfies number]
+        },
+        done: () => {},
+      }),
+      many: load('files', 'READ', {
+        each: 'ids',
+        args: (key) => ({ path: key }),
+        every: { ms: 10, first: 'after' },
+        concurrency: 2,
+        done: () => {},
+      }),
+    }),
+  }),
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      // @ts-expect-error one read is one at a time, and holds to no number of them
+      one: load('files', 'LIST', { concurrency: 2, done: () => {} }),
+      many: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
+    }),
+  }),
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      one: load('files', 'LIST', { done: () => {} }),
+      // @ts-expect-error a read the shape names for each key is one for each key
+      many: load('files', 'LIST', { done: () => {} }),
+    }),
+  }),
+  paced({
+    data: pacedData,
+    loads: (load) => ({
+      one: load('files', 'LIST', { done: () => {} }),
+      // @ts-expect-error how often it is asked again is a number of milliseconds
+      many: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), every: 'often', done: () => {} }),
     }),
   }),
 ]

@@ -184,13 +184,13 @@ export const siblings = [
 // What runs when a timer expires changes its state as any handler does
 // holds: data.change-typed
 export const expired = [
-  state<{ data: { n: number } }>()({
+  state<{ data: { n: number }; arms: { t: 'single' } }>()({
     data: { n: 0 },
-    arms: { t: { after: 1, expired: ({ data }) => ({ data: { n: data.n + 1 } }) } },
+    arms: ({ single }) => ({ t: single({ after: 1, expired: ({ data }) => ({ data: { n: data.n + 1 } }) }) }),
   }),
-  state<{ data: { n: number } }>()({
+  state<{ data: { n: number }; arms: { t: 'single' } }>()({
     data: { n: 0 },
     // @ts-expect-error its change is checked against the state's data
-    arms: { t: { after: 1, expired: () => ({ data: { n: 'wrong' } }) } },
+    arms: ({ single }) => ({ t: single({ after: 1, expired: () => ({ data: { n: 'wrong' } }) }) }),
   }),
 ]

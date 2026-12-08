@@ -75,7 +75,7 @@ export const progress: readonly Case[] = [
       )
       equal(
         b.read('s'),
-        { at: 'idle', data: { seen: [{ n: 1 }, { n: 2 }, 'done', 'a', 'leave'] } },
+        { at: 'idle', data: { seen: [{ n: 1 }, { n: 2 }, 'done', 'a', 'leave'] }, pending: {}, armed: {} },
         'and changes nothing',
       )
       const dropped = progressed(b, second, 'dropped')

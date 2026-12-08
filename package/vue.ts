@@ -88,7 +88,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
   const bound = (system: System, state: ComputedRef<unknown>, refOf: () => string): Bound<unknown, AnyEvent> => ({
     state,
     send: (event) => system.send({ ref: refOf() }, event as never),
-    child: ((name: string, key?: string) => ({ ref: address(refOf(), name, key) })) as ChildOf<Shape>,
+    child: ((name: string, key?: string) => system.at(address(refOf(), name, key))) as ChildOf<Shape>,
   })
 
   /** Reads a state the window runs, by name. It keeps the last it read through a stop, until the state runs again. */

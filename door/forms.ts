@@ -286,6 +286,7 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
     return own
   }
   entries('arms', { expired: 0 })
+  entries('calls', { progress: 1, done: 1 })
   entries('holds', { acquired: 0, failed: 1 })
   entries('follows', { updated: 1 })
   entries('loads', { progress: 1, done: 1 })
@@ -325,15 +326,13 @@ export const forms = (def: Def): Def => formsOf(def as Table, '', def) as Def
 /**
  * A load whose work asks `name` of `to`, given what `args` makes, and whose `done` is handed how the ask ended. Work
  * that failed, as one whose name `resolve` refused does, ended the ask as failed. What the answer reports while it
- * is worked out is the load's progress.
+ * is worked out is the load's progress. The rest of what it is given, how often it is read again among it, is the
+ * load's as it is.
  */
 export const askLoad = (to: unknown, name: string, options: Table): Table => {
-  const done = options['done']
-  const progress = options['progress']
+  const { done, progress, ...rest } = options
   return {
-    ...('from' in options ? { from: options['from'] } : {}),
-    ...('each' in options ? { each: options['each'] } : {}),
-    ...('args' in options ? { args: options['args'] } : {}),
+    ...rest,
     work: (input: unknown, scope: WorkScope) =>
       progress === undefined
         ? scope.ask(to as string, name, input)

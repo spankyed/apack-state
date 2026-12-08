@@ -1,11 +1,16 @@
 // What a program imports, used as a program uses it: a Vue component's reading of a state, and what a test uses.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, ok, throws } from 'node:assert'
+import { deepStrictEqual as equal, ok, rejects, throws } from 'node:assert'
+import { spawn } from 'node:child_process'
+import { setImmediate as turn } from 'node:timers/promises'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
-import { defined, isRefusal, state, system, within } from '../../package/index.ts'
-import { connect, defectGuard, manualClock, waitFor } from '../../package/testing.ts'
+import { defined, given, isRefusal, state, system, windowFrame, within } from '../../package/index.ts'
+import { connect, defectGuard, fromEvents, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
 
 const counter = state()({
@@ -39,7 +44,9 @@ test('a component reads a state by name, is told when a step that changed it lea
   const seen = []
   const { scope, got } = setup(() => {
     const bound = useState('counter')
-    watchEffect(() => void seen.push(bound.state.value.data.n), { flush: 'sync' })
+    watchEffect(() => void seen.push(bound.state.value.data.n), {
+      flush: 'sync',
+    })
     return bound
   })
   equal(seen, [0], 'it reads what the state shows, by the name it resolved')
@@ -120,7 +127,10 @@ test('two components reading one state share one box, and the system is listened
   watched.start('s', counter)
   const mount = () => {
     const scope = effectScope()
-    return { scope, bound: scope.run(() => app.runWithContext(() => binding.useState('s'))) }
+    return {
+      scope,
+      bound: scope.run(() => app.runWithContext(() => binding.useState('s'))),
+    }
   }
   const [one, two] = [mount(), mount()]
   equal(listening, ['on'], 'one subscription serves both')
@@ -212,9 +222,12 @@ test('a wait settles when the state is so, and listens no longer', async () => {
   sys.send(s, { type: 'INC' })
   equal((await at2).data.n, 2, 'and settles when it comes to be so')
   equal(listening.size, 0, 'and listens no more')
-  const gone = waitFor(watched, sys.at('nowhere'), () => true)
-  sys.start('nowhere', counter)
-  equal((await gone).data.n, 0, 'a state that does not run yet is waited for')
+  await rejects(
+    waitFor(watched, sys.at('nowhere'), () => true),
+    /nowhere was waited for, and it is not running/,
+    'a state that does not run yet is not waited for: the wait is given up at once',
+  )
+  equal(listening.size, 0, 'having never listened')
   sys.close()
 })
 
@@ -246,7 +259,10 @@ test('a guard keeps the defects a system reports, and two systems are joined and
   await window.settled()
   equal([backend.read(far)?.data.got, guard.defects.length], [1, 1], 'and parted, it is a defect that reaches nobody')
   const lost = []
-  const alone = system({ clock: manualClock(), onDefect: (defect) => void lost.push(defect.message) })
+  const alone = system({
+    clock: manualClock(),
+    onDefect: (defect) => void lost.push(defect.message),
+  })
   const apart = alone.start('far', teller)
   const window2 = system({ clock: manualClock() })
   const near2 = window2.start('near', teller)
@@ -272,7 +288,10 @@ test('a reader is within a state it is at or inside, and nowhere a name only beg
   const nested = state()({
     data: {},
     initial: 'open',
-    states: { open: { initial: 'idle', states: { idle: {}, busy: {} } }, opened: {} },
+    states: {
+      open: { initial: 'idle', states: { idle: {}, busy: {} } },
+      opened: {},
+    },
     on: { MOVE: (event) => ({ at: event.to }) },
     answers: { NO: (_args, { refuse }) => refuse('no', 'it says no') },
   })
@@ -292,4 +311,744 @@ test('a reader is within a state it is at or inside, and nowhere a name only beg
     [true, false, false],
     'what the door built is told from a table that looks like it',
   )
+})
+
+/** A system whose subscriptions and close listeners are counted, so a wait can be seen to hold none once it settles. */
+const counted = (sys) => {
+  const held = { subscribe: 0, onClose: 0 }
+  const counting = (what) => (told) => {
+    held[what] += 1
+    const off = sys[what](told)
+    let on = true
+    return () => {
+      if (on) held[what] -= 1
+      on = false
+      off()
+    }
+  }
+  return {
+    held,
+    sys: {
+      ...sys,
+      subscribe: counting('subscribe'),
+      onClose: counting('onClose'),
+    },
+  }
+}
+
+/** A signal of the host's, with its listeners counted. */
+const signalled = () => {
+  const controller = new AbortController()
+  let listening = 0
+  const signal = {
+    get aborted() {
+      return controller.signal.aborted
+    },
+    get reason() {
+      return controller.signal.reason
+    },
+    addEventListener: (type, listener) => (listening++, controller.signal.addEventListener(type, listener)),
+    removeEventListener: (type, listener) => (listening--, controller.signal.removeEventListener(type, listener)),
+  }
+  return {
+    signal,
+    abort: (why) => controller.abort(why),
+    listening: () => listening,
+  }
+}
+
+// holds: package.asking-is-awaited
+test('an ask is awaited to how it ends, and keeps its outcome and a way to give it up', async () => {
+  const sys = system()
+  const s = sys.start(
+    's',
+    state()({
+      answers: (answer) => ({
+        GET: () => 'got',
+        SLOW: answer('SLOW', {
+          work: () => new Promise(() => {}),
+          done: () => 'never',
+        }),
+      }),
+    }),
+  )
+  const asking = sys.ask(s, 'GET', undefined)
+  equal(await asking, { ok: true, value: 'got' }, 'awaited, it is how it ended')
+  equal(await asking.outcome, { ok: true, value: 'got' }, 'as its outcome is')
+  const slow = sys.ask(s, 'SLOW', undefined)
+  slow.gone()
+  equal((await slow).ok === false && (await slow).failure.kind, 'gone', 'and one given up ends as gone')
+  sys.close()
+})
+
+// holds: host.send-settles-when-its-step-left
+test('what is sent settles once its step has left, so what is read after it is that step', async () => {
+  const sys = system()
+  const s = sys.start('s', counter)
+  equal(await sys.send(s, { type: 'INC' }), undefined)
+  equal(sys.read(s)?.data.n, 1, 'the step it began has left')
+  await sys.send(s, { type: 'NOTHING' })
+  sys.close()
+  await sys.send(s, { type: 'INC' })
+  ok(sys.closed(), 'and what is sent to a system that has closed settles too')
+})
+
+// holds: package.wait-ends
+test('a wait is given up when its state is not running or stops, its system closes, its signal aborts or its steps run out', async () => {
+  const made = system()
+  const { sys, held } = counted(made)
+  const s = made.start('s', counter)
+  const none = () => equal(held, { subscribe: 0, onClose: 0 }, 'and it holds nothing of the system')
+
+  const stops = waitFor(sys, s, (shown) => shown.data.n === 5)
+  await made.stop(s)
+  await rejects(stops, /s was waited for, and it stopped/, 'a state that ran and stops gives it up')
+  none()
+  await rejects(
+    waitFor(sys, s, () => true),
+    /s was waited for, and it is not running/,
+    'as a state not running as the wait begins does, at once',
+  )
+  none()
+
+  made.start('s', counter)
+  const bounded = waitFor(sys, s, (shown) => shown.data.n === 5, { steps: 2 })
+  await made.send(s, { type: 'INC' })
+  equal(held.subscribe, 1, 'one step of two has left, and it goes on')
+  await made.send(s, { type: 'INC' })
+  await rejects(bounded, /2 step\(s\) of it left with it not so/, 'and once the second has, it is given up')
+  none()
+  await rejects(
+    waitFor(sys, s, () => false, { steps: 0 }),
+    /0 step\(s\)/,
+    'no steps at all is now or never',
+  )
+  equal((await waitFor(sys, s, (shown) => shown.data.n === 2, { steps: 0 })).data.n, 2, 'and now is enough')
+  const other = made.start('other', counter)
+  const own = waitFor(sys, s, (shown) => shown.data.n === 3, { steps: 1 })
+  await made.send(other, { type: 'INC' })
+  await made.send(other, { type: 'INC' })
+  await made.send(s, { type: 'INC' })
+  equal((await own).data.n, 3, 'the steps it is bounded by are its state’s own: another state’s do not count')
+  for (const steps of [-1, 1.5, Number.NaN]) {
+    await rejects(
+      waitFor(sys, s, () => true, { steps }),
+      RangeError,
+      `${steps} is no bound`,
+    )
+  }
+  none()
+
+  const thrown = waitFor(sys, s, (shown) => {
+    if (shown.data.n === 4) throw new Error('it broke')
+    return false
+  })
+  await made.send(s, { type: 'INC' })
+  await rejects(thrown, /it broke/, 'what `is` throws gives it up with that')
+  none()
+
+  const { signal, abort, listening } = signalled()
+  const aborted = waitFor(sys, s, () => false, { signal })
+  equal(listening(), 1)
+  abort('no longer')
+  await rejects(aborted, (why) => why === 'no longer', 'a signal that aborts gives it up with its reason')
+  equal(listening(), 0, 'and is listened to no longer')
+  none()
+  await rejects(
+    waitFor(sys, s, () => true, { signal }),
+    (why) => why === 'no longer',
+    'as one that has aborted does',
+  )
+
+  const listened = signalled()
+  const closes = waitFor(sys, s, () => false, { signal: listened.signal })
+  made.close('the test is over')
+  await rejects(closes, /the system closed: the test is over/, 'a system that closes gives it up, saying why')
+  equal(listened.listening(), 0, 'with the signal listened to no longer')
+  none()
+  await rejects(
+    waitFor(sys, s, () => false),
+    /the system has closed/,
+    'and one that has closed gives it up at once',
+  )
+  none()
+})
+
+test('a wait narrows what it settles with to what its test says', async () => {
+  const sys = system()
+  const s = sys.start('s', counter)
+  const shown = await waitFor(sys, s, (value) => value.data.n === 0)
+  equal(shown.data.n, 0)
+  sys.close()
+})
+
+/** Collects what nothing holds, and says how many of `refs` something still holds. */
+const stillHeld = async (refs) => {
+  v8.setFlagsFromString('--expose-gc')
+  const gc = vm.runInNewContext('gc')
+  // A WeakRef keeps what it was made for until the turn it was made in ends, so collect over a few turns
+  for (let i = 0; i < 3; i++) {
+    await turn()
+    gc()
+  }
+  return refs.filter((ref) => ref.deref() !== undefined).length
+}
+
+/** An answer that is done at once, or never, after reporting once what it was asked, each report kept by `made`. */
+const saving = (forever, made) =>
+  state()({
+    data: {},
+    answers: (answer) => ({
+      SAVE: answer('SAVE', {
+        prepare: (args) => args,
+        work: (args, { progress }) => {
+          progress(made({ args }))
+          return forever ? new Promise(() => {}) : Promise.resolve(args)
+        },
+        done: (outcome) => outcome.value,
+      }),
+    }),
+  })
+
+// holds: host.keeps-nothing-for-what-ended
+test('the host keeps nothing for what has ended: the delivery of an answered ask, nor anything once it closes', async () => {
+  const deliveries = []
+  const updates = []
+  /** Asks under a delivery made here, so that only the system and the ask can hold it. */
+  const asked = (sys, s, n) => {
+    const delivery = { window: n }
+    deliveries.push(new WeakRef(delivery))
+    return sys.ask(s, 'SAVE', n, undefined, { delivery })
+  }
+
+  const answering = system({ clock: manualClock(), deliver: (_delivery, run) => run() })
+  const s = answering.start(
+    's',
+    saving(false, (update) => update),
+  )
+  for (let n = 0; n < 10; n++) await asked(answering, s, n)
+  await answering.settled()
+  equal(await stillHeld(deliveries), 0, 'an ask answered and its work settled, nothing of its delivery is kept')
+  equal(answering.closed(), false, 'while the system that answered it runs on')
+  answering.close()
+  deliveries.length = 0
+
+  const framed = system({
+    clock: manualClock(),
+    deliver: (_delivery, run) => run(),
+    frame: () => {},
+  })
+  const working = framed.start(
+    's',
+    saving(true, (update) => (updates.push(new WeakRef(update)), update)),
+  )
+  let asks = Array.from({ length: 10 }, (_, n) => asked(framed, working, n))
+  const closers = []
+  const listen = () => {
+    const told = () => {}
+    closers.push(new WeakRef(told))
+    framed.onClose(told)
+  }
+  listen()
+  await turn()
+  equal(await stillHeld(deliveries), 10, 'work still running is done inside its delivery, which is kept for it')
+  equal(await stillHeld(updates), 10, 'and what it reported is gathered for a frame that has not come')
+  equal(await stillHeld(closers), 1, 'and whoever is to be told it closed is kept until then')
+  framed.close('the test is over')
+  await Promise.all(asks)
+  asks = []
+  equal(await stillHeld(deliveries), 0, 'once the system closes, no delivery is kept')
+  equal(await stillHeld(updates), 0, 'nor anything gathered for a frame')
+  equal(await stillHeld(closers), 0, 'nor whoever it told it closed')
+  equal(framed.closed(), true)
+})
+
+// holds: package.real-clock
+test('a system made with no clock runs on the real one, a long timer in parts and one taken back never', async (t) => {
+  const sys = system()
+  t.after(() => sys.close())
+  const before = Date.now()
+  const s = sys.start(
+    's',
+    state()({
+      data: { rang: [], stamped: 0 },
+      arms: {
+        soon: {
+          expired: ({ data }) => ({ data: { rang: [...data.rang, 'soon'] } }),
+        },
+        never: {
+          expired: ({ data }) => ({ data: { rang: [...data.rang, 'never'] } }),
+        },
+        long: {
+          expired: ({ data }) => ({ data: { rang: [...data.rang, 'long'] } }),
+        },
+      },
+      on: {
+        ARM: (event, { arm }) => arm(event.name, event.ms),
+        DISARM: (event, { disarm }) => disarm(event.name),
+        STAMP: (_event, { now }) => ({ data: { stamped: now } }),
+      },
+    }),
+  )
+  await sys.send(s, { type: 'STAMP' })
+  const stamped = sys.read(s)?.data.stamped
+  ok(stamped >= before && stamped <= Date.now(), 'a step is given the time of day')
+  await sys.send(s, { type: 'ARM', name: 'never', ms: 5 })
+  await sys.send(s, { type: 'DISARM', name: 'never' })
+  await sys.send(s, { type: 'ARM', name: 'soon', ms: 20 })
+  await waitFor(sys, s, (shown) => shown.data.rang.includes('soon'))
+  ok(Date.now() - before >= 20, 'a timer waits as long as it was set for, by the time of day')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  equal(sys.read(s)?.data.rang, ['soon'], 'and one taken back never runs')
+
+  // A wait longer than a timer holds is waited in parts: the first as long as one holds, then the rest
+  const real = globalThis.setTimeout
+  const asked = []
+  globalThis.setTimeout = (run, ms) => (asked.push([run, ms]), real(() => {}, 0))
+  try {
+    await sys.send(s, { type: 'ARM', name: 'long', ms: 2 ** 31 + 9 })
+  } finally {
+    globalThis.setTimeout = real
+  }
+  equal(
+    asked.map(([, ms]) => ms),
+    [2 ** 31 - 1],
+    'the first part is as long as a timer holds',
+  )
+  asked[0][0]()
+  equal(sys.read(s)?.data.rang, ['soon'], 'and it does not run when that part is over')
+  await waitFor(sys, s, (shown) => shown.data.rang.includes('long'))
+})
+
+// holds: package.real-clock
+test('a system made with a clock runs on that one', async (t) => {
+  const clock = manualClock(1000)
+  const sys = system({ clock })
+  t.after(() => sys.close())
+  const s = sys.start(
+    's',
+    state()({
+      data: { stamped: 0, rang: false },
+      arms: { soon: { expired: () => ({ data: { rang: true } }) } },
+      on: {
+        GO: (_event, { now, arm }) => (arm('soon', 5), { data: { stamped: now } }),
+      },
+    }),
+  )
+  await sys.send(s, { type: 'GO' })
+  equal(sys.read(s)?.data, { stamped: 1000, rang: false })
+  clock.advance(5)
+  await waitFor(sys, s, (shown) => shown.data.rang)
+})
+
+// A program whose timer was taken back ends, as one with no timer would: the timer is not waiting still
+const ends = `
+const { state, system } = await import(process.argv[1])
+const sys = system()
+const s = sys.start('s', state()({
+  data: {},
+  arms: { never: { expired: () => {} } },
+  on: { ARM: (_event, { arm }) => arm('never', 2 ** 31 + 9), DISARM: (_event, { disarm }) => disarm('never') },
+}))
+await sys.send(s, { type: 'ARM' })
+await sys.send(s, { type: 'DISARM' })
+`
+
+// holds: package.real-clock
+test('a program whose only timer was taken back ends', { timeout: 60_000 }, async (t) => {
+  const { code } = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ['--input-type=module', '-e', ends, fileURLToPath(new URL('../../package/index.ts', import.meta.url))],
+      {
+        stdio: 'inherit',
+      },
+    )
+    // A program that does not end is ended with the test, which has failed
+    t.after(() => child.kill())
+    child.on('error', reject)
+    child.on('exit', (code) => resolve({ code }))
+  })
+  equal(code, 0)
+})
+
+// holds: package.window-frame
+test('a window frame is the next paint while the window shows, the next turn while it is hidden, and runs once', () => {
+  let hidden = false
+  const paints = []
+  const turns = []
+  let onHidden
+  const frame = windowFrame({
+    hidden: () => hidden,
+    frame: (run) => void paints.push(run),
+    later: (run) => void turns.push(run),
+    onHidden: (listener) => void (onHidden = listener),
+  })
+  const ran = []
+  frame(() => ran.push('shown'))
+  equal([paints.length, turns.length], [1, 0], 'while the window shows it waits for a paint')
+  hidden = true
+  frame(() => ran.push('hidden'))
+  equal([paints.length, turns.length], [1, 1], 'while it is hidden it waits for a turn')
+  onHidden()
+  equal(turns.length, 3, 'what still waits is given a turn as the window is hidden, a paint not coming')
+  for (const run of [...turns, ...paints]) run()
+  for (const run of [...turns, ...paints]) run()
+  equal(ran.sort(), ['hidden', 'shown'], 'and each runs once, whichever comes first')
+})
+
+// holds: package.commit-hook-sends-in-turn
+test('what a store runs once a step has committed sends in its turn: after that step, before the send returns', () => {
+  const log = []
+  const hooks = []
+  const sys = system({
+    clock: manualClock(),
+    // A store that, as a database does, runs what waited on a commit once the commit is made, still inside the step
+    transact: (run) => {
+      const kept = run()
+      for (const hook of hooks.splice(0)) hook()
+      return kept
+    },
+    log: (step) => log.push(`step ${step.number} changed ${Object.keys(step.changed)}`),
+  })
+  const told = sys.start('told', counter)
+  const s = sys.start(
+    's',
+    state()({
+      data: { n: 0 },
+      on: {
+        INC: (_event, { data }) => {
+          hooks.push(() => {
+            log.push(`hook sees ${sys.read(told)?.data.n}`)
+            void sys.send(told, { type: 'INC' })
+          })
+          return { data: { n: data.n + 1 } }
+        },
+      },
+    }),
+  )
+  log.length = 0
+  void sys.send(s, { type: 'INC' })
+  equal(sys.read(told)?.data.n, 1, 'the send a commit hook made has been taken before the send that began it returns')
+  equal(
+    log,
+    ['hook sees 0', 'step 3 changed s', 'step 4 changed told'],
+    'it runs inside the step, which is logged before the step its send began',
+  )
+  sys.close()
+})
+
+// holds: package.called-unbound
+test('every function a program gives the system or the testing kit is called unbound, a peer that is a function among them', async () => {
+  const seen = {}
+  /** A function that says whether it was called with a `this`, under its name. */
+  const see = (what, does = () => {}) =>
+    function (...args) {
+      seen[what] = seen[what] === 'bound' || this !== undefined ? 'bound' : 'unbound'
+      return does(...args)
+    }
+  const sys = system({
+    clock: manualClock(),
+    deliver: see('deliver', (_delivery, run) => run()),
+    frame: see('frame', (run) => run()),
+  })
+  sys.onClose(see('onClose'))
+  sys.peer('log', see('peer'))
+  const s = sys.start(
+    's',
+    state()({
+      data: { n: 0 },
+      on: {
+        INC: (_event, { data, tell }) => (tell({ peer: 'log' }, { type: 'LINE' }), { data: { n: data.n + 1 } }),
+      },
+      answers: (answer) => ({
+        SAVE: answer('SAVE', {
+          work: (_args, { progress }) => (progress(1), Promise.resolve(1)),
+          done: (outcome) => outcome.value,
+        }),
+      }),
+    }),
+  )
+  await sys.send(s, { type: 'INC' })
+  await sys.ask(s, 'SAVE', undefined, undefined, { delivery: 'client' })
+  await waitFor(
+    sys,
+    s,
+    see('waitFor is', (shown) => shown.data.n === 1),
+  )
+  sys.close()
+  await fromEvents({
+    state: counter,
+    events: { INC: see('maker', () => ({ type: 'INC' })) },
+    around: see('around'),
+    always: see('always'),
+    steps: 2,
+    runs: 1,
+    seed: 1,
+  })
+  let hide
+  const frame = windowFrame({
+    hidden: see('hidden', () => false),
+    // A paint that never comes, so hiding hands what waits for it to a turn
+    frame: see('env frame'),
+    later: see('later', (run) => run()),
+    onHidden: see('onHidden', (listener) => void (hide = listener)),
+  })
+  frame(() => {})
+  frame(() => {})
+  hide()
+  equal(
+    seen,
+    Object.fromEntries(
+      [
+        'deliver',
+        'frame',
+        'onClose',
+        'peer',
+        'waitFor is',
+        'maker',
+        'around',
+        'always',
+        'hidden',
+        'env frame',
+        'later',
+        'onHidden',
+      ].map((what) => [what, 'unbound']),
+    ),
+  )
+})
+
+// holds: package.peer-port
+test('a peer may be a port, told its name, the event and the step that told it', async (t) => {
+  const sys = system({ clock: manualClock(), name: 'backend' })
+  t.after(() => sys.close())
+  const heard = []
+  sys.peer('window', {
+    tell: (name, event, how) => void heard.push([name, event.type, how?.origin?.system]),
+  })
+  sys.peer('log', (event, tie) => void heard.push(['log', event.type, tie.system]))
+  const s = sys.start(
+    's',
+    state()({
+      on: {
+        GO: (_event, { tell }) => (
+          tell({ peer: 'window' }, { type: 'HELLO' }),
+          tell({ peer: 'log' }, { type: 'LINE' })
+        ),
+      },
+    }),
+  )
+  await sys.send(s, { type: 'GO' })
+  equal(
+    heard,
+    [
+      ['window', 'HELLO', 'backend'],
+      ['log', 'LINE', 'backend'],
+    ],
+    'a port is told as a port is, and a function as a function is',
+  )
+})
+
+const tally = state()({
+  data: { n: 0 },
+  initial: 'up',
+  states: {
+    up: {
+      on: {
+        ADD: (event, { data }) => ({ data: { n: data.n + event.by } }),
+        FLIP: () => ({ at: 'down' }),
+      },
+    },
+    down: {
+      on: {
+        FLIP: () => ({ at: 'up' }),
+        SUB: (_event, { data }) => ({ data: { n: data.n - 1 } }),
+      },
+    },
+  },
+})
+const makers = {
+  ADD: (random) => ({ type: 'ADD', by: random.int(3) }),
+  FLIP: () => ({ type: 'FLIP' }),
+  SUB: () => ({ type: 'SUB' }),
+}
+
+// holds: package.from-events
+test('runs of events drawn from a seed: each sent once the one before has left, and what holds held after each', async () => {
+  /** Where the state is after these events, worked out by hand. */
+  const model = (sent) => {
+    let [at, n] = ['up', 0]
+    for (const event of sent) {
+      if (event.type === 'FLIP') at = at === 'up' ? 'down' : 'up'
+      else if (event.type === 'ADD' && at === 'up') n += event.by
+      else if (event.type === 'SUB' && at === 'down') n -= 1
+    }
+    return [at, n]
+  }
+  const drawn = async () => {
+    const seen = []
+    await fromEvents({
+      state: tally,
+      events: makers,
+      always: (shown, sent) => void seen.push({ shown: [shown.at, shown.data.n], sent: [...sent] }),
+      steps: 6,
+      runs: 2,
+      seed: 7,
+    })
+    return seen
+  }
+  const seen = await drawn()
+  equal(
+    seen.map(({ sent }) => model(sent)),
+    seen.map(({ shown }) => shown),
+    'each time it is held, the state is what the events sent so far make it, each taken before the next is sent',
+  )
+  ok(
+    seen.length > 1 && seen.every(({ sent }) => sent.length >= 1 && sent.length <= 6),
+    'it is held after steps of each run, which sends six',
+  )
+  ok(
+    seen.some(({ sent }, i) => i > 0 && sent.length <= seen[i - 1].sent.length),
+    'and a second run starts again from nothing sent',
+  )
+  equal(await drawn(), seen, 'the same seed sends the same events')
+
+  await rejects(
+    fromEvents({
+      state: tally,
+      events: makers,
+      always: (shown) => {
+        if (shown.data.n < 0) throw new Error('below nothing')
+      },
+      steps: 40,
+      runs: 20,
+      seed: 1,
+    }),
+    (error) => /^Run \d+, from seed \d+, failed after sending [A-Z, ]+: below nothing$/.test(error.message),
+    'a run where it does not hold is named by its seed, with what it sent and why it failed',
+  )
+  await rejects(
+    fromEvents({
+      state: tally,
+      events: { ADD: makers.ADD },
+      always: () => {},
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }),
+    /No way to make FLIP, SUB, which the state takes/,
+    'an event the state takes with no way to make it is refused',
+  )
+  await rejects(
+    fromEvents({
+      state: state()({ data: { n: 0 } }),
+      events: {},
+      always: () => {},
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }),
+    /takes no event/,
+    'as is a state that takes none',
+  )
+  await rejects(
+    fromEvents({
+      state: state()({
+        data: { n: 0 },
+        on: { BAD: () => ({ data: { gone: 1 } }) },
+      }),
+      events: { BAD: () => ({ type: 'BAD' }) },
+      always: () => {},
+      steps: 3,
+      runs: 1,
+      seed: 1,
+    }),
+    /failed after sending BAD: a defect: /,
+    'a defect fails the run, and nothing more is sent',
+  )
+  await rejects(
+    fromEvents({
+      state: state()({
+        data: { n: 0 },
+        on: {
+          TELL: (_event, { data, tell }) => (tell({ peer: 'nobody' }, { type: 'HI' }), { data: { n: data.n + 1 } }),
+        },
+      }),
+      events: { TELL: () => ({ type: 'TELL' }) },
+      always: () => {
+        throw new Error('what holds')
+      },
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }),
+    /failed after sending TELL: what holds$/,
+    'a run fails for what failed first: here what holds, before the defect of telling no one',
+  )
+  let held = 0
+  await rejects(
+    fromEvents({
+      state: state()({ data: { n: 0 }, on: { INC: (_event, { data }) => ({ data: { n: data.n + 1 } }) } }),
+      events: { INC: () => ({ type: 'INC' }) },
+      always: () => {
+        held += 1
+        if (held === 2) throw new Error('the second')
+      },
+      steps: 1,
+      runs: 3,
+      seed: 5,
+    }),
+    /: Run 2, from seed 6, failed after sending INC: the second$/,
+    'each run is drawn from a seed of its own, which names it',
+  )
+})
+
+// holds: package.from-events
+test('a run of events is the run a test makes by sending each once the step the one before began has left', async () => {
+  // Work that settles at once lands between two events only where each is sent once the one before has left
+  const working = state()({
+    data: { order: [], n: 0 },
+    on: { GO: (_event, { data }) => ({ data: { order: [...data.order, 'GO'], n: data.n + 1 } }) },
+    run: (run) =>
+      run({
+        args: (data) => data.n,
+        work: async (n) => n,
+        done: (outcome, { data }) => ({ data: { order: [...data.order, `done ${outcome.value}`] } }),
+      }),
+  })
+  let last = { order: [], sent: [] }
+  await fromEvents({
+    state: working,
+    events: { GO: () => ({ type: 'GO' }) },
+    always: (shown, sent) => void (last = { order: shown.data.order, sent: [...sent] }),
+    steps: 3,
+    runs: 1,
+    seed: 1,
+  })
+  const sys = system({ clock: manualClock() })
+  const s = sys.start('under test', working)
+  for (const event of last.sent) await sys.send(s, event)
+  await sys.settled()
+  const byHand = sys.read(s)?.data.order
+  sys.close()
+  ok(byHand.includes('done 0'), 'by hand, work lands between two events')
+  equal(last.order, byHand)
+})
+
+// holds: package.from-events-given
+test('a run of events starts a state that is given something with what it is given', async () => {
+  const labels = new Set()
+  await fromEvents({
+    state: state()({
+      data: { label: given, n: 0 },
+      on: { INC: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+    }),
+    given: { label: 'a' },
+    events: { INC: () => ({ type: 'INC' }) },
+    always: (shown) => void labels.add(shown.data.label),
+    steps: 2,
+    runs: 1,
+    seed: 1,
+  })
+  equal([...labels], ['a'])
 })

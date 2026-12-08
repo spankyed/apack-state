@@ -27,6 +27,8 @@ the log of how many do, never their count.
 | `running` | A map from address to running state | `log n` to read or change one state |
 | A running state | Its path as levels, its data as one flat record, what a reader is given | `d` to change a level |
 | A level | One entry of a state: its timers, holds, work in flight, write, what was kept under it, and what was given `onExit` | By what it owns |
+| A level's `armed` | The timers a handler set, by name and then by key, each with the id of its entry | `log` of its names, then of its keys |
+| A level's `slots` | For each call or keyed load with anything in flight or waiting: how many fly, a line of what waits by its number, and each key's ids | `log` of its names, then of what waits |
 | `work`, `holds`, `timers` | Maps from the number an output named to its entry, which holds its depth | `log n` |
 | `askers` | A map from an asker's token to its work in flight and what is kept for it | `log n`, then what it is owed |
 | `askedBy` | The same, from the id of work that asked: an ask made by work is under both | `log n`, then what it is owed |
@@ -75,6 +77,11 @@ the log of how many do, never their count.
 | A state starting another | What entering its path costs: its definition was read with its starter's |
 | `view` | `log n` to find the declaration by the follow's id, then its handler |
 | A reload | `log n` to find the read, its `args` for the key named, and the one piece of work under that key |
+| `call`, `cancel` | Kept on the step until the handler returns, then a lookup for its state's level and `log` of the slot's keys. A `cancel` with no key, every one of the name |
+| A slot freeing | `log` of what waits to launch the next; what was taken back from the line is passed over once |
+| `arm`, `disarm` with a key | `log` of the timer's keys. Without a key on a timer for each key, every key set |
+| A polled read settling | One timer set, under its key |
+| What a reader is shown of what is in flight | Made anew as the step ends, for the names the step may have changed alone: their keys |
 | `stop` of all | `n log n`: every state is stopped, newest first |
 | A handler that fails | Nothing to undo the configuration: the bindings it began with are put back |
 | Ending a step | Its outputs and the fields it changed: what it sent is read off its outputs |
@@ -119,6 +126,11 @@ that changes no field a declaration is asked from, and enters no state, reconcil
   and the states it started are owed. Each run holds one number, and a run owed anything counts as one under the
   run that started it, so work settling crosses off one number, and walks up the line only when it was the last
   owed under its run. A drain waits on one number for its owner. Neither looks at what else is in flight.
+- **What a call asks waits for its handler.** A `call` or `cancel` is noted on the step, and done in the order
+  written once the handler returns and its change is made, so a handler that fails drops its notes with the bindings
+  it began with, and nothing has to be undone.
+- **What is in flight is shown by name.** A step notes each name whose calls, loads or timers it touched, and makes
+  what a reader is given anew for those names alone as it ends, so a step that touches none gives the value it had.
 - **A declaration is looked at only when it may differ.** Entering a state marks what it declares, a write marks
   the declarations asked from the fields it wrote, found through a table chained like the others, a reload marks
   its own under the key it names, and a circle marks its own whole. A step reconciles the marked ones in the

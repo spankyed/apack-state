@@ -25,11 +25,24 @@ export const unbound: readonly Case[] = [
         on: {
           PING: see('on'),
           RAISE: (_event, { raise }) => raise({ type: 'IN' }),
-          ARM: (_event, { arm }) => arm('t'),
+          ARM: (_event, { arm }) => (arm('t'), arm('k', undefined, 'x')),
+          CALL: (_event, { call }) => call('c', 'in', 'x'),
           LEAVE: () => ({ at: 'off' }),
         },
         internal: { IN: see('internal') },
-        arms: { t: { after: 1, expired: see('expired') } },
+        arms: {
+          t: { after: 1, expired: see('expired') },
+          k: { each: true, after: 1, expired: see('keyed expired') },
+        },
+        calls: {
+          c: {
+            kind: 'each',
+            args: see('call args', 1),
+            work,
+            progress: see('call progress'),
+            done: see('call done'),
+          },
+        },
         holds: {
           held: { args: see('hold args', 1), acquire: work, release: work, acquired: see('acquired') },
           lost: { acquire: work, release: work, failed: see('failed') },
@@ -55,7 +68,7 @@ export const unbound: readonly Case[] = [
       })
       const b = bench(kernel)
       const all = [...b.start('s', state)]
-      all.push(...b.event('s', 'PING'), ...b.event('s', 'RAISE'))
+      all.push(...b.event('s', 'PING'), ...b.event('s', 'RAISE'), ...b.event('s', 'CALL'))
       all.push(...b.ask('s', 'NOW', 'now'), ...b.ask('s', 'LATER', 'later'))
       for (const { work: id } of of(all, 'launch')) {
         b.step({ kind: 'progress', work: id, updates: [1] })
@@ -81,6 +94,9 @@ export const unbound: readonly Case[] = [
         'answer',
         'awaits failed',
         'awaits then',
+        'call args',
+        'call done',
+        'call progress',
         'each',
         'exit',
         'expired',
@@ -90,6 +106,7 @@ export const unbound: readonly Case[] = [
         'initial',
         'internal',
         'invariant',
+        'keyed expired',
         'load args',
         'load done',
         'load progress',

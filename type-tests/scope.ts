@@ -1,7 +1,16 @@
 // What a step's scope gives beside what it says, and what an answer may await: each refusal under the
 // `@ts-expect-error` that fails the build if it compiles, beside what must compile. Nothing here runs.
 import { awaits as untyped } from '../contract/index.ts'
-import { type Awaiting, answered, type Each, type Started, type State, state, stateIn } from '../door/index.ts'
+import {
+  type Awaiting,
+  answered,
+  type Each,
+  type Started,
+  type StartedText,
+  type State,
+  state,
+  stateIn,
+} from '../door/index.ts'
 
 type S = { data: { n: number }; states: { a: {}; b: {} } }
 type E = { type: 'GO' }
@@ -715,5 +724,75 @@ export const reachingOutside = [
       // A program that means text says so, and is then held to nothing, as any text is
       SAVE: (_args, { forward, child }) => forward(early ? (child('quiet') as string) : 'other'),
     },
+  }),
+]
+
+/**
+ * A state another started, as text that carries its types. No definition is handed one as it is built: this is what
+ * a program would hold were it to try.
+ */
+declare const kidText: StartedText<KidShape, { type: 'POKE' }, KidAsks>
+/** A shape that calls one thing, written as an ask. */
+type Calling = { data: { n: number }; calls: { save: 'single' } }
+const calling = state<Calling, E, A>()
+const callingInNet = stateIn<Pack>({ peers: { far: true, backend: true, wrong: true } })<Calling, E, A>()
+
+// A call or a load written as an ask names whom it asks as it is built, where there is no `child`: neither asks a
+// state another started. Text that carries one's types is refused there, as by every address held to nothing, and
+// in a net whom it asks is a name of the net or a peer, and so no state another started
+// holds: door.children-typed
+export const callingNoChild = [
+  calling({
+    data: { n: 0 },
+    calls: ({ single }) => ({
+      // @ts-expect-error text that carries a started state's types is refused where whom a call asks is held to nothing
+      save: single(kidText, 'SAVE', { done: () => {} }),
+    }),
+  }),
+  calling({
+    data: { n: 0 },
+    calls: ({ single }) => ({
+      // Text that says it is text is any address, asked any ask, and how it ends is no `any`
+      save: single(kidText as string, 'SAVE', {
+        done: (ended) => {
+          const typed: IsAny<typeof ended> = false
+          const answer: IsAny<typeof ended extends { readonly value: infer V } ? V : never> = false
+          void [typed, answer]
+        },
+      }),
+    }),
+  }),
+  calling({
+    data: { n: 0 },
+    calls: ({ single }) => ({ save: single({ work: () => 1 }) }),
+    // @ts-expect-error and so is it where a load asks
+    loads: (load) => ({ kid: load(kidText, 'GET', { args: () => ({ by: 1 }), done: () => {} }) }),
+  }),
+  callingInNet({
+    data: { n: 0 },
+    calls: ({ single }) => ({
+      save: single('store', 'GET', {
+        args: () => ({ by: 1 }),
+        // In a net it asks a name, and its answer is what that name's ask answers, and no `any`
+        done: (ended) => {
+          const answer: 1 | undefined = ended.ok ? ended.value : undefined
+          const typed: IsAny<typeof ended extends { readonly value: infer V } ? V : never> = false
+          void [answer, typed]
+        },
+      }),
+    }),
+  }),
+  callingInNet({
+    data: { n: 0 },
+    calls: ({ single }) => ({
+      // @ts-expect-error a state another started is no name of the net
+      save: single(kid, 'GET', { args: () => ({ by: 1 }), done: () => {} }),
+    }),
+  }),
+  callingInNet({
+    data: { n: 0 },
+    calls: ({ single }) => ({ save: single({ work: () => 1 }) }),
+    // @ts-expect-error nor where a load asks
+    loads: (load) => ({ kid: load(kid, 'GET', { args: () => ({ by: 1 }), done: () => {} }) }),
   }),
 ]

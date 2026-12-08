@@ -29,6 +29,17 @@ const on = (t, kernel, options = {}) => {
   return { sys, store, defects }
 }
 
+/** Settles once what is read of a state is as `is` asks: now, or after a step that changes it. */
+const shownOnce = (sys, of, is) =>
+  new Promise((resolve) => {
+    if (is(sys.read(of))) return resolve()
+    const stop = sys.subscribe(() => {
+      if (!is(sys.read(of))) return
+      stop()
+      resolve()
+    })
+  })
+
 const counter = (store) =>
   state()({
     data: { n: 0 },
@@ -111,9 +122,26 @@ for (const [name, kernel] of kernels) {
   // holds: gate.closed-gives-back
   // holds: gate.closed-ends-asks
   test(`${name}: a system that is closed gives back what it holds, aborts its work, and ends every ask`, async (t) => {
-    const { sys, store, defects } = on(t, kernel)
+    // The real clock, with each timer it is asked for seen: how long, whether it was taken back, and what it runs. A
+    // timer left set does not keep the check's process alive, so one the close failed to take back fails the check
+    const timers = []
+    const seen = {
+      now: clock.now,
+      after: (ms, run) => {
+        const timer = { ms, run, takenBack: false }
+        timers.push(timer)
+        const set = setTimeout(run, ms).unref()
+        return () => {
+          timer.takenBack = true
+          clearTimeout(set)
+        }
+      },
+    }
+    const { sys, store, defects } = on(t, kernel, { clock: seen })
     const did = []
     let rang = 0
+    const began = Promise.withResolvers()
+    const sawAbort = Promise.withResolvers()
     const busy = state()({
       data: {},
       holds: (hold) => ({
@@ -122,14 +150,17 @@ for (const [name, kernel] of kernels) {
           release: (what) => void did.push(`release ${what}`),
         }),
       }),
-      arms: { soon: { after: 30, expired: () => void (rang += 1) } },
+      // Longer than any check runs, so nothing but the close ends it
+      arms: { soon: { after: 600_000, expired: () => void (rang += 1) } },
       on: { ARM: (_event, { arm }) => arm('soon') },
       answers: (answer) => ({
         SLOW: answer('SLOW', {
           work: async (_input, { signal }) => {
             did.push('work began')
-            while (!signal.aborted) await sleep(2)
+            began.resolve()
+            await new Promise((aborted) => signal.addEventListener('abort', aborted, { once: true }))
             did.push('work saw the abort')
+            sawAbort.resolve()
           },
           done: () => 'done',
         }),
@@ -137,10 +168,15 @@ for (const [name, kernel] of kernels) {
       }),
     })
     const s = sys.start('s', busy)
-    sys.send(s, { type: 'ARM' })
+    await sys.send(s, { type: 'ARM' })
     equal(defects, [], 'it starts')
+    equal(
+      timers.map(({ ms, takenBack }) => [ms, takenBack]),
+      [[600_000, false]],
+      'the step that armed the timer has left, and the timer is set',
+    )
     const slow = sys.ask(s, 'SLOW', undefined)
-    await sleep(10)
+    await began.promise
     // Its answer is of a commit the store has not made durable when the system is closed
     const save = sys.ask(s, 'SAVE', 1)
     sys.close('the check closed it')
@@ -152,13 +188,22 @@ for (const [name, kernel] of kernels) {
       'each ask ends as unconfirmed: one whose work was in flight, and one whose answer was not yet durable',
     )
     await sys.settled()
-    await sleep(50)
+    await sawAbort.promise
     equal(
       did,
       ['acquire', 'work began', 'release held', 'work saw the abort'],
       'what was held is released once, and the work in flight is aborted',
     )
+    equal(
+      timers.map(({ takenBack }) => takenBack),
+      [true],
+      'the timer that was set is taken back',
+    )
+    // A timer that runs as it is taken back, as one already due may, is not a step either
+    for (const { run } of timers) run()
+    await sys.settled()
     equal(rang, 0, 'and the timer that was set never expires into a step')
+    equal(defects, [], 'with no defect')
     const late = await sys.ask(s, 'SLOW', undefined).outcome
     equal([late.ok, late.failure?.kind], [false, 'unconfirmed'], 'an ask made of it afterwards ends at once, the same')
   })
@@ -361,7 +406,8 @@ for (const [name, kernel] of kernels) {
     const { sys: backend, store, defects } = on(t, kernel)
     t.after(() => window.close())
     window.attach(backend.port)
-    const dropped = []
+    const dropped = Promise.withResolvers()
+    const slowEnded = Promise.withResolvers()
     backend.start(
       'notes',
       state()({
@@ -370,8 +416,8 @@ for (const [name, kernel] of kernels) {
           PUT: (args) => (store.put('n', args.n), args.n),
           SLOW: answer('SLOW', {
             work: async (_input, { signal }) => {
-              while (!signal.aborted) await sleep(2)
-              dropped.push('the backend’s work was told to stop')
+              await new Promise((aborted) => signal.addEventListener('abort', aborted, { once: true }))
+              dropped.resolve('the backend’s work was told to stop')
             },
             done: () => 'never',
           }),
@@ -396,7 +442,8 @@ for (const [name, kernel] of kernels) {
                 done: (outcome) => ({ data: { put: outcome.ok ? outcome.value : null } }),
               }),
               slow: load({
-                work: async (_input, { ask }) => void seen.push(await ask({ peer: 'notes' }, 'SLOW', undefined)),
+                work: async (_input, { ask }) =>
+                  void slowEnded.resolve(await ask({ peer: 'notes' }, 'SLOW', undefined)),
                 done: () => {},
               }),
             }),
@@ -406,14 +453,13 @@ for (const [name, kernel] of kernels) {
         },
       }),
     )
-    while (window.read(page)?.data.put === null) await sleep(2)
+    await shownOnce(window, page, (shown) => shown?.data.put !== null)
     equal(window.read(page)?.data.put, { ok: true, value: 7 }, 'the other system answered')
     equal(seen, [[7, true]], 'and its answer left only once what it wrote was durable')
     window.send(page, { type: 'SHUT' })
-    while (dropped.length === 0) await sleep(2)
-    await sleep(10)
-    equal(seen[1]?.failure?.kind, 'abandoned', 'work that is dropped has its ask end as abandoned')
-    equal(dropped.length, 1, 'and the system it asked aborts what was answering it')
+    const [ended, told] = await Promise.all([slowEnded.promise, dropped.promise])
+    equal(ended.failure?.kind, 'abandoned', 'work that is dropped has its ask end as abandoned')
+    equal(told, 'the backend’s work was told to stop', 'and the system it asked aborts what was answering it')
     equal(defects, [], 'with no defect')
   })
 
@@ -447,6 +493,99 @@ for (const [name, kernel] of kernels) {
     await sys.settled()
     equal(defects.length, 1, defects.join('; '))
     ok(/the work of lock failed outside its outcome: could not unlock/.test(String(defects[0])), String(defects[0]))
+  })
+
+  // holds: package.called-unbound
+  test(`${name}: a port is an object, and a peer and an attached system alike call its members as its methods`, async (t) => {
+    /** A port written as a class: each member reads what it keeps from the port it is called on. */
+    class Window {
+      told = []
+      asked = []
+      followed = []
+      tell(to, event, how) {
+        this.told.push([to, event.type, how?.origin?.system])
+      }
+      ask(to, name, args, _progress, done) {
+        this.asked.push([to, name, args])
+        queueMicrotask(() => done({ ok: true, value: this.asked.length }))
+        return () => {}
+      }
+      follow(feature, view, _args, rows) {
+        this.followed.push([feature, view])
+        queueMicrotask(() => rows(this.followed.length))
+        return () => {}
+      }
+    }
+    const defects = []
+    // A member called without its port throws, which is a fault, or a defect where a step saw it: the wait below ends
+    // on the first of either
+    const faulted = Promise.withResolvers()
+    const make = (side) =>
+      runtime(kernel)({
+        name: side,
+        clock,
+        transact: (run) => run(),
+        onDefect: (defect) => (defects.push(defect.message), faulted.reject(new Error(defect.message))),
+        onFault: (error, what) => faulted.reject(new Error(`a fault in ${what}`, { cause: error })),
+      })
+    const [peered, attached] = [make('peered'), make('attached')]
+    t.after(() => (peered.close(), attached.close()))
+    const [asPeer, asAttached] = [new Window(), new Window()]
+    peered.peer('window', asPeer)
+    attached.attach(asAttached)
+    const telling = { TELL: (_event, { tell }) => (tell({ peer: 'window' }, { type: 'HELLO' }), {}) }
+    const told = peered.start('told', state()({ data: {}, on: telling }))
+    const using = attached.start(
+      'using',
+      state()({
+        data: { answer: null, rows: null },
+        initial: 'open',
+        states: {
+          open: {
+            on: telling,
+            loads: (load) => ({
+              answer: load({
+                work: async (_input, { ask }) => ask({ peer: 'window' }, 'GET', 7),
+                done: (outcome) => ({ data: { answer: outcome.ok ? outcome.value : outcome.failure.kind } }),
+              }),
+            }),
+            follows: (follow) => ({
+              rows: follow({ feature: 'notes', view: 'all', updated: (rows) => ({ data: { rows } }) }),
+            }),
+          },
+        },
+      }),
+    )
+    await peered.send(told, { type: 'TELL' })
+    await attached.send(using, { type: 'TELL' })
+    await Promise.race([
+      shownOnce(attached, using, (shown) => shown?.data.answer !== null && shown?.data.rows !== null),
+      faulted.promise,
+    ])
+    equal(asPeer.told, [['window', 'HELLO', 'peered']], 'a peer that is a port is told through its own method')
+    equal(
+      [asAttached.told, asAttached.asked, asAttached.followed],
+      [[['window', 'HELLO', 'attached']], [['window', 'GET', 7]], [['notes', 'all']]],
+      'and an attached port is told, asked and followed through its own',
+    )
+    equal(attached.read(using)?.data, { answer: { ok: true, value: 1 }, rows: 1 }, 'its answer and its rows arrived')
+    equal(defects, [], 'with no defect')
+  })
+
+  // holds: package.called-unbound
+  test(`${name}: a peer that is a function is called with no \`this\``, async (t) => {
+    const sys = runtime(kernel)({ clock, transact: (run) => run() })
+    t.after(() => sys.close())
+    const seen = []
+    sys.peer('log', function (event) {
+      seen.push([event.type, this])
+    })
+    const s = sys.start(
+      's',
+      state()({ data: {}, on: { TELL: (_event, { tell }) => (tell({ peer: 'log' }, { type: 'LINE' }), {}) } }),
+    )
+    await sys.send(s, { type: 'TELL' })
+    equal(seen, [['LINE', undefined]])
   })
 
   // holds: log.carries-no-payload
@@ -516,5 +655,120 @@ for (const [name, kernel] of kernels) {
       logs.window.every(({ from }) => from === undefined),
       'and the window’s own steps have none',
     )
+  })
+}
+
+for (const [name, kernel] of kernels) {
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: an answer whose work runs on real promises reads its ask’s delivery as it prepares and when done`, async (t) => {
+    let inside
+    const deliver = (delivery, run) => {
+      const was = inside
+      inside = delivery
+      try {
+        return run()
+      } finally {
+        inside = was
+      }
+    }
+    // The first step that leaves sends an event, which waits its turn behind what is leaving and is delivered as none
+    let sendOnce
+    const log = () => {
+      sendOnce?.()
+      sendOnce = undefined
+    }
+    const { sys, store, defects } = on(t, kernel, { deliver, log })
+    const read = []
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        on: { PUT: (_event, { data }) => (read.push(['put', inside]), store.put('n', 1), { data: { n: data.n + 1 } }) },
+        answers: (answer) => ({
+          SAVE: answer('SAVE', {
+            prepare: (args) => (read.push([`prepare ${args}`, inside]), store.put(args, 1), args),
+            work: async (input) => (await sleep(5), input),
+            done: (outcome, { args }) => (read.push([`done ${args}`, inside]), outcome.ok ? outcome.value : 'failed'),
+          }),
+        }),
+      }),
+    )
+    const port = new Promise((resolve) => {
+      sys.port.ask('s', 'SAVE', 'port', () => {}, resolve, { delivery: 'window one' })
+    })
+    sendOnce = () => void sys.send(s, { type: 'PUT' })
+    const direct = sys.ask(s, 'SAVE', 'direct', undefined, { delivery: 'window two' })
+    equal(
+      [await port, await direct],
+      [
+        { ok: true, value: 'port' },
+        { ok: true, value: 'direct' },
+      ],
+    )
+    await sys.settled()
+    equal(
+      read.sort(([a], [b]) => (a < b ? -1 : 1)),
+      [
+        ['done direct', 'window two'],
+        ['done port', 'window one'],
+        ['prepare direct', 'window two'],
+        ['prepare port', 'window one'],
+        ['put', undefined],
+      ],
+      'each read the delivery of its own ask, and the event none',
+    )
+    equal([inside, defects], [undefined, []])
+  })
+
+  // holds: host.progress-once-a-frame
+  test(`${name}: what work reports between two frames is one step, on real promises and frames`, async (t) => {
+    const frames = []
+    // The work reports again only once a frame has run, so what it reports falls either side of one
+    const framed = Promise.withResolvers()
+    const { sys, defects } = on(t, kernel, {
+      frame: (run) => void setTimeout(() => (frames.push('frame'), run(), framed.resolve()), 10),
+      log: (step) => void (step.began === 'progress' && frames.push(step.handled.length)),
+    })
+    const s = sys.start(
+      's',
+      state()({
+        data: { took: [] },
+        run: (run) =>
+          run({
+            work: async (_input, { progress }) => {
+              for (const update of ['a', 'b', 'c']) progress(update)
+              await framed.promise
+              progress('d')
+              progress('e')
+              return 'done'
+            },
+            progress: (update, { data }) => ({ data: { took: [...data.took, update] } }),
+            done: (_outcome, { data }) => ({ data: { took: [...data.took, 'done'] } }),
+          }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.read(s)?.data.took, ['a', 'b', 'c', 'd', 'e', 'done'], 'every update reached the state, in order')
+    equal(
+      frames.filter((one) => typeof one === 'number'),
+      [3, 2],
+      'what was reported before each frame was one step, the updates of each its handlers',
+    )
+    equal(defects, [])
+  })
+
+  // holds: host.send-settles-when-its-step-left
+  test(`${name}: what is sent settles once its step has left, so a reader is shown it though the store lagged`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const s = sys.start('s', counter(store))
+    sys.peer('window', () => {})
+    for (let put = 1; put <= 3; put += 1) {
+      const sent = sys.send(s, { type: 'PUT' })
+      ok(sys.read(s)?.data.n < put, 'as it is sent the step has not left')
+      await sent
+      equal(sys.read(s)?.data.n, put, 'and once it settles a reader is shown it')
+      ok(store.durable() >= put, 'which the store had made durable')
+    }
+    equal(defects, [])
   })
 }

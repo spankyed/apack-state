@@ -629,7 +629,17 @@ for (const [name, kernel] of kernels) {
       data: { n: 0 },
       initial: 'low',
       states: { low: { on: { UP: () => ({ at: 'high' }) } }, high: {} },
-      on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }), SAME: () => {} },
+      arms: { t: { after: 5, expired: () => {} }, k: { each: true, after: 5, expired: () => {} } },
+      on: {
+        ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }),
+        SAME: () => {},
+        ARM: (_event, { arm }) => arm('t'),
+        KEY: (_event, { arm }) => arm('k', undefined, 'a'),
+        SWAP: (_event, { arm, disarm }) => {
+          disarm('k', 'a')
+          arm('k', undefined, 'b')
+        },
+      },
     })
     const names = ['zeta', 'alpha', 'pack/m10', 'pack/m9', 'b', '10', '2', 'ä', 'Z', '4294967295', '4294967294', '01']
     for (const ref of names) h.start(ref, counts)
@@ -651,6 +661,25 @@ for (const [name, kernel] of kernels) {
     const added = h.read('alpha')
     ok(added !== moved && added.data !== moved.data, 'and one whose data changed as another again')
     equal([moved.data.n, added.data.n, added === h.snapshot().alpha], [0, 1, true])
+    h.send('alpha', { type: 'ARM' })
+    const armed = h.read('alpha')
+    ok(armed !== added && armed.data === added.data, 'and one whose timer was set, its data as it was, as another')
+    equal(
+      [added.armed.t, armed.armed.t, armed === h.read('alpha') && armed === h.snapshot().alpha],
+      [false, true, true],
+    )
+    h.send('alpha', { type: 'KEY' })
+    const keyed = h.read('alpha')
+    ok(keyed !== armed && keyed === h.read('alpha'), 'a timer set for a key reads as another value, the same each time')
+    h.send('alpha', { type: 'SAME' })
+    ok(keyed === h.read('alpha'), 'and still once a step has changed nothing of it')
+    h.send('alpha', { type: 'SWAP' })
+    const swapped = h.read('alpha')
+    equal(
+      [swapped !== keyed, { ...keyed.armed.k }, { ...swapped.armed.k }],
+      [true, { a: true }, { b: true }],
+      'one whose keys are others, as many as before, reads as another value',
+    )
   })
 
   // holds: publish.reads-are-stable
@@ -661,7 +690,7 @@ for (const [name, kernel] of kernels) {
       if (value === undefined) return undefined
       const key = JSON.stringify(value.data)
       if (!kept.has(key)) kept.set(key, value.data)
-      return Object.freeze({ at: value.at, data: kept.get(key) })
+      return Object.freeze({ ...value, data: kept.get(key) })
     }
     const keeps = {
       ...kernel,
@@ -699,6 +728,30 @@ for (const [name, kernel] of kernels) {
     ok(there.data === back.data && there.at === 'high', 'the kernel hands both states one data object')
     ok(h.read('s') === back && h.read('t') === there && h.read('s') === back, 'and each reads as its own value')
     equal([h.snapshot().s === back, h.snapshot().t === there], [true, true], 'as it does when listed')
+    // A state started again from another definition, at the same place and with the same data object
+    h.start('u', define({ calls: { a: { kind: 'single', work: () => {} } } }))
+    const one = h.read('u')
+    h.stop('u')
+    h.start('u', define({ calls: { a: { kind: 'single', work: () => {} }, b: { kind: 'single', work: () => {} } } }))
+    const two = h.read('u')
+    ok(two.data === one.data && two.at === one.at, 'the kernel hands the second the first one’s data object')
+    equal([two !== one, Object.keys(two.pending)], [true, ['a', 'b']], 'and it reads as another value, with its names')
+    // The same names, one each way: a call for each key shows a table, and one for no key does not
+    const keyed = define({ calls: { a: { kind: 'each', work: () => {} } } })
+    const single = define({ calls: { a: { kind: 'single', work: () => {} } } })
+    h.start('v', keyed)
+    const byKey = h.read('v')
+    h.stop('v')
+    h.start('v', single)
+    const byNone = h.read('v')
+    h.stop('v')
+    h.start('v', keyed)
+    const again = h.read('v')
+    equal(
+      [byNone !== byKey, byNone.pending.a, again !== byNone, { ...again.pending.a }],
+      [true, false, true, {}],
+      'and so does one whose name is declared another way',
+    )
   })
 
   test(`${name}: an ask handed in to a host that has stopped holds no name`, async () => {
@@ -1338,6 +1391,507 @@ for (const [name, kernel] of kernels) {
     })
     ok(orders >= 1, `it ran ${orders} order`)
     t.diagnostic(`${orders} orders`)
+  })
+}
+
+/**
+ * Two asks, each delivered as a client of its own, and an event delivered as none, on a store that confirms late.
+ * Each handler says what it was run inside. The second asker goes once it has asked, so its work's settling is
+ * all that is left of it.
+ */
+const delivering = (kernel, schedule) => {
+  const s = sim(schedule, { watermark: true })
+  let inside
+  const read = []
+  const h = host({
+    kernel,
+    store: s.store,
+    clock: s.clock,
+    calls: s.calls,
+    deliver: (delivery, run) => {
+      const was = inside
+      inside = delivery
+      try {
+        return run()
+      } finally {
+        inside = was
+      }
+    },
+  })
+  h.start(
+    's',
+    define({
+      on: { PUT: () => void read.push(['put', inside]) },
+      answers: {
+        SAVE: {
+          prepare: (args) => (read.push([`prepare ${args}`, inside]), args === 'one' && s.store.put(args, 1), args),
+          work: (input) => input,
+          done: (outcome, { args }) => (read.push([`done ${args}`, inside]), outcome.ok && outcome.value),
+        },
+      },
+    }),
+  )
+  const asks = {}
+  schedule.does('one', ['asks', () => (asks.one = h.ask('s', 'SAVE', 'one', { delivery: 'client one' }))])
+  schedule.does(
+    'two',
+    ['asks', () => (asks.two = h.ask('s', 'SAVE', 'two', { delivery: 'client two' }))],
+    ['goes', () => asks.two.gone()],
+  )
+  schedule.does('user', ['puts', () => h.send('s', { type: 'PUT' })])
+  return async () => {
+    const outcomes = await Promise.all([asks.one.outcome, asks.two.outcome])
+    await h.settled()
+    return { read, outcomes, inside }
+  }
+}
+
+for (const [name, kernel] of kernels) {
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: an answer reads the delivery of its ask as it prepares and as its work is done, and nothing else does`, async (t) => {
+    const orders = await everyOrder((schedule) => {
+      const rest = delivering(kernel, schedule)
+      return async () => {
+        const { read, outcomes, inside } = await rest()
+        const wanted = { put: undefined, 'prepare one': 'client one', 'done one': 'client one' }
+        wanted['prepare two'] = 'client two'
+        wanted['done two'] = 'client two'
+        equal(
+          [...read].sort(([a], [b]) => (a < b ? -1 : 1)),
+          Object.entries(wanted).sort(([a], [b]) => (a < b ? -1 : 1)),
+          'each ran once, inside the delivery of its ask, and the event inside none',
+        )
+        equal(outcomes[0], { ok: true, value: 'one' }, 'the ask that stayed is answered')
+        equal(inside, undefined, 'and nothing is left inside a delivery')
+      }
+    })
+    ok(orders > 1, `it ran ${orders} order`)
+    t.diagnostic(`${orders} orders`)
+  })
+
+  test(`${name}: a step is taken once, whatever the deliver it is run inside does with it`, () => {
+    for (const how of ['runs it', 'throws first', 'throws after', 'runs it twice', 'never runs it', 'keeps it']) {
+      let kept
+      const h = host({
+        kernel,
+        store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+        clock: { now: () => 0, after: () => () => {} },
+        deliver: (_delivery, run) => {
+          if (how === 'throws first') throw new Error('first')
+          if (how === 'never runs it') return undefined
+          if (how === 'keeps it') return void (kept = run)
+          const gave = run()
+          if (how === 'runs it twice') run()
+          if (how === 'throws after') throw new Error('after')
+          return gave
+        },
+      })
+      let ran = 0
+      h.start(
+        's',
+        define({
+          data: { n: 0 },
+          answers: { BUMP: (_args, { data }) => answered(++ran, { data: { n: data.n + 1 } }) },
+        }),
+      )
+      const asking = h.ask('s', 'BUMP', undefined, { delivery: 'client' })
+      kept?.()
+      equal([ran, h.read('s')?.data.n], [1, 1], `${how}: the step was taken once`)
+      equal(h.faults.length, how.startsWith('throws') ? 1 : 0, `${how}: and a throw is a fault`)
+      void asking
+    }
+  })
+}
+
+/** A host on a store that commits as it returns, whose `deliver` keeps what each handler was run inside. */
+const delivered = (kernel) => {
+  let inside
+  const read = []
+  const h = host({
+    kernel,
+    store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+    clock: { now: () => 0, after: () => () => {} },
+    deliver: (delivery, run) => {
+      const was = inside
+      inside = delivery
+      try {
+        return run()
+      } finally {
+        inside = was
+      }
+    },
+  })
+  return { h, read, said: (what) => read.push([what, inside]) }
+}
+
+for (const [name, kernel] of kernels) {
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: a kept ask prepares inside what released it, and its work is done inside its own delivery`, async () => {
+    const { h, read, said } = delivered(kernel)
+    h.start(
+      's',
+      define({
+        initial: 'waiting',
+        on: { OPEN: () => ({ at: 'open' }) },
+        answers: {
+          SAVE: {
+            prepare: (args) => (said(`prepare ${args}`), args),
+            work: (input) => input,
+            done: (outcome, { args }) => (said(`done ${args}`), outcome.ok && outcome.value),
+          },
+        },
+        states: { open: {}, waiting: { postpones: ['SAVE'] } },
+      }),
+    )
+    const kept = h.ask('s', 'SAVE', 'kept', { delivery: 'client kept' })
+    equal(read, [], 'a kept ask is not prepared')
+    await h.send('s', { type: 'OPEN' })
+    equal(await kept.outcome, { ok: true, value: 'kept' })
+    equal(
+      read,
+      [
+        ['prepare kept', undefined],
+        ['done kept', 'client kept'],
+      ],
+      'it is prepared in the step the event began, delivered as nothing, and done inside its own delivery',
+    )
+  })
+
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: a call an answer makes is made inside its ask's delivery, and settles inside none`, async () => {
+    const { h, read, said } = delivered(kernel)
+    let land
+    h.start(
+      's',
+      define({
+        calls: {
+          save: {
+            kind: 'single',
+            args: (input) => (said(`args ${input}`), input),
+            work: (input) => new Promise((resolve) => (land = () => resolve(input))),
+            done: (outcome) => void said(`call done ${outcome.ok && outcome.value}`),
+          },
+        },
+        answers: { SAVE: (args, { call }) => (said(`answer ${args}`), call('save', args), args) },
+      }),
+    )
+    equal(await h.ask('s', 'SAVE', 'one', { delivery: 'client' }).outcome, { ok: true, value: 'one' })
+    land?.()
+    await h.settled()
+    equal(
+      read,
+      [
+        ['answer one', 'client'],
+        ['args one', 'client'],
+        ['call done one', undefined],
+      ],
+      'its args are read in the step the ask began, and its work, which answers nothing, settles in no delivery',
+    )
+  })
+
+  // holds: host.delivery-wraps-its-steps
+  test(`${name}: a name asked under again is delivered as what it is asked with now`, async () => {
+    const { h, read, said } = delivered(kernel)
+    let land
+    h.start(
+      's',
+      define({
+        answers: {
+          SAVE: {
+            prepare: (args) => (said(`prepare ${args}`), args),
+            work: (input) => (input === 'held' ? new Promise((resolve) => (land = resolve)) : input),
+            done: (outcome, { args }) => (said(`done ${args}`), outcome.ok && outcome.value),
+          },
+        },
+      }),
+    )
+    equal(await h.ask('s', 'SAVE', 'answered', { from: 'x', delivery: 'first' }).outcome, {
+      ok: true,
+      value: 'answered',
+    })
+    equal(await h.ask('s', 'SAVE', 'again', { from: 'x' }).outcome, { ok: true, value: 'again' })
+    const held = h.ask('s', 'SAVE', 'held', { from: 'y', delivery: 'gone' })
+    held.gone()
+    equal((await held.outcome).failure?.kind, 'gone')
+    land?.('late')
+    await h.settled()
+    equal(await h.ask('s', 'SAVE', 'after', { from: 'y' }).outcome, { ok: true, value: 'after' })
+    equal(
+      read.filter(([what]) => !what.endsWith('held')),
+      [
+        ['prepare answered', 'first'],
+        ['done answered', 'first'],
+        ['prepare again', undefined],
+        ['done again', undefined],
+        ['prepare after', undefined],
+        ['done after', undefined],
+      ],
+      'an ask that ended, answered or given up, leaves its delivery to no later ask under its name',
+    )
+  })
+}
+
+/**
+ * A state whose own work, and the work of an answer, each report twice as they begin and once more later, with a
+ * frame a lane of its own. What is reported, every input of progress the host takes, whether it was taken in a
+ * frame, and what the state and the asker were handed, are kept.
+ */
+const framing = (kernel, schedule, framed) => {
+  const s = sim(schedule)
+  const reported = { run: [], save: [] }
+  const inputs = []
+  /** The frame being run, counted from 1, and 0 outside one. */
+  let inFrame = 0
+  let frames = 0
+  /** Whether a frame has been asked for and has not come, and how often one was asked for while another was. */
+  let coming = false
+  let again = 0
+  const took = []
+  const asked = []
+  const h = host({
+    kernel,
+    store: s.store,
+    clock: s.clock,
+    calls: s.calls,
+    ...(framed
+      ? {
+          frame: (run) => {
+            if (coming) again += 1
+            coming = true
+            schedule.later({ label: 'frame' }, () => {
+              coming = false
+              inFrame = ++frames
+              try {
+                run()
+              } finally {
+                inFrame = 0
+              }
+            })
+          },
+        }
+      : {}),
+    watch: { stepped: ({ input }) => void inputs.push({ input, inFrame }) },
+  })
+  const work =
+    (which) =>
+    (input, { progress }) =>
+      new Promise((resolve) => {
+        const say = (update) => (reported[which].push(update), progress(update))
+        say(`${which} a`)
+        say(`${which} b`)
+        schedule.later({ label: `${which} more` }, () => {
+          say(`${which} c`)
+          resolve(input)
+        })
+      })
+  h.start(
+    's',
+    define({
+      run: {
+        work: work('run'),
+        progress: (update) => void took.push(update),
+        done: () => void took.push('run done'),
+      },
+      answers: { SAVE: { work: work('save'), done: (outcome) => outcome.ok && outcome.value } },
+    }),
+  )
+  const asking = h.ask('s', 'SAVE', 'saved', { progress: (updates) => void asked.push(updates) })
+  return async () => {
+    const outcome = await asking.outcome
+    await h.settled()
+    return { reported, inputs, took, asked, outcome, again }
+  }
+}
+
+for (const [name, kernel] of kernels) {
+  // holds: host.progress-once-a-frame
+  test(`${name}: what work reports within a frame is one input, and what it reported before it settled comes first`, async (t) => {
+    let batched = 0
+    let later = 0
+    const orders = await everyOrder((schedule) => {
+      const rest = framing(kernel, schedule, true)
+      return async () => {
+        const { reported, inputs, took, asked, outcome, again } = await rest()
+        equal(outcome, { ok: true, value: 'saved' }, 'the ask is answered')
+        equal(again, 0, 'a frame is asked for once until it comes')
+        equal(took, [...reported.run, 'run done'], 'the state took every update, in order, before its done')
+        equal(asked.flat(), reported.save, 'and the asker was handed every update, in order')
+        const progress = inputs.filter(({ input }) => input.kind === 'progress')
+        const saves = progress.filter(({ input }) => input.updates[0].startsWith('save'))
+        equal(
+          asked,
+          saves.map(({ input }) => input.updates),
+          'the asker is handed each batch as it was one input',
+        )
+        for (const [at, { input, inFrame }] of inputs.entries()) {
+          if (input.kind !== 'progress') continue
+          ok(input.updates.length > 0, 'an input of progress hands over something')
+          if (inFrame) continue
+          // Taken outside a frame, it is what the work reported before it settled, and its settling is next
+          const next = inputs[at + 1]?.input
+          ok(
+            next?.kind === 'settled' && next.work === input.work,
+            'progress outside a frame is handed over as it settles',
+          )
+        }
+        // In one frame each piece of work is one input
+        const frames = new Map()
+        for (const { input, inFrame } of progress) {
+          if (inFrame > 0) frames.set(inFrame, [...(frames.get(inFrame) ?? []), input.work])
+        }
+        for (const works of frames.values()) {
+          equal(works.length, new Set(works).size, 'a frame hands over one input a piece of work')
+        }
+        if (progress.some(({ input }) => input.updates.length > 1)) batched += 1
+        if (progress.some(({ input, inFrame }) => inFrame > 1 && input.updates.some((u) => u.endsWith(' c'))))
+          later += 1
+      }
+    })
+    ok(orders > 1, `it ran ${orders} order`)
+    ok(batched > 0, 'in no order was more than one update handed over as one input')
+    ok(later > 0, 'in no order was what was reported after a frame handed over at a frame after it')
+    t.diagnostic(`${orders} orders, ${batched} in which updates were gathered`)
+  })
+
+  // holds: host.progress-once-a-frame
+  test(`${name}: what work reports once it is no longer running is handed over to nobody, frame or not`, async () => {
+    for (const framed of [false, true]) {
+      const frames = []
+      const inputs = []
+      let report
+      const h = host({
+        kernel,
+        store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+        clock: { now: () => 0, after: () => () => {} },
+        ...(framed ? { frame: (run) => void frames.push(run) } : {}),
+        watch: { stepped: ({ input }) => void inputs.push(input.kind) },
+      })
+      h.start(
+        's',
+        define({
+          initial: 'busy',
+          on: { STOP: () => ({ at: 'idle' }) },
+          states: {
+            busy: {
+              run: {
+                work: (_input, { progress }) => ((report = progress), new Promise(() => {})),
+                progress: () => {},
+              },
+            },
+            idle: {},
+          },
+        }),
+      )
+      report('before')
+      for (const run of frames.splice(0)) run()
+      report('gathered')
+      await h.send('s', { type: 'STOP' })
+      report('after')
+      for (const run of frames.splice(0)) run()
+      equal(
+        inputs.filter((kind) => kind === 'progress').length,
+        framed ? 1 : 2,
+        framed
+          ? 'with a frame, what came before the frame is handed over, and what was gathered for one is dropped with it'
+          : 'without one, what it reported while it ran is handed over, and nothing after',
+      )
+    }
+  })
+
+  // holds: host.progress-once-a-frame
+  test(`${name}: what work reports when a frame cannot be asked for is handed over at once`, () => {
+    const inputs = []
+    let report
+    const h = host({
+      kernel,
+      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      clock: { now: () => 0, after: () => () => {} },
+      frame: () => {
+        throw new Error('no frame')
+      },
+      watch: { stepped: ({ input }) => input.kind === 'progress' && void inputs.push(input.updates) },
+    })
+    h.start('s', define({ run: { work: (_input, { progress }) => ((report = progress), new Promise(() => {})) } }))
+    report('a')
+    report('b')
+    equal(inputs, [['a'], ['b']], 'each is handed over as it is reported')
+    equal(h.faults.length, 2, 'and each frame that could not be asked for is a fault')
+  })
+
+  test(`${name}: with no frame each update is an input of its own`, async () => {
+    await everyOrder((schedule) => {
+      const rest = framing(kernel, schedule, false)
+      return async () => {
+        const { reported, inputs, took } = await rest()
+        const progress = inputs.filter(({ input }) => input.kind === 'progress').map(({ input }) => input.updates)
+        equal(progress.flat().sort(), [...reported.run, ...reported.save].sort(), 'every update is handed over')
+        ok(
+          progress.every((updates) => updates.length === 1),
+          'each as an input of its own',
+        )
+        equal(took, [...reported.run, 'run done'])
+      }
+    })
+  })
+}
+
+for (const [name, kernel] of kernels) {
+  // holds: host.send-settles-when-its-step-left
+  test(`${name}: what is sent settles once the step it began has left, or will never leave`, async () => {
+    const kinds = new Set()
+    for (const loses of [undefined, 1]) {
+      await everyOrder((schedule) => {
+        const s = sim(schedule, { watermark: true, ...(loses === undefined ? {} : { loses }) })
+        const h = host({ kernel, store: s.store, clock: s.clock, calls: s.calls })
+        h.start(
+          's',
+          define({
+            data: { n: 0 },
+            on: { PUT: (_event, { data }) => (s.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
+          }),
+        )
+        const seen = []
+        const sends = []
+        const sent = (event) =>
+          sends.push(
+            h.send('s', { type: event }).then(() => seen.push([event, h.closed() ? 'closed' : h.read('s')?.data.n])),
+          )
+        schedule.does('user', ['puts', () => sent('PUT')], ['sends what nothing takes', () => sent('NOPE')])
+        return async () => {
+          await Promise.all(sends)
+          const put = seen.find(([event]) => event === 'PUT')
+          ok(put !== undefined, 'what was sent settled')
+          if (put[1] === 'closed') kinds.add('dropped')
+          else {
+            equal(put[1], 1, 'once the step it began had left, so a reader is shown it')
+            kinds.add('left')
+          }
+          equal(seen.length, 2, 'and so did what began no step')
+        }
+      })
+    }
+    equal(
+      [...kinds].sort(),
+      ['dropped', 'left'],
+      'a step that left and a step that was dropped each settled what began it',
+    )
+  })
+
+  test(`${name}: a host says it closed, once, with why, and at once to whoever asks after`, async () => {
+    const s = sim({ later: () => {}, clock: { now: () => 0, after: () => () => {} } })
+    const h = host({ kernel, store: s.store, clock: s.clock })
+    const told = []
+    h.onClose((why) => told.push(['first', why]))
+    const stop = h.onClose((why) => told.push(['taken back', why]))
+    stop()
+    h.close('it was closed')
+    h.close('again')
+    h.onClose((why) => told.push(['after', why]))
+    equal(told, [
+      ['first', 'it was closed'],
+      ['after', 'it was closed'],
+    ])
+    equal(await h.send('s', { type: 'PUT' }), undefined, 'and what is sent to it settles')
   })
 }
 

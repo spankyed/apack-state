@@ -441,7 +441,8 @@ for (const [name, kernel] of kernels) {
     )
     sys.send(s, { type: 'GO' })
     await sys.settled()
-    equal(sys.read(s), { at: 'b', data: { total: 1, theirs: 0 } })
+    const { at, data } = sys.read(s)
+    equal({ at, data }, { at: 'b', data: { total: 1, theirs: 0 } })
     equal(defects, [], 'the field of the state it left is no field it sets')
   })
 
@@ -899,7 +900,8 @@ for (const [name, kernel] of kernels) {
       }),
     )
     await sys.settled()
-    equal(sys.read(s), { at: 'empty', data: { ready: false, count: 1 } }, 'what it gave is the change')
+    const { at, data } = sys.read(s)
+    equal({ at, data }, { at: 'empty', data: { ready: false, count: 1 } }, 'what it gave is the change')
     equal(order, ['setup', 'entered', 'empty entered'], 'after setup, and each state entered runs its own')
     sys.send(s, { type: 'AGAIN' })
     await sys.settled()
@@ -927,6 +929,87 @@ for (const [name, kernel] of kernels) {
   })
 
   // ---- What every callback is held to ----
+
+  test(`${name}: a call's own work defers, and what its handlers give may be an edit of a draft`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const did = []
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 1, heard: [] },
+        calls: ({ single }) => ({
+          count: single({
+            work: (_input, { defer, progress }) => {
+              defer(() => did.push('deferred'))
+              progress(2)
+              return 3
+            },
+            progress: (update) => ({
+              data: (draft) => {
+                draft.heard.push(update)
+              },
+            }),
+            done: (outcome) => ({
+              data: (draft) => {
+                draft.n += outcome.value
+              },
+            }),
+          }),
+        }),
+        on: { GO: (_event, { call }) => call('count') },
+      }),
+    )
+    await sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal(JSON.parse(JSON.stringify(sys.read(s).data)), { n: 4, heard: [2] }, 'each handler’s edit is its change')
+    equal(did, ['deferred'], 'and what the work deferred ran as it ended')
+    equal(defects, [])
+  })
+
+  test(`${name}: entered calls one for each key by its key first, as every other step does`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { got: [] },
+        initial: 'a',
+        calls: ({ each }) => ({
+          run: each({
+            work: (input) => input,
+            done: (outcome, { key, data }) => ({ data: { got: [...data.got, [key, outcome.value]] } }),
+          }),
+        }),
+        states: { a: { entered: ({ call }) => call('run', 'k', 'x') } },
+      }),
+    )
+    await sys.settled()
+    equal(JSON.parse(JSON.stringify(sys.read(s).data.got)), [['k', 'x']], 'its key is the key, and the rest its input')
+    equal(defects, [])
+  })
+
+  test(`${name}: a load that asks is asked again as often as it says, and holds what else it is given`, async (t) => {
+    const { sys, defects, clock } = make(t, kernel)
+    let asked = 0
+    sys.start('store', state()({ answers: { GET: () => (asked += 1) } }))
+    const r = sys.start(
+      'reader',
+      state()({
+        data: { got: 0 },
+        loads: (load) => ({
+          n: load('store', 'GET', {
+            every: { ms: 10, first: 'immediately' },
+            done: (ended) => ({ data: { got: ended.value } }),
+          }),
+        }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.read(r).data.got, 1, 'it is asked as it starts')
+    clock.advance(10)
+    await sys.settled()
+    equal(sys.read(r).data.got, 2, 'and again once as long as it says has passed')
+    equal(defects, [])
+  })
 
   test(`${name}: every function these forms are given is called unbound, and a load that asks reads only its from`, async (t) => {
     const { sys, defects } = make(t, kernel)

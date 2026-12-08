@@ -36,7 +36,7 @@ export const exits: readonly Case[] = [
       b.start('s', state)
       b.start('elsewhere', kid)
       b.event('s', 'GO')
-      const value = (at: string, data: Record<string, unknown>): Value => ({ at, data })
+      const value = (at: string, data: Record<string, unknown>): Value => ({ at, data, pending: {}, armed: {} })
       equal(
         seen,
         [

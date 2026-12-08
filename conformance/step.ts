@@ -318,7 +318,11 @@ export const step: readonly Case[] = [
         equal(store.all(), {}, `${type} left no row`)
         equal(of(out, 'send'), [], `${type} sent nothing`)
         equal(of(out, 'timer'), [], `${type} set no timer`)
-        equal(b.read('s'), { at: 'fine', data: { n: 0 } }, `${type} changed no data and moved nowhere`)
+        equal(
+          b.read('s'),
+          { at: 'fine', data: { n: 0 }, pending: {}, armed: { t: false } },
+          `${type} changed no data and moved nowhere`,
+        )
         equal([of(out, 'publish'), logOf(out)?.changed], [[], {}], `${type} shows readers nothing`)
         equal(
           logOf(out)?.handled,

@@ -85,6 +85,8 @@ const late = () => {
   else if (how === 'report') scope.report({ type: 'GO' })
   else if (how === 'child') scope.child('kid', 'k1')
   else if (how === 'reload') scope.reload('rows')
+  else if (how === 'call') scope.call('one', 1)
+  else if (how === 'cancel') scope.cancel('one')
   else if (how === 'read') scope.read(scope.ref)
   else if (how === 'onExit') scope.onExit(() => {})
   else if (how === 'forward') scope.forward?.('s')
@@ -116,7 +118,7 @@ const NOBODY = [
 /** Does what a program says with the scope, and gives the change it carries. A handler has no state of its own. */
 const run = (program, scope) => {
   if (program === null || typeof program !== 'object') return undefined
-  for (const [op, a, b] of program.ops ?? []) {
+  for (const [op, a, b, c] of program.ops ?? []) {
     // A handler that catches what its scope threw goes on, and has failed all the same
     if (op === 'caught') {
       try {
@@ -126,8 +128,11 @@ const run = (program, scope) => {
       }
     } else if (op === 'raise') scope.raise(a)
     else if (op === 'tell') scope.tell(typeof a === 'number' ? NOBODY[a]() : a, b)
-    else if (op === 'arm') scope.arm(a, b)
-    else if (op === 'disarm') scope.disarm(a)
+    else if (op === 'arm') scope.arm(a, b, c)
+    else if (op === 'disarm') scope.disarm(a, b)
+    // What a call is given that is not one value is made where it is called, as what a change holds is
+    else if (op === 'call') scope.call(a, b === 'reads' ? unsoundOf(false) : b, c)
+    else if (op === 'cancel') scope.cancel(a, b)
     else if (op === 'report') scope.report(a)
     else if (op === 'reload') scope.reload(a, b)
     // What a handler reads of its own state, or of one under it, is compared as a row: it is all it makes of it
@@ -138,7 +143,8 @@ const run = (program, scope) => {
     else if (op === 'child') rows.put(`child ${a} ${b}`, scope.child(a, b))
     else if (op === 'put') {
       const key = 'key' in scope ? `:${scope.key}` : ''
-      rows.put(a, `${scope.ref}@${scope.at}:${b}:${scope.now}:${Object.keys(scope.data)}${key}`)
+      const input = 'input' in scope ? `:${show(scope.input)}` : ''
+      rows.put(a, `${scope.ref}@${scope.at}:${b}:${scope.now}:${Object.keys(scope.data)}${key}${input}`)
     } else if (op === 'poke') program.bag.n++
     else if (op === 'pokeData' && typeof scope.data.n === 'object') (scope.data.n[SYM] ?? scope.data.n).deep.push(1)
     else if (op === 'stash') stashed = { scope, how: a }
@@ -200,6 +206,7 @@ const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program,
 let called = 0
 const work = (input) => (called++, input)
 // holds: answer.prepare-is-a-step
+// holds: answer.launch-names-its-ask
 // holds: answer.unsettled-exit-is-a-defect
 // holds: work.standing-or-settled
 const twoPhase = {
@@ -248,8 +255,25 @@ const setup = (scope) => void run(scope.data.plan?.setup, scope)
 // holds: handler.exit-changes-nothing
 // holds: handler.on-exit
 const exit = (scope) => run(scope.data.plan?.exit, scope)
+/**
+ * What a reader is shown in flight, as text: its names sorted, which no kernel need keep in order, and under each
+ * its keys in the order the reader is shown them, which every kernel keeps alike.
+ */
+const flightShown = (value) =>
+  JSON.stringify(
+    ['pending', 'armed'].map((under) =>
+      Object.keys(value[under])
+        .sort()
+        .map((name) => {
+          const held = value[under][name]
+          return [name, typeof held === 'object' ? Object.keys(held) : held]
+        }),
+    ),
+  )
 const invariant = (value) => {
   if (value.data.inv === 'throw') throw new Error('the invariant was asked to throw')
+  // An invariant reads what is in flight as it reads the data
+  if (value.data.inv === 'shown') return flightShown(value)
   return value.data.inv
 }
 
@@ -302,7 +326,7 @@ const tree = define({
           data: { yy: 0 },
           postpones: ['GO', 'SLOW'],
           answers: { GET: answerer, QUICK: noPrepare },
-          arms: { t1: { after: 1, expired } },
+          arms: { t4: { after: 1, expired } },
           on: { KEEPME: on },
           invariants: { low: (value) => (value.data.yy > 5 ? 'yy is over five' : true) },
         },
@@ -458,6 +482,77 @@ const host = define({
   },
 })
 
+// ---- A definition whose handlers call, and whose timers and reads are for each key ----
+
+/** What a call's args makes of what it was called with, and of the data as the change left it. */
+const callArgs = (input, data, key) => {
+  late()
+  if (input === 'throw') throw new Error('the args were asked to throw')
+  if (input === 'awaits') return thenable
+  return { input, key, n: data.n, sees: Object.keys(data).join(',') }
+}
+
+// holds: call.after-the-handler
+// holds: call.when-pending
+// holds: call.concurrency
+// holds: call.cancel
+// holds: call.belongs-to-its-state
+// holds: call.declared
+// holds: timer.keyed
+// holds: publish.in-flight
+// holds: data.names-shared-alike
+// holds: reconcile.loads-take-turns
+// holds: reconcile.loads-poll
+const caller = define({
+  data: { n: 0, plan: null, want: null, bad: false, inv: true },
+  initial: 'idle',
+  setup,
+  on: { GO: on, PING: on },
+  internal: { TICK: on },
+  answers: { GET: answerer, SLOW: twoPhase },
+  arms: {
+    t1: { after: 4, expired },
+    k1: { each: true, after: 3, expired },
+    k2: { each: true, after: 2, whenArmed: 'ignore', expired },
+  },
+  calls: {
+    one: { kind: 'single', work, args: callArgs, progress, done },
+    again: { kind: 'single', whenPending: 'restart', work, done },
+    each: { kind: 'each', work, args: callArgs, progress, done, concurrency: 2 },
+    most: { kind: 'each', whenPending: 'restart', work, concurrency: 1 },
+    many: { kind: 'many', work, args: callArgs, done, concurrency: 2 },
+  },
+  loads: {
+    rows: {
+      from: ['want'],
+      each: keysFor('rows'),
+      args: argsFor('rows'),
+      work,
+      done,
+      progress,
+      concurrency: 1,
+      every: 5,
+    },
+    sub: { from: ['want'], args: argsOne('want', 'sub'), work, done, every: { ms: 3, first: 'after' } },
+  },
+  invariants: { inv: invariant },
+  states: {
+    // Two states that share the name of a call and of a timer, each declared alike
+    idle: {
+      on: { GO: on },
+      calls: { side: { kind: 'single', work, done } },
+      arms: { near: { after: 1, expired } },
+    },
+    busy: {
+      data: { iw: null },
+      on: { PING: on },
+      calls: { side: { kind: 'single', whenPending: 'restart', work, args: callArgs, done } },
+      arms: { near: { after: 6, expired } },
+      loads: { inner: { from: ['iw'], args: argsOne('iw', 'inner'), work, done, every: 2 } },
+    },
+  },
+})
+
 // A state that starts one of its own kind, as deep as its data says
 const again = {
   data: { n: 0, plan: null, want: null },
@@ -549,6 +644,25 @@ const broken = [
     { loads: { a: { work, done, progress: 1 } } },
     { loads: { a: 'rows' } },
     { initial: 'a', states: { a: { loads: { a: { work, done, from: [1] } } } } },
+    // A name a state above declares, and one a sibling declares as another kind
+    { arms: { t: { expired } }, initial: 'a', states: { a: { arms: { t: { expired } } } } },
+    { calls: { c: { kind: 'single', work } }, initial: 'a', states: { a: { loads: { c: { work, done } } } } },
+    {
+      initial: 'a',
+      states: { a: { calls: { c: { kind: 'single', work } } }, b: { calls: { c: { kind: 'many', work } } } },
+    },
+    { calls: { c: { kind: 'some', work } } },
+    { calls: { c: { kind: 'single' } } },
+    { calls: { c: { kind: 'single', work, concurrency: 2 } } },
+    { calls: { c: { kind: 'many', work, whenPending: 'restart' } } },
+    { calls: { c: { kind: 'each', work, concurrency: 0 } } },
+    { calls: { c: { kind: 'each', work, whenPending: 'never' } } },
+    { calls: { c: { kind: 'each', work, done: 1 } } },
+    { loads: { r: { work, done, concurrency: 2 } } },
+    { loads: { r: { work, done, each: () => [], concurrency: 1.5 } } },
+    { loads: { r: { work, done, every: 0 } } },
+    { loads: { r: { work, done, every: { ms: 5, first: 'later' } } } },
+    { arms: { t: { expired, each: 1 } } },
     // A field named __proto__, on what is started and on what that starts
     { data: { ['__proto__']: 0 } },
     { starts: { a: { state: { data: { ['__proto__']: 0 } } } } },
@@ -648,12 +762,29 @@ for (const [state, shape] of [
     },
   ],
   [leaf, { fields: ['n', 'plan'], paths: [] }],
+  [
+    caller,
+    {
+      fields: [...WANTS, 'inv', 'iw'],
+      paths: [
+        ['idle', [...WANTS, 'inv']],
+        ['busy', [...WANTS, 'inv', 'iw']],
+        ['busy', [...WANTS, 'inv', 'iw']],
+      ],
+      declares: ['rows', 'rows', 'sub', 'inner'],
+      calls: ['one', 'one', 'one', 'again', 'again', 'each', 'each', 'most', 'most', 'many', 'many', 'side', 'side'],
+      timers: ['t1', 'k1', 'k1', 'k2', 'near'],
+      keyed: ['each', 'most', 'k1', 'k2'],
+    },
+  ],
   [again, { fields: ['n', 'plan', 'want'], paths: [], declares: ['me', 'sub'] }],
 ]) {
   SHAPES.set(state, { ...shape, starts: [undefined, {}, { n: 1 }], wants: state !== leaf })
 }
 
-const DEFS = [tree, flat, writer, host, host, host, kid, again, hidden, twice]
+const DEFS = [tree, flat, writer, host, host, host, kid, again, hidden, twice, caller, caller]
+// One sequence in four starts nothing else at its two addresses, so that calls meet calls still in flight
+const CALLERS = [caller]
 const REFS = ['s', '1', '__proto__']
 // Where the states that states start run, and what each is, were its starter a `host` or an `again`
 const UNDER = [
@@ -685,7 +816,12 @@ const TYPES = ['GO', 'GO', 'GO', 'PING', 'PING', 'TICK', 'KEEPME', 'ROOTKEEP', '
 const NAMES = ['GET', 'GET', 'SLOW', 'SLOW', 'QUICK', 'KEEPME', 'WHAT', 'constructor']
 const PATHS = ['a', 'a.x', 'a.y', 'b', 'c', 'c.w', 'c.v', 'idle', 'busy', 'after', 'nope', 'a.nope', '']
 const FIELDS = ['n', 'first', 'plan', 'inv', 'bad', 'ax', 'yy', 'must', 'zzz']
-const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 'nope']
+const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 't4', 'nope']
+// The keys a timer or a call is named with: mostly none, and now and then what is no key
+const NAMED_KEYS = [undefined, undefined, undefined, 'k1', 'k1', 'k2', 'k3', 5]
+const CALLS = ['one', 'each', 'many', 'side', 'nope']
+// What a call is given: values, what its args throws for or gives that could be awaited, and what is not one value
+const INPUTS = [undefined, 1, 'two', { three: 3 }, [1], 'throw', 'awaits', 'reads']
 const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN, Number.POSITIVE_INFINITY]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
 // How an answer may wait for work: as one function, with what follows it, and as another's answer
@@ -720,7 +856,21 @@ const READS = [
 const ORIGINS = [() => 'tie', () => ({ system: 'window', step: 3 }), () => [1, { two: 2 }], () => null, () => new Map()]
 // What a refusal's data may say of itself, which is not what the refusal says
 const OVERRIDING = { kind: 'said by its data', message: 'and not by the refusal' }
-const LATE = ['raise', 'tell', 'arm', 'disarm', 'refuse', 'report', 'child', 'reload', 'read', 'onExit', 'forward']
+const LATE = [
+  'raise',
+  'tell',
+  'arm',
+  'disarm',
+  'refuse',
+  'report',
+  'child',
+  'reload',
+  'call',
+  'cancel',
+  'read',
+  'onExit',
+  'forward',
+]
 // What a handler that was not synchronous would return
 const thenable = Promise.resolve()
 // And a record with a field named `then` that holds data, which nothing could await: a value like any other
@@ -818,7 +968,7 @@ const drawWant = (rng) => {
 const drawValue = (rng, field, depth, shape) => {
   if (field === 'want' || field === 'iw') return drawWant(rng)
   if (field === 'first') return rng.pick(['a', 'a', 'b', 'c', 'c', 'nope', 7])
-  if (field === 'inv') return rng.pick([true, true, true, true, false, 'said no', 'throw'])
+  if (field === 'inv') return rng.pick([true, true, true, true, false, 'said no', 'throw', 'shown'])
   if (field === 'bad') return rng.chance(0.2)
   if (field === 'plan') {
     if (rng.chance(0.2)) return null
@@ -875,13 +1025,36 @@ const drawMisuse = (rng) => {
   return rng.pick([
     ['raise', event],
     ['tell', rng.pick(REFS), event],
-    ['arm', rng.pick(TIMERS), rng.pick(WAITS)],
-    ['disarm', rng.pick(TIMERS)],
+    ['arm', rng.pick(TIMERS), rng.pick(WAITS), rng.pick(NAMED_KEYS)],
+    ['disarm', rng.pick(TIMERS), rng.pick(NAMED_KEYS)],
+    ['call', rng.pick(CALLS), rng.pick(INPUTS), rng.pick(NAMED_KEYS)],
+    ['cancel', rng.pick(CALLS), rng.pick(NAMED_KEYS)],
     ['report', rng.pick([null, {}, 5])],
     ['child', 'nope', 'k1'],
     ['reload', 'nope'],
     ['throw', 'caught by the handler'],
   ])
+}
+
+/** A call, a cancel, or a timer for a key, mostly of what the state at hand declares. */
+const drawCalling = (rng, shape) => {
+  const roll = rng.next()
+  // Mostly the key its declaration takes: one for what is for each key, none for the rest, and now and then not
+  const key = (name, every) => {
+    if (rng.chance(0.04)) return rng.pick([5, null, undefined, 'k1'])
+    return shape.keyed.includes(name) && !(every && rng.chance(0.3)) ? rng.pick(KEYS) : undefined
+  }
+  if (roll < 0.5) {
+    const name = rng.chance(0.95) ? rng.pick(shape.calls) : rng.pick(CALLS)
+    return ['call', name, rng.chance(0.9) ? rng.pick([1, 'two', { three: 3 }]) : rng.pick(INPUTS), key(name, false)]
+  }
+  if (roll < 0.65) {
+    const name = rng.chance(0.95) ? rng.pick(shape.calls) : rng.pick(CALLS)
+    return ['cancel', name, key(name, true)]
+  }
+  const timer = rng.chance(0.95) ? rng.pick(shape.timers) : rng.pick(TIMERS)
+  if (roll < 0.88) return ['arm', timer, rng.pick([undefined, undefined, 1, 4, 9]), key(timer, false)]
+  return ['disarm', timer, key(timer, true)]
 }
 
 /**
@@ -910,6 +1083,11 @@ function drawProgram(rng, depth, shape) {
   if (shape?.wants === true && rng.chance(0.02)) return drawReloads(rng)
   const ops = []
   for (let count = rng.below(4); count > 0; count--) {
+    // A state that declares calls mostly calls them, cancels them and sets its timers for each key
+    if (shape?.calls !== undefined && rng.chance(0.6)) {
+      ops.push(drawCalling(rng, shape))
+      continue
+    }
     // A read of what runs, or what is to run as the state is left
     if (rng.chance(0.08)) {
       if (rng.chance(0.6)) ops.push(['read', rng.pick(READS)])
@@ -1024,7 +1202,7 @@ const drawInput = (rng, flight, index) => {
     const under = rng.chance(0.1) ? rng.pick(UNDER) : undefined
     const to = under?.[0] ?? rng.pick(REFS)
     flight.shapes.delete(to)
-    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : (under?.[1] ?? rng.pick(DEFS)))
+    return drawStart(rng, flight, to, rng.chance(0.12) ? rng.pick(broken) : (under?.[1] ?? rng.pick(flight.defs)))
   }
   const event = () => {
     // Where nothing runs at all, mostly something is started, so that a sequence does not end at its first stop
@@ -1034,7 +1212,7 @@ const drawInput = (rng, flight, index) => {
     if (rng.chance(0.15)) sent.origin = rng.pick(ORIGINS)()
     return sent
   }
-  if (index < 2) return drawStart(rng, flight, REFS[index], rng.pick(DEFS))
+  if (index < 2) return drawStart(rng, flight, REFS[index], rng.pick(flight.defs))
   const roll = rng.next()
   // Something that comes back is drawn where something is on its way, and now and then where nothing is
   const nothing = (list) => list.length === 0 && rng.chance(0.85)
@@ -1364,12 +1542,16 @@ const tally = (seen, outputs, began) => {
     count(output.kind === 'trace' ? `trace ${output.about}` : output.kind)
     if (output.kind === 'trace' && output.line.includes('no longer holds')) count('trace dropped: a kept report')
     if (output.kind === 'trace' && output.about === 'ignored') {
-      const why = ['nothing runs there', 'does not handle', 'reported to nobody'].find((why) =>
+      const why = ['nothing runs there', 'does not handle', 'reported to nobody', 'not called again'].find((why) =>
         output.line.includes(why),
       )
       count(`trace ignored: ${why}`)
     }
     if (output.kind === 'trace' && output.line.includes('said was dropped')) count('trace dropped: the rest of a batch')
+    if (output.kind === 'trace' && output.line.includes('its handler left'))
+      count('trace dropped: a call its handler left')
+    if (output.kind === 'publish' && !outputs.some((other) => other.kind === 'log'))
+      count('publish, of what is in flight alone, with no step')
     if (output.kind === 'answer' && !output.outcome.ok && output.outcome.failure.message.includes('has ended'))
       count('answer abandoned: the work that asked ended')
     if (output.kind === 'answer') count(`answer ${output.outcome.ok ? 'ok' : output.outcome.failure.kind}`)
@@ -1393,6 +1575,11 @@ const tally = (seen, outputs, began) => {
       count(`why: ${output.message.split('was kept: ')[1].slice(0, 56)}`)
     if (output.kind !== 'log') continue
     count(`step ${output.step.status}`)
+    for (const changed of Object.values(output.step.changed)) {
+      if (changed.pending) count('changed: pending')
+      if (changed.armed) count('changed: armed')
+      if (changed.fields.length === 0 && !changed.moved) count('changed: what is in flight alone')
+    }
     for (const { kind, outcome } of output.step.handled) count(`handled ${kind} ${outcome}`)
   }
 }
@@ -1447,6 +1634,7 @@ const sequence = (seed, seen) => {
     tops: new Set(),
     used: [],
     shapes: new Map(),
+    defs: seed % 4 === 0 ? CALLERS : DEFS,
   }
   let now = 0
   let steps = 0
@@ -1519,6 +1707,8 @@ const sequence = (seed, seen) => {
     for (const ref of [...REFS, ...UNDER.map(([at]) => at)]) {
       const [one, other] = [core.read(ours.config, ref), reference.read(theirs.config, ref)]
       deepStrictEqual(one, other, `${ref} differs: ${where}`)
+      if (one !== undefined)
+        ok(flightShown(one) === flightShown(other), `${ref} shows its keys in another order: ${where}`)
       same(one, other, `${ref} is not as frozen`)
     }
     ok(core.idle(ours.config) === reference.idle(theirs.config), `whether anything is in flight differs: ${where}`)

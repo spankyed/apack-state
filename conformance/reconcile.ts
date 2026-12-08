@@ -922,7 +922,7 @@ export const reconcile: readonly Case[] = [
       const moved = c.step({ kind: 'view', follow: only(c.start('m', moving), 'follow').follow, rows: [] })
       equal(
         [handledOf(moved), c.read('m')],
-        [['updated m rows ok'], { at: 'b', data: { page: 2 } }],
+        [['updated m rows ok'], { at: 'b', data: { page: 2 }, pending: {}, armed: {} }],
         'a delivery that leaves the state that declares it asks nothing again, so it is no circle',
       )
     },
@@ -1119,7 +1119,11 @@ export const reconcile: readonly Case[] = [
         c.step({ kind: 'progress', work: only(started, 'launch').work, updates: [1] }),
         c.settle(only(started, 'launch').work, DONE),
       ]
-      equal([ran, outs], [0, [[], [], []]], 'rows, what a read says and how it ends run no handler')
+      equal(
+        [ran, outs],
+        [0, [[], [], [{ kind: 'publish', changed: ['s'] }]]],
+        'rows, what a read says and how it ends run no handler, and readers are shown the read is no longer in flight',
+      )
 
       const owing = define({
         data: { keys: ['a', 'b'] },
