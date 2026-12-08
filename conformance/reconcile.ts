@@ -849,7 +849,7 @@ export const reconcile: readonly Case[] = [
 
   // holds: reconcile.circle-refused
   {
-    name: 'a declaration whose own delivery sets a field it is asked from is refused as a circle, and asks nothing more',
+    name: 'a step that asks again the declaration whose delivery it heard is a circle: what changed is kept, and what it has goes on',
     run: (kernel) => {
       const state = define({
         data: { page: 1, seen: 0, other: 0 },
@@ -863,14 +863,6 @@ export const reconcile: readonly Case[] = [
               rows === 'aside' ? { data: { other: 1 } } : { data: { page: (data['page'] as number) + 1, seen: 1 } },
           },
         },
-        loads: {
-          read: {
-            from: ['page'],
-            args: (data) => ({ page: data['page'] }),
-            work,
-            done: (_outcome, { data }) => ({ data: { page: (data['page'] as number) + 1 } }),
-          },
-        },
         on: { PAGE: set('page') },
       })
       const b = bench(kernel)
@@ -878,32 +870,59 @@ export const reconcile: readonly Case[] = [
       const follow = only(started, 'follow').follow
       const aside = b.step({ kind: 'view', follow, rows: 'aside' })
       equal(
-        [handledOf(aside), b.read('s')?.data['other']],
-        [['updated s rows ok'], 1],
-        'a delivery that sets another field is kept',
+        [handledOf(aside), of(aside, 'defect'), b.read('s')?.data['other']],
+        [['updated s rows ok'], [], 1],
+        'a delivery that sets another field is no circle',
       )
       const circle = b.step({ kind: 'view', follow, rows: 'more' })
       equal(
-        [handledOf(circle), of(circle, 'defect').length, b.read('s')?.data],
-        [['updated s rows refused'], 1, { page: 1, seen: 0, other: 1 }],
-        'one that sets the field it is asked from is refused with one defect, and nothing it did is kept',
+        [handledOf(circle), b.read('s')?.data],
+        [['updated s rows ok'], { page: 2, seen: 1, other: 1 }],
+        'one that sets the field it is asked from is handled, and what it changed is kept',
       )
       equal(
-        of(circle, 'unfollow').map((unfollow) => unfollow.follow),
-        [follow],
-        'what it had live is ended',
+        of(circle, 'defect').map((defect) => defect.message),
+        [
+          "s follows rows is asked from the field 'page', which its own delivery set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'page' in the done of a call instead, which a later step takes",
+        ],
+        'the circle is its one defect, which names the declaration, the field and what to write instead',
       )
-      const done = b.settle(only(started, 'launch').work, DONE)
       equal(
-        [handledOf(done), of(done, 'defect').length, b.read('s')?.data['page']],
-        [['done s read refused'], 1, 1],
-        'a read whose done sets it is the same',
+        [of(circle, 'unfollow'), of(circle, 'follow')],
+        [[], []],
+        'and what it follows goes on, asked again for nothing',
+      )
+      const same = b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)
+      equal(
+        [of(same, 'follow'), of(same, 'unfollow')],
+        [[], []],
+        'a later step that leaves the field as the circle left it asks nothing again',
       )
       const paged = b.event('s', { type: 'PAGE', page: 7 } as AnyEvent)
       equal(
-        [of(paged, 'follow'), of(paged, 'launch'), b.read('s')?.data['page']],
-        [[], [], 7],
-        'and neither asks for anything again while its state is active',
+        [of(paged, 'unfollow').map((one) => one.follow), of(paged, 'follow').map((one) => one.args)],
+        [[follow], [{ page: 7 }]],
+        'and one that sets it to something else asks it again',
+      )
+
+      const reading = define({
+        data: { page: 1 },
+        loads: {
+          read: {
+            from: ['page'],
+            args: (data) => ({ page: data['page'] }),
+            work,
+            done: (_outcome, { raise }) => raise({ type: 'NEXT' }),
+          },
+        },
+        internal: { NEXT: (_event, { data }) => ({ data: { page: (data['page'] as number) + 1 } }) },
+      })
+      const r = bench(kernel)
+      const done = r.settle(only(r.start('r', reading), 'launch').work, DONE)
+      equal(
+        [handledOf(done), of(done, 'defect').length, of(done, 'launch'), r.read('r')?.data['page']],
+        [['done r read ok', 'event r NEXT ok'], 1, [], 2],
+        'a read whose done raises what sets it is the same: the step that heard the done handles what it raises',
       )
 
       const moving = define({
@@ -921,16 +940,133 @@ export const reconcile: readonly Case[] = [
       const c = bench(kernel)
       const moved = c.step({ kind: 'view', follow: only(c.start('m', moving), 'follow').follow, rows: [] })
       equal(
-        [handledOf(moved), c.read('m')],
-        [['updated m rows ok'], { at: 'b', data: { page: 2 }, pending: {}, armed: {} }],
+        [handledOf(moved), of(moved, 'defect'), c.read('m')],
+        [['updated m rows ok'], [], { at: 'b', data: { page: 2 }, pending: {}, armed: {} }],
         'a delivery that leaves the state that declares it asks nothing again, so it is no circle',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle through two declarations is refused where it would close, and the one it reached goes on',
+    run: (kernel) => {
+      const state = define({
+        data: { x: 1, y: 1 },
+        follows: {
+          a: {
+            from: ['x'],
+            args: (data) => ({ x: data['x'] }),
+            feature: 'f',
+            view: 'a',
+            updated: (_rows, { data }) => ({ data: { y: (data['y'] as number) + 1 } }),
+          },
+          b: {
+            from: ['y'],
+            args: (data) => ({ y: data['y'] }),
+            feature: 'f',
+            view: 'b',
+            updated: (_rows, { data }) => ({ data: { x: (data['x'] as number) + 1 } }),
+          },
+        },
+      })
+      const b = bench(kernel)
+      const started = of(b.start('s', state), 'follow')
+      const [a] = started
+      const first = b.step({ kind: 'view', follow: a?.follow ?? -1, rows: [] })
+      equal(
+        [of(first, 'defect'), of(first, 'follow').map((one) => [one.view, one.args])],
+        [[], [['b', { y: 2 }]]],
+        'what a delivers asks b again, which is no circle',
+      )
+      const again = only(first, 'follow').follow
+      const second = b.step({ kind: 'view', follow: again, rows: [] })
+      equal(
+        [handledOf(second), b.read('s')?.data, of(second, 'unfollow'), of(second, 'follow')],
+        [['updated s b ok'], { x: 2, y: 2 }, [], []],
+        'what b, asked again by it, delivers would ask a again: what it changed is kept, and a goes on as it was',
+      )
+      equal(
+        of(second, 'defect').map((defect) => defect.message),
+        [
+          "s follows a is asked from the field 'x', which the delivery of s follows b, which asking it led to, set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'x' in the done of a call instead, which a later step takes",
+        ],
+        'the circle is said where it closes, naming both',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
+    name: 'a circle that sets two fields its declaration is asked from names both, and not one it left',
+    run: (kernel) => {
+      const state = define({
+        data: { a: 1, b: 1, c: 1 },
+        loads: {
+          list: {
+            from: ['a', 'b', 'c'],
+            args: (data) => ({ a: data['a'], b: data['b'], c: data['c'] }),
+            work,
+            done: () => ({ data: { a: 2, c: 2 } }),
+          },
+        },
+      })
+      const b = bench(kernel)
+      const out = b.settle(only(b.start('s', state), 'launch').work, DONE)
+      equal(
+        [handledOf(out), b.read('s')?.data, of(out, 'launch')],
+        [['done s list ok'], { a: 2, b: 1, c: 2 }, []],
+        'what changed is kept, and nothing is launched again',
+      )
+      equal(
+        of(out, 'defect').map((defect) => defect.message),
+        [
+          "s loads list is asked from the fields 'a' and 'c', which its own delivery set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'a' and 'c' in the done of a call instead, which a later step takes",
+        ],
+        'and the defect names each field the step set',
       )
     },
   },
 
   // holds: reconcile.circle-kept
   {
-    name: 'a delivery whose change asks its own declaration nothing again is kept, and is no circle',
+    name: 'the fix a circle names, a field set in the done of a call, asks the declaration again in the step that takes it',
+    run: (kernel) => {
+      const state = define({
+        data: { page: 1 },
+        calls: {
+          bump: {
+            kind: 'single',
+            work,
+            done: (_outcome, { data }) => ({ data: { page: (data['page'] as number) + 1 } }),
+          },
+        },
+        loads: {
+          read: {
+            from: ['page'],
+            args: (data) => ({ page: data['page'] }),
+            work,
+            done: (_outcome, { data, call }) => {
+              if ((data['page'] as number) < 3) call('bump')
+            },
+          },
+        },
+      })
+      const b = bench(kernel)
+      const first = only(b.start('s', state), 'launch')
+      const called = only(b.settle(first.work, DONE), 'launch')
+      const bumped = b.settle(called.work, DONE)
+      equal(
+        [handledOf(bumped), of(bumped, 'defect'), of(bumped, 'launch').map((one) => one.input), b.read('s')?.data],
+        [['done s bump ok'], [], [{ page: 2 }], { page: 2 }],
+        'the call is done in a later step, which hears no delivery: the read is asked again, and no circle',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-kept
+  {
+    name: 'a delivery whose step asks its own declaration nothing again is no circle',
     run: (kernel) => {
       /**
        * A state that follows a view asked from `x` as `declared` says, with the fields `data`; what the rows it is
@@ -984,8 +1120,8 @@ export const reconcile: readonly Case[] = [
       )
       equal(
         once({ x: 1 }, { from: ['x'], args: (data) => ({ x: data['x'] }), updated: () => ({ data: { x: 2 } }) }),
-        { handled: ['updated s rows refused'], data: { x: 1 }, follows: 0, unfollows: 1, defects: 1 },
-        'one after which args gives something else would ask it again, and is refused as a circle',
+        { handled: ['updated s rows ok'], data: { x: 2 }, follows: 0, unfollows: 0, defects: 1 },
+        'one after which args gives something else would ask it again: a circle, whose change is kept',
       )
       equal(
         once(
@@ -1008,8 +1144,8 @@ export const reconcile: readonly Case[] = [
           { from: ['x'], args: (data) => ({ x: data['x'] }), updated: (_rows, { raise }) => raise({ type: 'X' }) },
           { X: () => ({ data: { x: 2 } }) },
         ),
-        { handled: ['updated s rows ok', 'event s X ok'], data: { x: 2 }, follows: 1, unfollows: 1, defects: 0 },
-        'and what its handler raises is no delivery: what that sets asks it again, and no circle',
+        { handled: ['updated s rows ok', 'event s X ok'], data: { x: 2 }, follows: 0, unfollows: 0, defects: 1 },
+        'and what its handler raises is handled in the step that heard it: what that sets is a circle as well',
       )
 
       /**
@@ -1056,15 +1192,12 @@ export const reconcile: readonly Case[] = [
       equal(
         keyed({ args: (data, key) => ({ key, x: data['x'] }), updated: () => ({ data: { x: 2 } }) }),
         {
-          handled: ['updated s rows refused'],
+          handled: ['updated s rows ok'],
           keys: ['a', 'b'],
-          follows: [],
-          unfollows: [
-            { key: 'a', x: 1 },
-            { key: 'b', x: 1 },
-          ],
+          follows: [{ key: 'b', x: 2 }],
+          unfollows: [{ key: 'b', x: 1 }],
         },
-        'one that asks its own key again is refused as a circle, and its declaration asks nothing more',
+        'one that asks its own key again is a circle for that key alone: it goes on, and the other key is asked again',
       )
 
       // A start delivers nothing: what its state reports is an event of its starter's, which may start it anew
@@ -1224,7 +1357,7 @@ export const reconcile: readonly Case[] = [
 
   // holds: reconcile.circle-refused
   {
-    name: 'a circle found among what a read reported ends what it is handed',
+    name: 'a circle found among what a read reported is said once, and the rest of what it said is handed over',
     run: (kernel) => {
       const state = define({
         data: { q: 0, seen: [] as string[] },
@@ -1246,14 +1379,14 @@ export const reconcile: readonly Case[] = [
       const out = b.step({ kind: 'progress', work: read, updates: ['one', 'bump', 'two', 'bump'] })
       equal(
         [handledOf(out), of(out, 'defect').length, b.read('s')?.data],
-        [['progress s r ok', 'progress s r refused'], 1, { q: 0, seen: ['one'] }],
-        'the update that sets the field it is asked from is refused once, and nothing after it is handed over',
+        [
+          ['progress s r ok', 'progress s r ok', 'progress s r ok', 'progress s r ok'],
+          1,
+          { q: 2, seen: ['one', 'two'] },
+        ],
+        'every update is handed over and kept, and the step that heard them says the circle once',
       )
-      equal(
-        of(out, 'abort').map((abort) => abort.id),
-        [read],
-        'and the read is ended',
-      )
+      equal([of(out, 'abort'), of(out, 'launch')], [[], []], 'and the read goes on, asked again for nothing')
     },
   },
 

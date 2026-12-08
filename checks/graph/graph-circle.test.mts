@@ -1,17 +1,18 @@
 // The circle of `@apackdev/state/graph`: a follow's `updated` and a load's `done` and `progress` that set a field the
 // declaration is asked from while its state stays active, where its `args` asks for something whatever it is given,
-// which the kernel refuses. One read as written is a defect, named by its declaration, the field and the fix, whether
-// the types saw it or a cast, `any` or a draft edit hid it from them; one that may be is uncertain, and says what
-// could not be read. Nothing else is one: a change to another field, a field another declaration is asked from, a
-// move that leaves the state, a declaration asked once or with no `args`, an `args` that may ask for nothing, and the
-// field `each` names.
+// which the kernel reports as a circle. One read as written is a defect, named by its declaration, the field and the
+// fix, whether the types saw it or a cast, `any` or a draft edit hid it from them; one that may be is uncertain, and
+// says what could not be read, as a declaration for each key whose change may drop the key it was delivered for
+// gives. Nothing else is one: a change to another field, a field another declaration is asked from, a move that
+// leaves the state, a declaration asked once or with no `args`, an `args` that may ask for nothing, and the field
+// `each` names.
 //
 //   node --test checks/graph/graph-circle.test.mts
 import { deepStrictEqual } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { join } from 'node:path'
-import { accepted, byValue, unseen } from '../../type-tests/circle.ts'
+import { accepted, byValue, raised, unseen } from '../../type-tests/circle.ts'
 import { analyseGraphs } from './analyser.mts'
 import { graphsIn, root, runCli, tsconfig, written } from './graph-helpers.mts'
 
@@ -45,16 +46,16 @@ const inA = (declarations: string): string =>
 const circlesIn = (state: string, before = ''): string[] => {
   const graph = graphsIn(`${PREAMBLE}${before}\nexport const s = ${state}\n`).at(-1)
   return graph!.findings
-    .filter((finding) => finding.message.includes('which the kernel refuses as a circle'))
+    .filter((finding) => finding.message.includes('which the kernel reports as a circle'))
     .map((finding) => `${finding.kind}: ${finding.message}`)
 }
 
 /** What the graph says of a circle it reads as written. */
 const defect = (declaration: string, heard: string, field: string): string =>
-  `defect: ${declaration} is asked from the field '${field}', so its ${heard} may not set '${field}' while its state stays active, which the kernel refuses as a circle: raise an internal event, and set '${field}' in that event's handler`
+  `defect: ${declaration} is asked from the field '${field}', so its ${heard} may not set '${field}' while its state stays active, which the kernel reports as a circle and does not ask it again for: set '${field}' in the done of a call instead, which a later step takes`
 /** What it says of one that may be: of `field` where it can name it, and why it could not read it. */
 const unsure = (declaration: string, heard: string, field: string | undefined, why: string): string =>
-  `uncertain: could not statically read whether the ${heard} of ${declaration} sets ${field === undefined ? 'a field it is asked from' : `'${field}', which it may be asked from`} while its state stays active, which the kernel refuses as a circle: ${why}; raise an internal event, and set the field in that event's handler`
+  `uncertain: could not statically read whether the ${heard} of ${declaration} sets ${field === undefined ? 'a field it is asked from' : `'${field}', which it may be asked from`} while its state stays active, which the kernel reports as a circle: ${why}; set the field in the done of a call instead, which a later step takes`
 
 // Each declaration whose delivery is read, and each way a field is asked from, set and stayed in
 const DEFECTS: ReadonlyArray<readonly [string, string, string]> = [
@@ -310,6 +311,30 @@ const UNCERTAIN: ReadonlyArray<readonly [string, string, string]> = [
     ),
     unsure('load list in a', 'done', 'page', '{ page: 2 } may stay in it or leave'),
   ],
+  [
+    'a declaration for each key, whose change sets the field `each` names beside one it is asked from',
+    atRoot(
+      `loads: (load) => ({ list: load({ each: 'keys', from: ['page'], args: (key, { page }) => ({ key, page }), work: read, done: (_o, { key, data: { keys, page } }) => ({ data: { keys: keys.filter((k) => k !== key), page: page + 1 } }) }) })`,
+    ),
+    unsure(
+      'load list',
+      'done',
+      'page',
+      "it is declared for each key of 'keys', which { keys: keys.filter((k) => k !== key), page: page + 1 } may set, and so drop the key it was delivered for",
+    ),
+  ],
+  [
+    'a declaration for each key whose field could not be read, whose change sets one it is asked from',
+    atRoot(
+      `loads: (load) => ({ list: load({ each: keysOrRows, from: ['page'], args: (key, { page }) => ({ key, page }), work: read, done: () => ({ data: { page: 2 } }) }) })`,
+    ),
+    unsure(
+      'load list',
+      'done',
+      'page',
+      'it is declared for each key of a field that could not be read, which { page: 2 } may set, and so drop the key it was delivered for',
+    ),
+  ],
 ]
 
 /** Names the cases above read: what is declared before the state, as a program that uses them would declare it. */
@@ -331,7 +356,7 @@ declare const pageOrNothing: (fields: { page: number }) => { page: number } | nu
 const done = () => ({ data: { page: 2 } })
 `
 
-// Each read as the kernel would refuse it: no other field, declaration or state
+// Each the kernel takes, which the graph reads as no circle: no other field, declaration or state
 const NONE: ReadonlyArray<readonly [string, string]> = [
   [
     'another field',
@@ -493,13 +518,14 @@ test('what the types cannot see the graph says, and nothing the kernel takes', (
   const within = (from: number, to: number) =>
     graphs.filter((graph) => graph.location!.line > from && graph.location!.line < to)
   const circles = (graph: (typeof graphs)[number]) =>
-    graph.findings.filter((finding) => finding.message.includes('which the kernel refuses as a circle'))
+    graph.findings.filter((finding) => finding.message.includes('which the kernel reports as a circle'))
   const takes = within(lineOf('accepted'), lineOf('unseen'))
-  const hidden = within(lineOf('unseen'), lineOf('byValue'))
+  const hidden = within(lineOf('unseen'), lineOf('raised'))
+  const heard = within(lineOf('raised'), lineOf('byValue'))
   const valued = within(lineOf('byValue'), lineOf('same'))
   deepStrictEqual(
-    [takes.length, hidden.length, valued.length],
-    [accepted.length, unseen.length, byValue.length],
+    [takes.length, hidden.length, heard.length, valued.length],
+    [accepted.length, unseen.length, raised.length, byValue.length],
     'every case is read',
   )
   deepStrictEqual(
@@ -514,6 +540,11 @@ test('what the types cannot see the graph says, and nothing the kernel takes', (
     valued.flatMap(circles).map((finding) => finding.message),
     [],
     'and of an args that may ask for nothing it says nothing',
+  )
+  deepStrictEqual(
+    heard.flatMap(circles).map((finding) => finding.message),
+    [],
+    'nor of an event a delivery raises, whose handler it does not follow',
   )
   deepStrictEqual(
     hidden.filter((graph) => circles(graph).length === 0).map((graph) => graph.location!.line),
@@ -532,7 +563,7 @@ test('no apack declaration is read as a circle', () => {
   deepStrictEqual(
     graphs.flatMap((graph) =>
       graph.findings
-        .filter((finding) => finding.message.includes('which the kernel refuses as a circle'))
+        .filter((finding) => finding.message.includes('which the kernel reports as a circle'))
         .map((finding) => `${finding.kind} ${finding.message.split(',')[0]}`),
     ),
     ["uncertain could not statically read whether the updated of follow currentFolder sets 'currentFolderId'"],

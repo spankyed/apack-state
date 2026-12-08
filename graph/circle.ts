@@ -1,8 +1,11 @@
 // What a follow's `updated` and a load's `done` and `progress` set of the fields the declaration is asked from, for
-// `@apackdev/state/graph`. The kernel refuses a delivery whose change asks its own declaration again while the state
-// that declares it stays active, as a circle: the declaration would be asked again by what it delivered, without end.
-// The door refuses it where its types prove it; this reads it where it is written, which says more than the types
-// where a cast, `any`, an optional field or a draft edit the types do not follow stands between.
+// `@apackdev/state/graph`. The kernel reports as a circle a step that asks again a declaration whose delivery it
+// heard, while the state that declares it stays active, keeps what the step changed, and asks it nothing again until
+// a later step asks it for something else: the declaration would otherwise be asked again by what it delivered,
+// without end. The door refuses it where its types prove it; this reads it where it is written, which says more than
+// the types where a cast, `any`, an optional field, a draft edit the types do not follow or a declaration for each key
+// stands between. It reads the handler of the delivery alone: an event that handler raises, handled in the same step,
+// and a second declaration whose delivery asks this one again are the kernel's to report.
 //
 // A circle read as written is a defect: a field the declaration is surely asked from, set by what a handler surely
 // returns or surely writes of its draft, where it surely stays, and an `args` that asks for something whatever it is
@@ -11,7 +14,9 @@
 // draft handed on), a move that may stay, and an `args` whose type does not say. A declaration with no `args` asks for
 // the same whatever its fields hold, and one whose `args` may ask for nothing asks nothing again for a value it gives
 // nothing for, so neither is read for a circle; nor is the field `each` names, which says which keys are asked for and
-// asks none of them for anything else.
+// asks none of them for anything else. A declaration for each key whose change sets a field it is asked from is a
+// circle only where the change surely leaves the field `each` names alone: one that may set it may drop the key it was
+// delivered for, which asks that key nothing again, so it is uncertain.
 import type * as TS from 'typescript'
 import { endsOf } from './flow.ts'
 import { flattenObjectLiteral, isWritten, literalOf, typesAsHeld, type SpreadCache } from './literal.ts'
@@ -544,7 +549,7 @@ export interface CircleFinding {
   readonly node: TS.Node
 }
 
-const FIX = "raise an internal event, and set the field in that event's handler"
+const FIX = 'set the field in the done of a call instead, which a later step takes'
 
 /**
  * Each circle a handler of a declaration may make: `declaration` names it (`follow docs in a`), `heard` the handler
@@ -560,11 +565,16 @@ export const circlesOf = (
     readonly declaring: string
     readonly asked: Asked
     readonly asking: Asking
+    /**
+     * The field it is declared for each key of, where it is: `'?'` where that could not be read. A change that sets
+     * a field it is asked from may drop the key whose delivery it handles too, which asks that key nothing again.
+     */
+    readonly each: string | undefined
     readonly written: TS.Node
   },
 ): CircleFinding[] => {
   const { ts, checker } = env
-  const { declaration, heard, declaring, asked, asking, written } = args
+  const { declaration, heard, declaring, asked, asking, each, written } = args
   if (asked.maybe !== ANY && asked.maybe.size === 0) return []
   if (asking.asks !== 'always' && asking.asks !== 'unread') return []
   const value = ts.isPropertyAssignment(written)
@@ -580,7 +590,7 @@ export const circlesOf = (
     const what = field === undefined ? 'a field it is asked from' : `'${field}', which it may be asked from`
     found.push({
       kind: 'uncertain',
-      message: `could not statically read whether the ${heard} of ${declaration} sets ${what} while its state stays active, which the kernel refuses as a circle: ${why}; ${FIX}`,
+      message: `could not statically read whether the ${heard} of ${declaration} sets ${what} while its state stays active, which the kernel reports as a circle: ${why}; ${FIX}`,
       node,
     })
   }
@@ -605,18 +615,20 @@ export const circlesOf = (
   const said = new Set<string>()
   for (const change of changes) {
     if (change.stays === 'no') continue
+    /** Whether it surely keeps the key whose delivery it handles: it is for no key, or does not set the field `each` names. */
+    const keeps = each === undefined || (each !== '?' && change.maybe !== ANY && !change.maybe.has(each))
     const fields = change.maybe === ANY ? (asked.maybe === ANY ? [undefined] : [...asked.maybe]) : [...change.maybe]
     for (const field of fields) {
       if (field !== undefined && !has(asked.maybe, field)) continue
       const set = field !== undefined && change.stays === 'yes' && change.sure.has(field) && asked.sure.has(field)
-      const sure = set && asking.asks === 'always'
+      const sure = set && asking.asks === 'always' && keeps
       const key = `${sure} ${field}`
       if (said.has(key)) continue
       said.add(key)
       if (sure)
         found.push({
           kind: 'defect',
-          message: `${declaration} is asked from the field '${field}', so its ${heard} may not set '${field}' while its state stays active, which the kernel refuses as a circle: raise an internal event, and set '${field}' in that event's handler`,
+          message: `${declaration} is asked from the field '${field}', so its ${heard} may not set '${field}' while its state stays active, which the kernel reports as a circle and does not ask it again for: set '${field}' in the done of a call instead, which a later step takes`,
           node: change.node,
         })
       else
@@ -624,11 +636,13 @@ export const circlesOf = (
           field,
           set && asking.asks === 'unread'
             ? `${asking.why}, so it may ask for nothing`
-            : change.stays === 'maybe'
-              ? `${shown(change.node)} may stay in it or leave`
-              : field !== undefined && change.sure.has(field)
-                ? (asked.why ?? `${shown(change.node)} may set it`)
-                : (change.why ?? asked.why ?? `${shown(change.node)} may set it`),
+            : set && !keeps
+              ? `it is declared for each key of ${each === '?' ? 'a field that could not be read' : `'${each}'`}, which ${shown(change.node)} may set, and so drop the key it was delivered for`
+              : change.stays === 'maybe'
+                ? `${shown(change.node)} may stay in it or leave`
+                : field !== undefined && change.sure.has(field)
+                  ? (asked.why ?? `${shown(change.node)} may set it`)
+                  : (change.why ?? asked.why ?? `${shown(change.node)} may set it`),
           change.node,
         )
     }

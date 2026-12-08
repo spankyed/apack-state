@@ -109,14 +109,15 @@ type Shared<From, Named> = Named extends string ? ([Lacks<From, Named>] extends 
  * its fields; one that may be one list or another names those they share; one that may be `undefined`, any list or
  * `any` names none for certain.
  */
-type SurelyFrom<From> = 0 extends 1 & From ? never : Shared<From, Listed<From>>
+type SurelyFrom<From> = Shared<From, Listed<From>>
 
 /**
- * The fields a declaration is surely asked from, as its types say: what `from` names for certain. The field `each`
- * names is not one of them: changing it changes which keys are asked for, and asks none of them for anything else.
- * Where the types cannot say a field is one, it is not here, and the graph says what it reads.
+ * The fields a declaration is surely asked from, as its types say: what `from` names for certain. A declaration for
+ * each key, `Many` naming the field it is declared for, has none here: a change that sets a field it is asked from may
+ * drop the key whose delivery it handles too, which the types cannot say, and the graph reads instead. Where the types
+ * cannot say a field is one, it is not here either, and the graph says what it reads.
  */
-export type Circling<From> = SurelyFrom<From> & string
+export type Circling<From, Many> = [Many] extends [undefined] ? SurelyFrom<From> & string : never
 
 // ---- What it is made into ----
 

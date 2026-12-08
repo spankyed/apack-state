@@ -503,26 +503,24 @@ type Titled<Kind extends string, Name extends string> = string extends Name ? `t
 export type Circle<
   D extends string,
   K extends string,
-> = `${D} is asked from the field '${K}', so what it delivers may not set '${K}' while its state stays active, which the kernel refuses as a circle: raise an internal event, and set '${K}' in that event's handler`
+> = `${D} is asked from the field '${K}', so what it delivers may not set '${K}' while its state stays active, which the kernel reports as a circle and does not ask it again for: set '${K}' in the done of a call instead, which a later step takes`
 
 /** Whether a move to `P` leaves the state at `H` active: it goes to a state inside it, and the root is never left. */
 type Stays<P extends string, H extends string> = H extends '' ? true : P extends `${H}.${string}` ? true : false
 
 /** The fields a change of fields `T` surely sets: each it has that may not be left out. */
-type SurelySet<T> = 0 extends 1 & T ? never : { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T]
+type SurelySet<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T]
 
 /**
  * Which of the fields `C` a change `N` that a handler of the state at `H` returns surely sets while that state stays
  * active: fields it gives and may not leave out, with no move or a move to a state inside it. An edit, a field that
  * may be left out, and a move that leaves the state or may, surely set none.
  */
-type SurelySets<N, H extends string, C extends string> = 0 extends 1 & N
-  ? never
-  : N extends { readonly data: infer X }
-    ? (N extends { readonly at: infer P extends string } ? Stays<P, H> : true) extends true
-      ? Extract<SurelySet<X>, C>
-      : never
+type SurelySets<N, H extends string, C extends string> = N extends { readonly data: infer X }
+  ? (N extends { readonly at: infer P extends string } ? Stays<P, H> : true) extends true
+    ? Extract<SurelySet<X>, C>
     : never
+  : never
 
 /**
  * Whether an `args` written as `A` asks for something whatever it is given: it gives neither `null`, `undefined` nor
@@ -538,9 +536,10 @@ type AlwaysAsks<A> = A extends (...given: never) => infer G
 /**
  * What refuses a handler of a delivery of the declaration `D` of the state at `H`, a follow's `updated` or a load's
  * `done` or `progress`, that returns `N`: a change that surely sets one of the fields `C` it is asked from while its
- * state stays active, where its `args`, written as `A`, always asks. That is a change the kernel refuses as a circle,
+ * state stays active, where its `args`, written as `A`, always asks. That is a change the kernel reports as a circle,
  * but for one that sets the field to what it held or leaves `args` giving what it gave. Anything else is the graph's
- * to read: an edit, a field that may be left out, and an `args` that may ask for nothing.
+ * to read: an edit, a field that may be left out, an `args` that may ask for nothing, and a declaration for each key,
+ * whose `C` is none.
  */
 type Circles<N, H extends string, C extends string, A, D extends string> =
   AlwaysAsks<A> extends true
@@ -1231,7 +1230,7 @@ interface Follow<
     Keyed<R, H, E, I, KeyOf<Many>>,
     N,
     H,
-    NoInfer<Circling<From>>,
+    NoInfer<Circling<From, Many>>,
     A,
     NoInfer<Titled<'follow', Name>>
   >
@@ -1275,7 +1274,7 @@ interface Load<
     Keyed<R, H, E, I, KeyOf<Many>>,
     Done,
     H,
-    NoInfer<Circling<From>>,
+    NoInfer<Circling<From, Many>>,
     A,
     NoInfer<Titled<'load', Name>>
   >
@@ -1284,7 +1283,7 @@ interface Load<
     Keyed<R, H, E, I, KeyOf<Many>>,
     Reported,
     H,
-    NoInfer<Circling<From>>,
+    NoInfer<Circling<From, Many>>,
     A,
     NoInfer<Titled<'load', Name>>
   >
@@ -1313,7 +1312,7 @@ type NetFollow<
     Keyed<R, H, E, I, KeyOf<Many>>,
     N,
     H,
-    NoInfer<Circling<From>>,
+    NoInfer<Circling<From, Many>>,
     A,
     NoInfer<Titled<'follow', Name>>
   >
@@ -1365,7 +1364,7 @@ type AskingLoad<
     Keyed<R, H, E, I, KeyOf<Many>>,
     Done,
     H,
-    NoInfer<Circling<From>>,
+    NoInfer<Circling<From, Many>>,
     A,
     NoInfer<Titled<'load', Name>>
   >
@@ -1374,7 +1373,7 @@ type AskingLoad<
     Keyed<R, H, E, I, KeyOf<Many>>,
     Reported,
     H,
-    NoInfer<Circling<From>>,
+    NoInfer<Circling<From, Many>>,
     A,
     NoInfer<Titled<'load', Name>>
   >

@@ -540,24 +540,31 @@ Reconciling, in the contract and the reference:
 - **A declaration that cannot be asked** (its `each` or `args` throws, gives keys that are not text or one twice,
   gives what could be awaited, or gives a state what is not its fields) is one defect; what it has live goes on, and
   it is not asked again for the same values. A reload that cannot be asked launches nothing again.
-- **A circle.** A delivery of a declaration, `updated`, `done` or `progress`, whose change asks the declaration again
-  for the key it delivered while its state stays active is refused: nothing it did is kept, what the declaration has
-  live is ended, and it asks for nothing more until its state is entered again. The rest of a batch of progress it
-  was found in is not handed over. The change asks again where it changed a field the declaration is asked from
-  (`Object.is`), `each`, where there is one, still gives the key, and `args` now gives something other than what the
-  key was asked with. So a change is kept that leaves `args` giving `null`, `undefined` or `false`, which asks for
-  nothing, or giving what it gave; that drops the key from `each`; or where `each` or `args` throws, which the
-  reconcile says as a declaration that cannot be asked. What it makes other keys of the declaration ask is the
-  reconcile's. This is legacy's rule (`settle`), which apack's uses need: a reword cleared where its message could not
-  be read, a flow cleared where it was deleted, a tab dropped where its thread is gone. It departs from legacy in
-  four ways. A circle through two declarations, one whose read led to the other's, is not refused, as it was not
-  before: legacy kept what led to what (`because`), and the rewrite keeps no such record. A change that leaves
-  `args` giving the same is kept, where legacy refused any change to a field it was asked from: the reconcile never
-  asks the same `args` again, so nothing would go round. An internal event raised in the same step is not the
-  delivery, and what its handler sets is kept, where legacy refused for the whole step. And a refusal keeps nothing,
-  where legacy kept the change and only stopped the declaration asking again: a change kept would leave the data
-  saying what the declaration does not hold. The door refuses at compile time each circle its types can see, and the
-  graph says the rest (The door and the exemplars; The graph analyser).
+- **A circle.** A step that hears a delivery of a declaration, a follow's `updated` or a load's `done` or `progress`,
+  and would ask that declaration again for the key it delivered while its state stays active, is a circle. The whole
+  step hears it: the delivery's change and that of every event the step handles after it, an internal event the
+  handler raises among them. So is a step that would ask again a declaration whose asking led to the one delivered:
+  what each read was begun or asked by is kept with it (`because`), so a declaration asked from `x` that sets `y`,
+  beside one asked from `y` that sets `x`, is a circle where it would close. Asking again is what the reconcile does
+  where a field the declaration is asked from changed and `args` now gives something other than what the key was
+  asked with (`Object.is` of the fields, `same` of what `args` gives). A circle is one defect, which names the
+  declaration, the fields the step set, the delivery that led to it where that is another's, and the fix: set the
+  field in the `done` of a call, which a later step takes and so hears nothing (`reconcile.circle-kept`). What the
+  step changed is kept, what the declaration has live goes on, and it is taken to be asked for what `args` now gives,
+  so it is asked again only when a later step gives something else. A change that leaves `args` giving `null`,
+  `undefined` or `false` ends what it has, as it would anywhere; one that drops the key from `each` ends that key's;
+  one where `each` or `args` throws is a declaration that cannot be asked. A start delivers nothing, so it is never
+  one. This is legacy's rule (`settle`, whose `hearing` is the delivery until the step ends and whose `because`
+  follows what led to what), which apack's uses need: a reword cleared where its message could not be read, a flow
+  cleared where it was deleted, a tab dropped where its thread is gone. It departs from legacy in one way, which is
+  strictly more permissive and changes no behaviour: a change after which `args` gives what it gave, as a declaration
+  with no `args` always does, is no defect, where legacy reported one for any change to a field the declaration is
+  asked from. Legacy kept that change too and did not ask again for it, so only the defect differs. It is kept
+  because the reconcile compares what `args` gives and never asks the same again, so nothing could go round, and
+  reporting it would mean comparing the fields beside `args` for a defect that names nothing to fix. None of apack's
+  declarations relies on it: every one that sets a field it is asked from, as `type-tests/circle-apack.ts` writes it,
+  is kept with no defect under legacy's reporting as under this. The door refuses at compile time each circle its
+  types can see, and the graph says what it can read of the rest (The door and the exemplars; The graph analyser).
 - **A reload** asks `args` again and launches the read again once the step has handled everything; with a key, that
   key alone. Several of one read in one step are one. A read the step itself launched has not begun to run, so a
   reload leaves it be. A handler that fails takes its reload with it.
@@ -776,41 +783,49 @@ What reading apack for them found:
   declaration of it (`door/from.ts`): `each` a function of the data giving the field's keys, `from` that field and
   the ones named, and `args` given the data and the key as the kernel calls it. A function as `each` is not taken at
   the door.
-- **What a follow or a load delivers may not surely set a field it is asked from, where its `args` always asks.**
-  The kernel refuses a delivery that asks its own declaration again (A circle, above), and the door refuses the one
-  its types can say surely does: the change a follow's `updated` or a load's `done` or `progress` returns, a load that
-  asks included, has among the required keys of its `data` a field the declaration's `from` names, with no move, a
-  move inside the declaring state, or any move of a declaration of the root, which is never left; and the `args`
-  written returns a type that holds none of `null`, `undefined`, `false` and `void`, and is not `any`
-  (`AlwaysAsks`). A move that leaves, or enters the declaring state again, is not held to it: entering asks anew. The
-  error names the declaration by its kind and the key it is written under, the field, and the fix:
-  `Refused<"follow rows is asked from the field 'page', so what it delivers may not set 'page' while its state stays
-  active, which the kernel refuses as a circle: raise an internal event, and set 'page' in that event's handler">`.
-  The name is read off the table the builder's entry is written in (`WrittenAs`), and a builder called outside one is
-  named `this follow` or `this load`. The handler's return is inferred and the verdict sits beside it
+- **What a follow or a load delivers may not surely set a field it is asked from, where its `args` always asks.** The
+  kernel reports a step that asks its own declaration again as a circle (A circle, above), and the door refuses the
+  delivery its types can say surely does: the change a follow's `updated` or a load's `done` or `progress` returns, a
+  load that asks included, has among the required keys of its `data` a field the declaration's `from` names, with no
+  move, a move inside the declaring state, or any move of a declaration of the root, which is never left; and the
+  `args` written returns a type that holds none of `null`, `undefined`, `false` and `void` (`AlwaysAsks`). A move
+  that leaves, or enters the declaring state again, is not held to it: entering asks anew. Nor is a declaration for
+  each key (`Circling` is none where `each` is written): a change that sets a field it is asked from may drop the key
+  it was delivered for too, as `({ keys: keys.filter((k) => k !== key), page: page + 1 })` does, which the kernel
+  keeps with no defect, and the types cannot tell it from one that keeps the key; the graph reads it. The error names
+  the declaration by its kind and the key it is written under, the field, and the fix: `Refused<"follow rows is asked
+  from the field 'page', so what it delivers may not set 'page' while its state stays active, which the kernel
+  reports as a circle and does not ask it again for: set 'page' in the done of a call instead, which a later step
+  takes">`. The name is read off the table the builder's entry is written in (`WrittenAs`), and a builder called
+  outside one is named `this follow` or `this load`. The handler's return is inferred and the verdict sits beside it
   (`Delivering`, `Circles`), so what a change may hold is checked as it was, excess fields refused, and a draft is
   typed as it was. `type-tests/circle.ts` holds each form, and what the message names.
 - **Everything else compiles, since the kernel may take it.** A change whose field may be left out, a `Partial`
-  helper's included; a draft edit; an `args` that may ask for nothing, or none written; a change that drops or adds
-  a key of `each`, which `from` does not name and which the reconcile asks or ends by itself; a change to another
-  field, or to a field another declaration is asked from; a move that leaves or enters again; and a raised event
-  whose handler sets the field, which is the fix. The kernel keeps such a change unless it asks the declaration again
-  by value, which no type says. `type-tests/circle-apack.ts` writes each of apack's follows and loads asked from a
-  field through the door, every one compiling, and `checks/door/circle.test.mjs` runs those whose delivery sets that
-  field on the reference and on `core/`, which keep it.
-- **The door refuses no more than the kernel does, but for two programs**: a change that gives a field it is asked
-  from the very value it has, and one whose `args` gives what it gave though the field changed. The kernel takes
-  both, since neither asks anything new. The types cannot tell one value from another, so refusing the field is the
-  only way to refuse every other value, and leaving out a change that asks nothing new loses nothing.
-  `checks/door/circle.test.mjs` runs each program of `type-tests/circle.ts` on the reference and on `core/`: the
-  kernel refuses as a circle what the door refuses, but for those two, and takes what it takes.
-- **Where the types cannot say, the door takes the program and the graph says it.** A `from` that may be
-  `undefined`, may be one list or another, is a list whose length is not fixed or is typed `any`; fields given
-  outright as type arguments, which leave `args` unread; an `args` typed `any`; a change typed `any`, cast to a type
-  without the field, or given by a `Partial` helper that sets it; a draft written, or cast to `any`; an `args` whose
-  return type swallows the `false` beside it, as `{} | false` is `{}`. Each compiles, and the kernel refuses what of
-  it asks again. `@apackdev/state/graph` says it where it can read it (The graph analyser). Refusing these by their
-  types would refuse programs the kernel takes, which no program may be.
+  helper's included; a draft edit; an `args` that may ask for nothing, or none written; a declaration for each key; a
+  change that drops or adds a key of `each`, which `from` does not name and which the reconcile asks or ends by
+  itself; a change to another field, or to a field another declaration is asked from; a move that leaves or enters
+  again; a call whose `done` sets the field, which is the fix; and an internal event the delivery raises whose
+  handler sets the field, which the kernel reports as a circle, since the step that heard the delivery handles it,
+  and which neither the door nor the graph follows. The kernel keeps such a change, reporting it where it asks the
+  declaration again by value, which no type says. `type-tests/circle-apack.ts` writes each of apack's follows and
+  loads asked from a field through the door, every one compiling, and `checks/door/circle.test.mjs` runs those whose
+  delivery sets that field on the reference and on `core/`, which keep it with no defect.
+- **The door refuses no more than the kernel reports, but for two programs**: a change that gives a field it is asked
+  from the very value it has, and one whose `args` gives what it gave though the field changed. The kernel takes both
+  with no defect, since neither asks anything new (the one departure from legacy, A circle, above). The types cannot
+  tell one value from another, so refusing the field is the only way to refuse every other value, and leaving out a
+  change that asks nothing new loses nothing. A declaration for each key is not a third: the door refuses none, so
+  the change that drops the key it was delivered for compiles. `checks/door/circle.test.mjs` runs each program of
+  `type-tests/circle.ts` on the reference and on `core/`: the kernel reports as a circle what the door refuses, but
+  for those two, keeping what the step changed, and takes what it takes with no defect.
+- **Where the types cannot say, the door takes the program and the graph says it.** A `from` that may be `undefined`,
+  may be one list or another, is a list whose length is not fixed or is typed `any`, or has a place typed to be one
+  field or another, or any text, as data whose fields are any text gives; fields given outright as type arguments,
+  which leave `args` unread; an `args` typed `any`; a change typed `any`, cast to a type without the field, or given
+  by a `Partial` helper that sets it; a draft written, or cast to `any`; an `args` whose return type swallows the
+  `false` beside it, as `{} | false` is `{}`; and a declaration for each key. Each compiles, and the kernel reports
+  what of it asks again. `@apackdev/state/graph` says it where it can read it (The graph analyser). Refusing these by
+  their types would refuse programs the kernel takes, which no program may be.
 - **Nothing else delivers what could be a circle.** A start delivers nothing: what its state reports is an event, and
   that event's handler may set what the start is asked from. A call is called, not asked from fields, so its `done`
   and `progress` may set what its `args` read. Holds, `write`, `run` and timers are asked from no field. An `args`
@@ -1024,23 +1039,28 @@ What it reads:
   wired as `<name>` from a window.
 - **A circle** (`graph/circle.ts`): a follow's `updated` and a load's `done` and `progress` that set a field the
   declaration is asked from while its state stays active, where its `args` asks for something whatever it is given,
-  which the kernel refuses. Read as written, it is a `defect`, which fails `--check`, said as the door says it, by the
-  declaration (`load list in a`), the field and the fix. What it reads as written: each value a handler returns,
-  through `?:`, `&&`, `||`, `??` and `,`, past a cast or `any`, and a handler held in a name by the type it returns; a
-  spread by the type it has; a draft's field assigned, counted, deleted, or changed in place by a method of a list, a
-  map or a set; a `from` written out, held in a constant nothing writes, or of a tuple type; and a move inside the
-  declaring state, or any move of the root's. A change that gives a field its own value is one, as at the door. What
+  which the kernel reports as a circle. Read as written, it is a `defect`, which fails `--check`, said as the door
+  says it, by the declaration (`load list in a`), the field and the fix. What it reads as written: each value a
+  handler returns, through `?:`, `&&`, `||`, `??` and `,`, past a cast or `any`, and a handler held in a name by the
+  type it returns; a spread by the type it has; a draft's field assigned, counted, deleted, or changed in place by a
+  method of a list, a map or a set; a `from` written out, held in a constant nothing writes, or of a tuple type; and
+  a move inside the declaring state, or any move of the root's. A change that gives a field its own value is one, as
+  at the door. A declaration for each key is one where the change surely leaves the field `each` names alone. What
   may be a circle is `uncertain`, saying what could not be read: a `from` that may name the field or not, a change
-  whose type may hold the field or not, a draft handed on or written at a key worked out where it runs, a method on
-  a draft's field not known to leave it as it is, an `at` that may stay or leave, and an `args` whose type does not
-  say what it gives. Of an `args` that may give `null`, `undefined` or `false`, read by its type and, where it is
-  written there, by each value it returns, and of a declaration with none, it says nothing: whether the kernel
-  refuses the change is the value it gives, which no reading of the program has. Nor of the field `each` names, whose
-  keys the reconcile asks and ends by itself. A circle finding leaves the graph as complete as it was, since it says
-  what is set and not where a handler goes. `checks/graph/graph-circle.test.mts` holds a case of each, and reads
-  `type-tests/circle.ts`: each program there the types cannot see, it says, nothing the kernel takes is a defect, and
-  of one the kernel refuses by a value it says nothing. It reads `type-tests/circle-apack.ts` too, where it finds
-  apack's one change it cannot read, the open folder's, `uncertain`: `folderShown` is typed `Partial` of every field.
+  whose type may hold the field or not, a draft handed on or written at a key worked out where it runs, a method on a
+  draft's field not known to leave it as it is, an `at` that may stay or leave, an `args` whose type does not say
+  what it gives, and a declaration for each key whose change may set the field `each` names, or whose `each` could
+  not be read, and so may drop the key it was delivered for. Of an `args` that may give `null`, `undefined` or
+  `false`, read by its type and, where it is written there, by each value it returns, and of a declaration with none,
+  it says nothing: whether the kernel reports the change is the value it gives, which no reading of the program has.
+  Nor of the field `each` names alone, whose keys the reconcile asks and ends by itself. It reads the handler of a
+  delivery alone: an event that handler raises and a second declaration whose delivery asks this one again are the
+  kernel's to report. A circle finding leaves the graph as complete as it was, since it says what is set and not
+  where a handler goes. `checks/graph/graph-circle.test.mts` holds a case of each, and reads `type-tests/circle.ts`:
+  each program there the types cannot see, it says, nothing the kernel takes is a defect, and of one the kernel
+  reports by a value, or by an event raised, it says nothing. It reads `type-tests/circle-apack.ts` too, where it
+  finds apack's one change it cannot read, the open folder's, `uncertain`: `folderShown` is typed `Partial` of every
+  field.
 
 **What it says is complete is sound.** A graph that says it is complete names every move the kernel can make of its
 definition, as long as the program's values are what their types say. What it cannot read it says, as an `uncertain`
@@ -1298,12 +1318,14 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   definition.
 - **`Cancelled` is the package's error for what was given up before it finished**, for a program to throw and test
   for. The host does not abort with it: a signal's reason is the platform's.
-- **A circle is legacy's: a change that asks its own declaration again** (A circle), as the owner approved for
-  apack's uses. A change that asks for nothing, drops its key, or asks the same is kept.
+- **A circle is legacy's: a step that asks again a declaration whose delivery it heard** (A circle), as the owner
+  approved for apack's uses: the whole step, what led to what, the change kept and the declaration asked again only
+  for a later change. A change that asks for nothing, drops its key, or asks the same is kept with no defect, the
+  last where legacy reported one, since no behaviour differs.
 - **The door refuses only a circle its types say is sure** (The door and the exemplars): a required field the
-  declaration is asked from, where its `args` cannot ask for nothing, as the owner approved. Every follow and load
-  apack declares compiles as it is written. Where the types cannot say, the graph says it, rather than the door
-  refusing programs the kernel takes.
+  declaration is asked from, where its `args` cannot ask for nothing and it is not declared for each key, as the
+  owner approved. Every follow and load apack declares compiles as it is written. Where the types cannot say, the
+  graph says it, rather than the door refusing programs the kernel takes.
 
 ## Not in the first build
 

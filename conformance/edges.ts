@@ -516,9 +516,13 @@ export const edges: readonly Case[] = [
         })
         const b = bench(kernel)
         const follow = only(b.start('s', state), 'follow').follow
-        return (logOf(b.step({ kind: 'view', follow, rows: 1 }))?.handled ?? []).map((h) => `${h.name} ${h.outcome}`)
+        const out = b.step({ kind: 'view', follow, rows: 1 })
+        return [
+          ...(logOf(out)?.handled ?? []).map((h) => `${h.name} ${h.outcome}`),
+          ...of(out, 'defect').map(() => 'a circle'),
+        ]
       }
-      equal(delivered(0, -0), ['rows refused'], 'a delivery that sets it to zero below it has set it: a circle')
+      equal(delivered(0, -0), ['rows ok', 'a circle'], 'a delivery that sets it to zero below it has set it: a circle')
       equal(delivered(Number.NaN, Number.NaN), ['rows ok'], 'and one that sets no number where none was has not')
     },
   },

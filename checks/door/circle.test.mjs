@@ -1,6 +1,6 @@
 // Every program `type-tests/circle.ts` compiles or refuses is run on the reference and on `core/`: what the door
-// refuses as a circle, what it cannot see and what it cannot read the value of, the kernel refuses as one; what the
-// door takes, the kernel takes. So the door refuses no more than the kernel does, but for a change that sets a field
+// refuses as a circle, what it cannot see and what it cannot read the value of, the kernel reports as one, keeping
+// what the step changed; what the door takes, the kernel takes with no defect. So the door refuses no more than the kernel does, but for a change that sets a field
 // to what it held or leaves args giving what it gave, which `same` lists. And every apack declaration whose delivery
 // sets a field it is asked from, as `type-tests/circle-apack.ts` writes it, is kept, with the field as apack leaves it.
 //
@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
-import { accepted, byValue, refused, same, unseen } from '../../type-tests/circle.ts'
+import { accepted, byValue, raised, refused, same, unseen } from '../../type-tests/circle.ts'
 import { kept } from '../../type-tests/circle-apack.ts'
 
 const kernels = [
@@ -46,6 +46,10 @@ const deliver = (b, started, delivers, handed) => {
   }
 }
 
+/** What the kernel says of a circle, naming the fix the door names. */
+const CIRCLE =
+  / set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else\. Set .+ in the done of a call instead, which a later step takes$/
+
 /** The kind of handler each delivery runs first. */
 const FIRST = { rows: 'updated', done: 'done', progress: 'progress', call: 'done', report: 'start' }
 
@@ -58,18 +62,24 @@ const run = (kernel, { state, delivers, handed }) => {
 }
 
 for (const [name, kernel] of kernels) {
-  const seen = { refused: 'refuses', unseen: 'cannot see', byValue: 'cannot read the value of' }
-  for (const [list, cases] of Object.entries({ refused, unseen, byValue })) {
+  const seen = {
+    refused: 'refuses',
+    unseen: 'cannot see',
+    raised: 'leaves to a raised event',
+    byValue: 'cannot read the value of',
+  }
+  for (const [list, cases] of Object.entries({ refused, unseen, raised, byValue })) {
     for (const each of cases) {
-      test(`${name}: what the door ${seen[list]} the kernel refuses as a circle: ${each.name}`, () => {
+      test(`${name}: what the door ${seen[list]} the kernel reports as a circle: ${each.name}`, () => {
         const { handled, defects } = run(kernel, each)
+        equal(handled[0]?.kind, FIRST[each.delivers], 'the handler it is delivered to runs')
         equal(
-          [handled[0]?.kind, handled[0]?.outcome],
-          [FIRST[each.delivers], 'refused'],
-          'the handler it is delivered to is refused',
+          handled.filter((h) => h.outcome !== 'ok').map((h) => `${h.kind} ${h.name} ${h.outcome}`),
+          [],
+          'and what the step changed is kept',
         )
         equal(defects.length, 1, 'with one defect')
-        equal(/ is a circle and asks for nothing more: /.test(defects[0]), true, `as a circle: ${defects[0]}`)
+        equal(CIRCLE.test(defects[0]), true, `as a circle: ${defects[0]}`)
       })
     }
   }

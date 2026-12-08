@@ -2416,6 +2416,14 @@ const analyseState = (
       const argsOption = optionOf(entries, 'args')
       const asking = askingOf(env, argsOption === '?' ? '?' : propValue(argsOption?.node))
       const declaration = `${name === 'follows' ? 'follow' : 'load'} ${entryName}${path ? ` in ${path}` : ''}`
+      // The field it is declared for each key of: its name where `each` surely names one field, else unread.
+      const eachTypes = eachKey ? heldTypes(eachKey) : []
+      const eachField =
+        eachOption === '?' || eachKey
+          ? eachTypes.length === 1 && eachTypes[0]!.isStringLiteral()
+            ? eachTypes[0]!.value
+            : '?'
+          : undefined
       for (const heard of heardKeys) {
         const found = findFlattenedOption(entries, heard)
         if (found?.entry.kind !== 'prop') continue
@@ -2425,6 +2433,7 @@ const analyseState = (
           declaring: path,
           asked,
           asking,
+          each: eachField,
           written: found.entry.node,
         }))
           if (!circles.some((each) => each.message === circle.message && each.node === circle.node))
