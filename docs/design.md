@@ -826,14 +826,16 @@ What it reads:
   evaluates only what is written out (a key computed from a literal included), calls nothing and declares nothing with
   `using`; a `case` that is neither what the `switch` is on nor fallen into, where what it is on is one literal and so
   is every label before the one that matches; one whose value an earlier `case` has, which the `switch` never takes and
-  only falling into it enters; and a `return` that a `finally` always ending otherwise overrides. A condition is decided
-  by its type as TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a string
-  other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to; always falsy where every
-  member is `false`, `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared with, not the one
-  it is narrowed to, and not at all where it is declared without a value TypeScript checked, and `!`, `&&`, `||`, `??`,
-  `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`,
-  so only a value written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n:
-  number` reads both. A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
+  only falling into it enters; every `case` of a `switch` where a label every run works out calls what is typed `never`:
+  the first label, and in a `switch` decided that way each label up to the one that matches, or every label where none
+  does; and a `return` that a `finally` always ending otherwise overrides. A condition is decided by its type as
+  TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a string other than `""`, a
+  bigint other than `0n` or an object type no falsy value is assignable to; always falsy where every member is `false`,
+  `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared with, not the one it is narrowed to,
+  and not at all where it is declared without a value TypeScript checked, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=`
+  from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value
+  written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n: number` reads both.
+  A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
   an edge that names its target, and whether that is a state of this system or a

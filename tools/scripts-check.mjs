@@ -5,6 +5,10 @@
 // `package-lock.json`, which says what every installed package declares. It fails naming each script with a word that
 // is one, anywhere in it, and the package to call it through instead.
 //
+// It catches the forms a script's author writes, however the command is quoted, escaped, wrapped or defaulted. It is
+// not a sandbox against a script built to hide one: the shell can assemble a word from parts no reading of the text
+// sees.
+//
 //   node tools/scripts-check.mjs
 //   node tools/scripts-check.mjs <directory>   (a copy of the repository, to see it fail)
 import * as fs from 'node:fs'
@@ -24,25 +28,49 @@ export const ambiguousBins = (lock) => {
 
 /**
  * What separates the shell's words: whitespace and newlines, quotes, backquotes, `;`, `&`, `|`, `!`, `=`,
- * parentheses (`$(` included) and redirections. A word read this way is what a script may run, however it is run: first in its
- * command, after `env`, `time`, `npx` or `sh -c "…"`, quoted, as an option's value, or as an argument another tool
- * runs (`concurrently "tsc -b"`).
+ * parentheses (`$(` included), redirections, and the braces, commas and colons of a parameter's expansion and of a
+ * brace's. A word read this way is what a script may run, however it is run: first in its command, after `env`,
+ * `time`, `npx` or `sh -c "…"`, quoted, as an option's value, as a parameter's default (`${x:-tsc}`), or as an
+ * argument another tool runs (`concurrently "tsc -b"`).
  */
-const SHELL_WORDS = /[\s'"`;&|!=()<>]+/
+const SHELL_WORDS = /[\s'"`;&|!=()<>{},:]+/
 
-/** How a command is called by the package that declares it: `node_modules/<package>/bin/<command>`. */
-const BY_PACKAGE = /^(?:\.\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/bin\/[^/]+$/
+/** What opens a parameter's expansion up to its operator: `${x` of `${x-tsc}`, `${x:-tsc}` or `${x+tsc}`. */
+const EXPANSION = /\$\{[A-Za-z_][A-Za-z0-9_]*/g
 
 /**
- * Each word of a script that is one of `ambiguous`, or a path to one other than by its package. This reads no shell
+ * How a command is called by the package that declares it: `node_modules/<package>/bin/<command>`, the whole word,
+ * with no `..` among its parts (`climbs`).
+ */
+const BY_PACKAGE = /^(?:\.\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/bin\/[^/]+$/
+
+/** Whether a word's path climbs out of where it says it is, which a call by its package never does. */
+const climbs = (word) => word.split('/').includes('..')
+
+/** The command a word names: the last part of its path, split on `/` or `\`, without a Windows `.cmd`. */
+const commandOf = (word) =>
+  word
+    .split(/[/\\]/)
+    .at(-1)
+    .replace(/\.cmd$/, '')
+
+/**
+ * Each command of `ambiguous` a script names, once, other than by its package. The script is read as written, and
+ * again with its quotes and escapes taken out, as the shell joins `t"s"c` or `t\sc` into one word; a word's leading
+ * `-`, `+` and `?` are an operator of an expansion or an option's dashes, not part of a command. This reads no shell
  * grammar, so it also refuses a command only named, as in `echo tsc`, which errs the way that keeps a script from
  * running another TypeScript than it names.
  */
-export const ambiguousCalls = (script, ambiguous) =>
-  script
-    .split(SHELL_WORDS)
-    .filter((word) => ambiguous.has(word.split('/').at(-1)) && !BY_PACKAGE.test(word))
-    .map((word) => word.split('/').at(-1))
+export const ambiguousCalls = (script, ambiguous) => {
+  const found = new Set()
+  for (const reading of [script, script.replace(/[\\'"]/g, '')])
+    for (const written of reading.replace(EXPANSION, ' ').split(SHELL_WORDS)) {
+      const word = written.replace(/^[-+?]+/, '')
+      const command = commandOf(word)
+      if (ambiguous.has(command) && (!BY_PACKAGE.test(word) || climbs(word))) found.add(command)
+    }
+  return [...found]
+}
 
 /** What is wrong with the scripts of the manifest in `root`, read against its lockfile. */
 export const scriptsProblems = (root) => {

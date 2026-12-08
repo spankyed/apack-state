@@ -30,7 +30,7 @@ test('this repository installs more than one package declaring tsc, and its scri
   deepStrictEqual(scriptsProblems(ROOT).problems, [])
 })
 
-test('a script that runs tsc through node_modules/.bin, however it is written or wrapped, is refused with the fix', () => {
+test('a script that runs tsc through node_modules/.bin, however it is written, wrapped, quoted, escaped or defaulted, is refused once with the fix', () => {
   for (const script of [
     'tsc -b',
     'npx tsc -b',
@@ -71,6 +71,23 @@ test('a script that runs tsc through node_modules/.bin, however it is written or
     '`tsc`',
     'tsc>out',
     'tsc<in',
+    '\\tsc',
+    't\\sc',
+    't"s"c',
+    "ts''c",
+    '"ts"c',
+    '${x:-tsc}',
+    '${x-tsc}',
+    '${x+tsc}',
+    '${x?tsc}',
+    'echo {tsc,oxlint}',
+    'node_modules\\.bin\\tsc',
+    '.bin/tsc.cmd',
+    'node node_modules/typescript/bin/../../.bin/tsc -b',
+    'node node_modules/../bin/tsc -b',
+    'node node_modules/@scope/../bin/tsc -b',
+    'node node_modules/typescript/bin/node_modules/.bin/tsc -b',
+    'tsc -b && tsc -p other',
   ]) {
     const problems = found(script)
     deepStrictEqual(problems.length, 1, `${script}: ${problems.join('; ')}`)
@@ -90,6 +107,8 @@ test('a script that calls each command by its package, or names one only within 
     'node x.js --project tsconfig.json',
     'node x.js --tsc-foo',
     'node tools/tsc.mjs',
+    '"node_modules/typescript/bin/tsc" -b',
+    'node x.js --mode=tsc-like',
   ])
     deepStrictEqual(found(script), [], script)
 })

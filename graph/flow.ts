@@ -517,10 +517,6 @@ const readBody = (env: GraphEnv, body: TS.Block, unreached: WeakSet<TS.Node>): B
       return body && loop(statement, body, true)
     }
     if (ts.isSwitchStatement(statement)) {
-      if (neverIn(env, statement.expression) === ALWAYS) {
-        for (const clause of statement.caseBlock.clauses) for (const each of clause.statements) skip(each)
-        return NOTHING
-      }
       const clauses = statement.caseBlock.clauses
       // Where what is switched on is one literal, a case is entered only where it is that one. Labels are compared in
       // order until one matches, so that holds where every label before the one that matches, or every label where none
@@ -531,6 +527,21 @@ const readBody = (env: GraphEnv, body: TS.Block, unreached: WeakSet<TS.Node>): B
       const decided =
         on !== undefined && !labels.slice(0, match < 0 ? undefined : match).includes(undefined) ? labels : undefined
       const matched = decided?.some((key) => key === on) ?? false
+      // What is switched on is worked out, and then each label in order until one matches: the first always, and where
+      // the switch is decided, each up to the one that matches, or all where none does. Where one of those never ends,
+      // no case is entered.
+      const first = clauses.findIndex((clause) => ts.isCaseClause(clause))
+      const evaluated = clauses.filter(
+        (clause, i): clause is TS.CaseClause =>
+          ts.isCaseClause(clause) && (i === first || (decided !== undefined && (match < 0 || i <= match))),
+      )
+      if (
+        neverIn(env, statement.expression) === ALWAYS ||
+        evaluated.some((clause) => neverIn(env, clause.expression) === ALWAYS)
+      ) {
+        for (const clause of clauses) for (const each of clause.statements) skip(each)
+        return NOTHING
+      }
       // The first `case` whose value is what is switched on takes it, so one whose value an earlier `case` has is never
       // switched to, decided or not: it is entered only by falling into it.
       const repeated = labels.map(

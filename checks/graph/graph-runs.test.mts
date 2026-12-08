@@ -179,6 +179,31 @@ run([
           'c',
         ],
         [`if (pick()) return { at: 'b' }\nif (fail()) return { at: 'c' }\nreturn { at: 'c' }`, 'b', 'c'],
+        [
+          `if (pick()) return { at: 'c' }\nswitch (kx) {\ncase fail(): return { at: 'b' } }\nreturn { at: 'c' }`,
+          'c',
+          'b',
+        ],
+        [
+          `if (pick()) return { at: 'c' }\nswitch (kx) {\ndefault: return { at: 'b' }\ncase fail(): return { at: 'b' } }`,
+          'c',
+          'b',
+        ],
+        [
+          `const k = 'x' as const\nif (pick()) return { at: 'b' }\nswitch (k) {\ncase null: return { at: 'c' }\ncase (fail() as 'x'): return { at: 'c' } }\nreturn { at: 'c' }`,
+          'b',
+          'c',
+        ],
+        [
+          `const k = 'x' as const\nif (pick()) return { at: 'b' }\nswitch (k) {\ncase null: return { at: 'c' }\ncase (fail() as undefined): return { at: 'c' } }\nreturn { at: 'c' }`,
+          'b',
+          'c',
+        ],
+        [
+          `const k = 'x' as const\nswitch (k) {\ncase 'x': return { at: 'b' }\ncase key(): return { at: 'c' }\ncase 'x': return { at: 'c' } }\nreturn { at: 'c' }`,
+          'b',
+          'c',
+        ],
         [`if (no || nil) return { at: 'c' }\nreturn { at: 'b' }`, 'b', 'c'],
         [
           `for (const each of [early]) {\nif (!each) throw new Error('x')\nelse continue\nreturn { at: 'c' } }\nreturn { at: 'b' }`,
@@ -234,6 +259,8 @@ run([
         `try { const o = { [key()]: 1 }\nreturn { at: 'b' } } catch { return { at: 'c' } }`,
         `const k = 'x' as const\nswitch (k) {\ncase key(): return { at: 'b' } }\nreturn { at: 'c' }`,
         `if (early) { try { fail() } finally { return { at: 'b' } } }\nreturn { at: 'c' }`,
+        `if (pick()) return { at: 'b' }\nswitch (kx) {\ncase 'x':\ncase fail(): return { at: 'c' } }\nreturn { at: 'b' }`,
+        `const k = 'x' as const\nif (pick()) return { at: 'b' }\nswitch (k) {\ncase 'x':\ncase (fail() as 'x'): return { at: 'c' } }`,
       ]) {
         const graph = await ranHandler(handled(body))
         strictEqual(graph.complete, true, `${body}: ${messages(graph).join('; ')}`)

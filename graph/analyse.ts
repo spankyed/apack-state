@@ -1650,7 +1650,6 @@ const analyseState = (
     let msLabel = 'ms at arm'
     let ignoredWhileArmed = false
     let keyed = made === 'each'
-    if (made) scan((given as TS.CallExpression).expression, expired)
     if (armOpts && ts.isObjectLiteralExpression(armOpts)) {
       const entries = flattenObjectLiteral(env, armOpts, spreadCache)
       let hasAccessor = false
