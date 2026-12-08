@@ -12,11 +12,11 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 73 | 73 |
-| 2 | Exemplars and the typed door | 7 | 7 |
+| 1 | The contract and the reference | 83 | 83 |
+| 2 | Exemplars and the typed door | 12 | 12 |
 | 3 | Models | 24 | 24 |
-| 4 | The kernel and the simulated host | 79 | 79 |
-| 5 | The runtime | 10 | 10 |
+| 4 | The kernel and the simulated host | 89 | 79 |
+| 5 | The runtime | 11 | 11 |
 | 6 | apack moves | 0 | 0 |
 
 ## Kinds of evidence
@@ -54,6 +54,11 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `handler.internal-is-inside-only` | An event a state declares as internal is handled when that state raises it, and ignored when it comes from outside. | legacy docs/api.md, Def keys | conformance, by stage 1: `conformance/handlers.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `handler.scope-ends-with-it` | What a handler was given to raise, tell, set timers and refuse with throws once the handler has returned, and does nothing. It is dead before the change the handler returned is made, so nothing that change calls can use it. | docs/design.md, A step | conformance, by stage 1: `conformance/edges.ts`, `conformance/handlers.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `handler.returns-a-change` | What a handler returns is a change, `{ at?, data? }`, or nothing. Anything else is refused and nothing the handler did is kept: another key, a path that is not text, data that is not a plain table of fields, a field no state on the path declares, and what could be awaited, an object or a function whose `then` is a function, as a change, an answer or what `prepare` gives. The fields of a change are the ones its data lists as its own. | docs/design.md, A step | conformance, by stage 1: `conformance/edges.ts`, `conformance/handlers.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
+| `handler.scope-reads-under` | A handler reads its own running state, or one running under its address, as the step has it at that moment: what the reader would be shown, or `undefined` where nothing runs there. Its `snapshot` is its own state as the handler was given it. Any other address is refused, which fails the handler. What it reads is in the configuration, so a step is still a function of that and its input. | core-kernel parity, item 4 | conformance, by stage 1: `conformance/exits.ts`<br>differential, by stage 4: open<br>types, by stage 2: `type-tests/scope.ts` |
+| `handler.exit-as-left` | A state’s `exit`, and what its handlers gave `onExit`, the last given first after `exit`, run in the step that leaves it, as it is left: innermost first, after the states it started have been stopped and their exits run, and before its timers, work and holds are taken down; in a move, before what the move enters is entered; in a stop, the root’s last. Each sees its state as it was while it was there. Past the limit on steps none runs. | core-kernel parity, item 5 | conformance, by stage 1: `conformance/exits.ts`<br>differential, by stage 4: open |
+| `handler.exit-changes-nothing` | An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. | core-kernel parity, item 5 | conformance, by stage 1: `conformance/exits.ts`<br>differential, by stage 4: open |
+| `handler.on-exit` | What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once and drops it; a `setup` that gives one has a cleanup of its state as long as the state is active. What is not a function is refused. | core-kernel parity, item 5 | conformance, by stage 1: `conformance/exits.ts`<br>differential, by stage 4: open<br>types, by stage 2: `type-tests/scope.ts` |
+| `handler.no-waiting` | A step’s scope, a handler’s, a `setup`’s and an exit’s, has no `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`: a step does not wait, so nothing in it could use one before the step has left. What waits is work, whose own signal is aborted when what launched it is dropped and when its system closes. | core-kernel parity, item 15 | types, by stage 2: `type-tests/scope.ts` |
 
 ## Moving
 
@@ -95,6 +100,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `work.asks-a-peer` | What work asks of a peer is asked of what is outside, with the step that launched the work, and of the first system this one is joined to. It ends once: with the first answer it is told, or, where none came, given up once when the work ends, is dropped or its system closes. A peer nothing asks is unavailable. | apack: a window state asks a backend system | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
 | `work.unhandled-failure-is-a-defect` | A failure nothing was declared to handle is a defect: standing work that fails with no `done`, an acquire that fails with no `failed`, and a release that fails. It is one past the limit on steps too, where no handler runs. | docs/design.md, A step | conformance, by stage 1: `conformance/edges.ts`, `conformance/work.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `work.progress-in-order` | Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/progress.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
+| `work.signal-aborts-on-close` | The signal every piece of work is given, its state’s own, a read’s, an answer’s and what an answer awaits, is aborted when its system closes as well as when what launched it is dropped, so no signal of the system’s is needed beside it. | core-kernel parity, item 15 | real, by stage 5: `checks/real/system.test.mjs` |
 
 ## A write of a state’s own
 
@@ -115,6 +121,8 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `answer.kept-refusal-with-refused-change` | A kept refusal returned beside a change that is itself refused keeps nothing: the step is taken back whole and the ask ends as failed. | legacy guarantees, Four lifetimes | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `answer.lost-commit-says-so` | An ask whose step’s commit is lost ends with a failure of its own kind, `lost`, whose words do not say nothing changed, and its work is never launched. | legacy guarantees, Atomicity and delivery; settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/gate.test.mjs` |
 | `answer.depth-bounded` | A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one. | legacy guarantees, Cycle and deadlock boundaries | conformance, by stage 1: `conformance/progress.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
+| `answer.awaits` | An answerer, a `prepare`, a `done` or what an answer awaits may return `awaits(work, then?, failed?)`: the work is launched after the step as the ask’s, and once it settles `then` is given its value, or `failed` its failure, in a step of its own while the answering state is active, and returns what an answerer returns, another `awaits` included, so that an answer is a chain of phases. Without `then` the answer is the value; without `failed`, a work that failed ends the ask `failed`. Beside a change in `answered`, a change that leaves the answering state is refused. Until it is answered the ask is owed as a two-phase answer’s is: its progress goes to the asker, and leaving the state ends it `abandoned`. | core-kernel parity, item 6 | conformance, by stage 1: `conformance/awaits.ts`<br>differential, by stage 4: open<br>types, by stage 2: `type-tests/scope.ts` |
+| `answer.forward` | `forward(to)` asks a state of this system or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address nor a peer is refused. | core-kernel parity, item 6 | conformance, by stage 1: `conformance/awaits.ts`<br>differential, by stage 4: open<br>types, by stage 2: `type-tests/scope.ts` |
 
 ## Postponement
 
@@ -200,6 +208,10 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 |---|---|---|---|
 | `log.one-for-each-step` | Every step taken is logged once, with what began it, what changed, what left and how it ended. | legacy guarantees, Atomicity and delivery | conformance, by stage 1: `conformance/host.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `log.carries-no-payload` | What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer. | legacy guarantees, Cycle and deadlock boundaries | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
+| `log.cause` | Where an event a handler raised, told or reported is handled in the step that handler ran in, its entry in the log names that handler’s entry by its place, and an entry names no other. | core-kernel parity, item 7 | conformance, by stage 1: `conformance/log.ts`<br>differential, by stage 4: open |
+| `log.origin` | An event or an ask may be given an `origin`, a plain value frozen with the input, and the entry of the handler that takes it carries it, kept or not; the runtime gives one where it has one, for what arrives from another system its tie. | core-kernel parity, item 7 | conformance, by stage 1: `conformance/log.ts`<br>differential, by stage 4: open |
+| `log.since` | The entry of a handler of what work gave or reported, own work, a read or an answer’s, says the step the work was launched in, and that of a timer’s expiry the step it was set in. | core-kernel parity, item 7 | conformance, by stage 1: `conformance/log.ts`<br>differential, by stage 4: open |
+| `log.sent` | A step’s log lists what it sent out of the system, in the order of its outputs: each send with its peer and its event’s type, and each answer with its asker and `ok` or the kind it failed as, never a payload. | core-kernel parity, item 7 | conformance, by stage 1: `conformance/log.ts`<br>differential, by stage 4: open |
 
 ## Starting from rows
 

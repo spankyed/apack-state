@@ -731,7 +731,8 @@ export const host = (ports: Ports): Host => {
     stop: (ref) => waitFor(stops, ref ?? '', ref === undefined ? { kind: 'stop' } : { kind: 'stop', ref }),
     drain: (owner) => waitFor(drains, owner, { kind: 'drain', owner }),
     send: (to, event, from) => {
-      const input: Body = { kind: 'event', to, event }
+      // What another system's step caused carries that step as its origin, into the log of the step that takes it
+      const input: Body = { kind: 'event', to, event, ...(from === undefined ? {} : { origin: from }) }
       if (from !== undefined) ties.set(input, from)
       send(input)
     },
@@ -756,7 +757,15 @@ export const host = (ports: Ports): Host => {
           if (open.get(from)?.resolve !== resolve) return
           send({ kind: 'asker-gone', from })
         }
-        const input: Body = { kind: 'ask', to, name: ask, args, from }
+        const caused = asker?.caused
+        const input: Body = {
+          kind: 'ask',
+          to,
+          name: ask,
+          args,
+          from,
+          ...(caused === undefined ? {} : { origin: caused }),
+        }
         if (asker?.caused !== undefined) ties.set(input, asker.caused)
         send(input)
       })

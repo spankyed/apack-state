@@ -163,6 +163,44 @@ for (const [name, kernel] of kernels) {
     equal([late.ok, late.failure?.kind], [false, 'unconfirmed'], 'an ask made of it afterwards ends at once, the same')
   })
 
+  // holds: work.signal-aborts-on-close
+  test(`${name}: the signal of every kind of work is aborted when its system closes`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    const saw = new Set()
+    /** Work that runs until its own signal says it was dropped. */
+    const watching =
+      (what) =>
+      async (_input, { signal }) => {
+        while (!signal.aborted) await sleep(2)
+        saw.add(what)
+      }
+    const s = sys.start(
+      's',
+      state()({
+        data: {},
+        run: (run) => run({ work: watching('its own work') }),
+        loads: (load) => ({ read: load({ work: watching('a read'), done: () => {} }) }),
+        answers: (answer) => ({
+          SLOW: answer('SLOW', { work: watching('an answer’s work'), done: () => 'done' }),
+          WAITS: (_args, { awaits }) => awaits((scope) => watching('what an answer awaits')(undefined, scope)),
+        }),
+      }),
+    )
+    const asked = [sys.ask(s, 'SLOW', undefined), sys.ask(s, 'WAITS', undefined)]
+    await sleep(10)
+    equal(saw.size, 0, 'nothing is dropped while its state runs')
+    sys.close('the check closed it')
+    await Promise.all(asked.map((one) => one.outcome))
+    await sys.settled()
+    for (let tries = 0; saw.size < 4 && tries < 100; tries++) await sleep(5)
+    equal(
+      [...saw].toSorted(),
+      ['a read', 'an answer’s work', 'its own work', 'what an answer awaits'],
+      'each saw its own signal aborted, with nothing of the system’s beside it',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
   // holds: host.callbacks-contained
   // holds: publish.reentry-waits
   test(`${name}: a callback that throws ends nothing early, and what one sends waits for the step to have left`, async (t) => {

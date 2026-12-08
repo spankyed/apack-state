@@ -62,8 +62,21 @@ export interface StepScope {
   readonly at: string
   /** The fields of this handler's state and of the states above it, frozen through. */
   readonly data: Data
+  /** The running state as a reader sees it, all its fields with it, as the handler was given it: `read(ref)` then. */
+  readonly snapshot: Value
   /** The time the step was given. */
   readonly now: Time
+  /**
+   * The running state, or one running under its address, as the step has it now, or `undefined` where nothing
+   * runs there. What it reads is part of the configuration, so a step is still a function of that and its input.
+   * Any other address is refused.
+   */
+  readonly read: (ref: string) => Value | undefined
+  /**
+   * Runs `fn` when the state this handler belongs to is left, in the step that leaves it, after its own `exit` and
+   * after what was given to `onExit` later. A handler that fails takes it back with the rest of what it did.
+   */
+  readonly onExit: (fn: Exit) => void
   /** Sends this running state an event, handled later in this step. */
   readonly raise: (event: AnyEvent) => void
   /** Tells a state of this system, handled later in this step, or a peer, which is sent it when the step leaves. */
@@ -89,6 +102,15 @@ export interface StepScope {
   readonly reload: (name: string, key?: string) => void
 }
 
+/**
+ * What runs as a state is left: in the step that leaves it, innermost first, the states it started before it.
+ * Each is a handler of its own, in a unit of its own inside the one of whatever left it: one that fails is a
+ * defect and taken back alone, and never refuses the leaving. It may tell, raise, report, read and write rows,
+ * and changes nothing of its state: what it returns is not looked at, and setting a timer, taking one back,
+ * reloading and `onExit` are refused. Past the limit on steps none runs.
+ */
+export type Exit = (scope: StepScope) => void
+
 /** The scope of a handler of something declared once for each key: `key` is the one it is for. */
 export type KeyedScope = StepScope & { readonly key: string | undefined }
 
@@ -97,6 +119,7 @@ export type Handler = (event: AnyEvent, scope: StepScope) => Next | void
 const REFUSAL: unique symbol = Symbol.for('@apackdev/state/refusal')
 const ANSWERED: unique symbol = Symbol.for('@apackdev/state/answered')
 const PREPARED: unique symbol = Symbol.for('@apackdev/state/prepared')
+const AWAITS: unique symbol = Symbol.for('@apackdev/state/awaits')
 
 /** An answer of no, with the kind the ask declares. Thrown, it takes the step back; kept, it does not. */
 export class Refusal extends Error {
@@ -145,11 +168,18 @@ export const isPrepared = (value: unknown): value is Prepared =>
 
 export interface AnswerScope extends StepScope {
   readonly refuse: (kind: string, message: string, data?: Data) => Refusal
+  /**
+   * What to return to answer with the answer of another: the same ask, by name and args, of a state of this
+   * system or of a peer. Its answer is this one's, and so is a refusal, of the kind it was refused as.
+   */
+  readonly forward: (to: string | Peer) => Awaits
+  /** `awaits`, beside the ask it answers, so that a door can type it by that ask. */
+  readonly awaits: typeof awaits
 }
 
 /**
  * An ask answered in the step it arrives in. What it returns is the answer; `answered(value, next)` answers and
- * changes; a thrown refusal answers no and takes the step back.
+ * changes; a thrown refusal answers no and takes the step back. `awaits(...)` answers once work has settled.
  */
 export type Answerer = (args: unknown, scope: AnswerScope) => unknown
 
@@ -183,6 +213,79 @@ export interface WorkScope extends Signalled {
 
 /** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */
 export type Work = (input: unknown, scope: WorkScope) => unknown
+
+/**
+ * An answer that waits for work, as an answerer returns it, or one that `then`, `failed` or a `done` returns.
+ * `work` and `input` are what is launched. `then` runs in a step of its own once the work has given a value,
+ * `failed` once it has thrown, for as long as the state that answers is active, and each returns what an answerer
+ * returns, another `Awaits` included. Without `then` the answer is the value; without `failed` it is `failed`.
+ */
+export interface Awaits {
+  readonly [AWAITS]: true
+  readonly work: Work
+  readonly input: unknown
+  /** `then`, given to `awaits`. A field of that name would make this a value `await` takes for a promise. */
+  readonly onValue: ((value: unknown, scope: AnswerScope) => unknown) | undefined
+  readonly onFailure: ((failure: WorkFailure, scope: AnswerScope) => unknown) | undefined
+}
+
+/** The work `awaits` launches: the work it was given, called with the work's scope. */
+const AWAIT: Work = (input, scope) => (input as (scope: WorkScope) => unknown)(scope)
+
+const callable = (value: unknown, what: string, optional: boolean): void => {
+  if (typeof value === 'function' || (optional && value === undefined)) return
+  throw new TypeError(`awaits is given a ${what} that is not a function`)
+}
+
+/**
+ * Answers once `work` has settled: `work(scope)` is launched after the step, closing over what the handler made of
+ * the ask, and `then(value, scope)` or `failed(failure, scope)` is the step after it. What each needs is in the
+ * configuration, so a step is still a function of that and its input.
+ */
+export const awaits = (
+  work: (scope: WorkScope) => unknown,
+  then?: (value: unknown, scope: AnswerScope) => unknown,
+  failed?: (failure: WorkFailure, scope: AnswerScope) => unknown,
+): Awaits => {
+  callable(work, 'work', false)
+  callable(then, 'then', true)
+  callable(failed, 'failed', true)
+  return Object.freeze({ [AWAITS]: true as const, work: AWAIT, input: work, onValue: then, onFailure: failed })
+}
+
+export const isAwaits = (value: unknown): value is Awaits =>
+  typeof value === 'object' && value !== null && AWAITS in value
+
+/** What forwarding asks: the same ask of another. */
+interface Forwarded {
+  readonly to: string | Peer
+  readonly name: string
+  readonly args: unknown
+}
+
+/** The work a forward launches: it asks, and gives the outcome. */
+const FORWARD: Work = (input, scope) => {
+  const { to, name, args } = input as Forwarded
+  return scope.ask(to, name, args)
+}
+
+/** What a forward answers with: the value of the outcome, or a refusal of the kind it was refused as. */
+const FORWARDED = (value: unknown): unknown => {
+  const outcome = value as Outcome
+  if (outcome.ok) return outcome.value
+  const { kind, message, ...data } = outcome.failure
+  return new Refusal(kind, message, data)
+}
+
+/** What `forward` gives: a kernel builds it with the ask it answers, `to` and `args` frozen already. */
+export const forwarding = (to: string | Peer, name: string, args: unknown): Awaits =>
+  Object.freeze({
+    [AWAITS]: true as const,
+    work: FORWARD,
+    input: Object.freeze({ to, name, args }),
+    onValue: FORWARDED,
+    onFailure: undefined,
+  })
 
 /** What an `acquire` is given beside its signal: a way for what it holds to say what happens to it. */
 export interface HoldScope extends Signalled {
@@ -315,6 +418,8 @@ export interface Def {
   readonly states?: Readonly<Record<string, Def>>
   /** Runs when the state is entered, in the step that enters it. It may raise, tell and arm, and changes nothing. */
   readonly setup?: (scope: StepScope) => void
+  /** Runs when the state is left, in the step that leaves it, a stop included. */
+  readonly exit?: Exit
   /** Events, by type. */
   readonly on?: Readonly<Record<string, Handler>>
   /** Events only this running state raises. One sent from outside is ignored. */
@@ -491,7 +596,8 @@ export type Input = {
     | { readonly kind: 'drain'; readonly owner: string }
     /** The rows of a view a `follow` named. */
     | { readonly kind: 'view'; readonly follow: number; readonly rows: unknown }
-    | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent }
+    /** `origin` is where it came from, a plain value the runtime gives, copied to what handles it in the log. */
+    | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent; readonly origin?: unknown }
     | {
         readonly kind: 'ask'
         readonly to: string
@@ -500,6 +606,7 @@ export type Input = {
         readonly from: string
         /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
         readonly by?: number
+        readonly origin?: unknown
       }
     | { readonly kind: 'asker-gone'; readonly from: string }
     /** Work a `launch` named reported these updates, in this order. */
@@ -519,10 +626,27 @@ export type Input = {
 
 export interface Handled {
   readonly ref: string
-  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired' | 'updated'
-  /** The event's type, the ask's name, or what was declared: never a payload. */
+  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired' | 'updated' | 'exit'
+  /** The event's type, the ask's name, or what was declared, an exit's state by its path: never a payload. */
   readonly name: string
   readonly outcome: 'ok' | 'refused' | 'threw'
+  /** Where an event a handler raised, told or reported is handled: the place in `handled` of that handler. */
+  readonly cause?: number
+  /** The `origin` of the input it handles, as given. */
+  readonly origin?: unknown
+  /** For what settled or reported, the step its work was launched in; for a timer, the step it was set in. */
+  readonly since?: number
+}
+
+/** Something a step sent out of the system: never a payload. */
+export interface Sent {
+  readonly kind: 'send' | 'answer'
+  /** The peer, or the asker's token. */
+  readonly to: string
+  /** What a send's event is. */
+  readonly name?: string
+  /** How an answer went: `ok`, or the kind of its failure. */
+  readonly outcome?: string
 }
 
 export interface Changed {
@@ -543,6 +667,8 @@ export interface StepLog {
   readonly changed: Readonly<Record<string, Changed>>
   /** How many outputs of each kind the step made. */
   readonly left: Readonly<Record<string, number>>
+  /** What it sends to peers and answers, in the order of its outputs. */
+  readonly sent: readonly Sent[]
 }
 
 /** One thing for the runtime to do, once the step that made it may leave. They are in the order to do them. */
@@ -628,7 +754,8 @@ export interface Stepped {
  * The store's unit: runs `run`, and takes back the rows it wrote if it throws. A kernel runs each handler in one,
  * so a handler that fails leaves no row. Without a store it is `(run) => run()`. A kernel sees for itself whether
  * `run` threw, so a unit that takes back its rows and does not throw on leaves the handler as failed as one that
- * does; a unit that throws by itself fails the handler too.
+ * does; a unit that throws by itself fails the handler too. Units nest: an exit runs in one inside the unit of the
+ * handler whose change left its state, and what the outer takes back includes what the inner kept.
  */
 export type Unit = <T>(run: () => T) => T
 

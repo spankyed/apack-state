@@ -26,7 +26,7 @@ the log of how many do, never their count.
 | The configuration | Twenty-two bindings, frozen | A step copies the bindings, not what they hold |
 | `running` | A map from address to running state | `log n` to read or change one state |
 | A running state | Its path as levels, its data as one flat record, what a reader is given | `d` to change a level |
-| A level | One entry of a state: its timers, holds, work in flight, write, and what was kept under it | By what it owns |
+| A level | One entry of a state: its timers, holds, work in flight, write, what was kept under it, and what was given `onExit` | By what it owns |
 | `work`, `holds`, `timers` | Maps from the number an output named to its entry, which holds its depth | `log n` |
 | `askers` | A map from an asker's token to its work in flight and what is kept for it | `log n`, then what it is owed |
 | `askedBy` | The same, from the id of work that asked: an ask made by work is under both | `log n`, then what it is owed |
@@ -53,9 +53,11 @@ the log of how many do, never their count.
 | `snapshot` | `n` |
 | `start` | The size of the definition, to check it and read it, then what entering its path costs |
 | An event or an ask | Its size, to read it through and freeze it. `log n` to find the state, one lookup for what takes it |
-| A handler | Its scope: nothing for the innermost state, the fields above it for an outer one |
+| A handler | Its scope: nothing for the innermost state, the fields above it for an outer one. One entry of a list of where each handler of the step is logged, which a cause is looked up in by its number |
+| A handler's `read` | `log n`: the running state's value is kept made |
+| `onExit` | `d` to change the level, and the list it is given to, copied |
 | A change to data | `f`: the record is copied. The size of the data handed back, which is frozen through. `d + log n` |
-| A move | What the states left own and the states entered declare, and `f`. It freezes nothing |
+| A move | What the states left own and the states entered declare, and `f`. It freezes nothing. Each exit a state left runs is a handler |
 | An ask made by work | `log n` to find the work. Its chain is read only where the ask is refused for its depth |
 | `progress` | `log n` for an answer's. A handler for each update of a state's own, and `log n` before each |
 | `settled`, `expired`, `acquired`, `reported`, `released` | `log n` to find the entry, `d` to cross it off its level |
@@ -75,7 +77,7 @@ the log of how many do, never their count.
 | A reload | `log n` to find the read, its `args` for the key named, and the one piece of work under that key |
 | `stop` of all | `n log n`: every state is stopped, newest first |
 | A handler that fails | Nothing to undo the configuration: the bindings it began with are put back |
-| Ending a step | Its outputs and the fields it changed |
+| Ending a step | Its outputs and the fields it changed: what it sent is read off its outputs |
 | The gate: a step committing | `log h`, where `h` steps are held |
 | The gate: the store durable further | `log h` for each step that leaves. The first that must wait ends it |
 | The gate: a loss or a stop | `h`: every step held leaves or is dropped |

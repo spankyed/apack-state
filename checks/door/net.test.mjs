@@ -478,6 +478,73 @@ for (const [name, kernel] of kernels) {
     throws(() => equal(plain, []), 'and it is told something')
   })
 
+  test(`${name}: what an answer awaits, what it forwards to and what runs at exit resolve names as a handler does`, async () => {
+    const resolved = []
+    const define = stateIn((bare) => (resolved.push(bare), `pack/${bare}`))()
+    const asked = []
+    const scope = { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), { ok: true, value: 3 }) }
+    const kid = state()({ data: { n: 7 } })
+    const read = []
+    const def = define({
+      initial: 'a',
+      starts: (start) => ({ kid: start({ state: kid }) }),
+      answers: {
+        AWAIT: (_args, { awaits }) =>
+          awaits(
+            ({ ask }) => ask('notes', 'GET', 1),
+            (value, { tell, awaits }) => (
+              tell({ peer: 'window' }, { type: 'GOT' }),
+              awaits(({ ask }) => ask({ peer: 'far' }, 'GET', value))
+            ),
+          ),
+        FORWARD: (_args, { forward }) => forward('notes'),
+        KID: (_args, { forward, child }) => forward(child('kid')),
+      },
+      on: { READ: (_event, scope) => void read.push(scope.read(scope.child('kid'))?.data) },
+      states: {
+        a: {
+          on: {
+            LEAVE: (_event, { onExit }) => (
+              onExit(({ tell }) => tell({ peer: 'window' }, { type: 'BYE' })),
+              { at: 'b' }
+            ),
+          },
+        },
+        b: {},
+      },
+    })
+    const b = bench(kernel)
+    b.start('pack/s', def)
+    const run = async (out) => {
+      const launch = only(out, 'launch')
+      return [launch.work, await launch.fn(launch.input, scope)]
+    }
+
+    const [first, value] = await run(b.ask('pack/s', 'AWAIT', 'me'))
+    equal([asked, value], [['pack/notes'], { ok: true, value: 3 }], 'what it awaits asks the name resolved')
+    const then = b.settle(first, { ok: true, value: 3 })
+    equal(only(then, 'send').peer, 'pack/window', 'and what runs when it settles tells the name resolved')
+    await run(then)
+    equal(asked.at(-1), { peer: 'pack/far' }, 'as does what that awaits in turn')
+
+    asked.length = 0
+    resolved.length = 0
+    const [forwarded] = await run(b.ask('pack/s', 'FORWARD', 'me'))
+    equal([asked, resolved], [['pack/notes'], ['notes']], 'a forward asks the name resolved, and resolves it once')
+    equal(only(b.settle(forwarded, { ok: true, value: { ok: true, value: 3 } }), 'answer').outcome, {
+      ok: true,
+      value: 3,
+    })
+    asked.length = 0
+    resolved.length = 0
+    await run(b.ask('pack/s', 'KID', 'me'))
+    equal([asked, resolved], [['pack/s/kid'], []], 'and one to a state its own started asks that address')
+
+    b.event('pack/s', 'READ')
+    equal(read, [{ n: 7 }], 'a read of what child gave reads that state')
+    equal(only(b.event('pack/s', 'LEAVE'), 'send').peer, 'pack/window', 'and what runs at exit tells the name resolved')
+  })
+
   test(`${name}: a definition given no resolve tells the names it wrote`, () => {
     const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
     const gave = []
