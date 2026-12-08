@@ -6,6 +6,7 @@
 import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { bench, of, only } from '../../conformance/bench.ts'
+import { define } from '../../contract/index.ts'
 import { state } from '../../door/index.ts'
 import { host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
@@ -102,6 +103,7 @@ for (const [name, kernel] of kernels) {
   })
 
   test(`${name}: what is no table of options, or not where the builder reads it, or an args that is no function, is handed on to the kernel, which refuses it`, () => {
+    const started = []
     for (const [what, build] of [
       ['a timer', { arms: ({ single }) => ({ t: single(5) }) }],
       ['a call', { calls: ({ single }) => ({ c: single(5) }) }],
@@ -120,11 +122,44 @@ for (const [name, kernel] of kernels) {
         { loads: (load) => ({ l: load('svc', 'GET', { args: 5, done: () => {} }) }) },
       ],
       ['a start whose args is no function', { starts: (start) => ({ c: start({ state: state()({}), args: 5 }) }) }],
+      // `null` among them: it is a value, and no function, where `undefined` alone is none
+      ['a call whose args is null', { calls: ({ single }) => ({ c: single({ args: null, work: () => {} }) }) }],
+      ['an ask whose args is null', { calls: ({ single }) => ({ c: single('svc', 'GET', { args: null }) }) }],
+      ['a load whose args is null', { loads: (load) => ({ l: load({ args: null, work: () => {}, done: () => {} }) }) }],
+      [
+        'a load that asks whose args is null',
+        { loads: (load) => ({ l: load('svc', 'GET', { args: null, done: () => {} }) }) },
+      ],
+      [
+        'a follow whose args is null',
+        { follows: (follow) => ({ f: follow({ feature: 'f', view: 'v', args: null }) }) },
+      ],
+      ['a start whose args is null', { starts: (start) => ({ c: start({ state: state()({}), args: null }) }) }],
     ]) {
       const b = bench(kernel)
       const out = b.start('s', state()(build))
-      ok(b.read('s') === undefined && of(out, 'defect').length === 1, `${what} is not started`)
+      if (b.read('s') !== undefined || of(out, 'defect').length !== 1) started.push(what)
     }
+    equal(started, [], 'none of them is started')
+  })
+
+  test(`${name}: a start and a follow declared with args written undefined, not through the door, are asked with {}`, () => {
+    const kid = define({ data: { n: 0 } })
+    const b = bench(kernel)
+    const out = b.start(
+      'p',
+      define({
+        starts: { k: { state: kid, args: undefined } },
+        follows: { rows: { feature: 'f', view: 'v', args: undefined, updated: () => {} } },
+      }),
+    )
+    equal(of(out, 'defect'), [], 'with no defect')
+    equal(plain(b.read('p/k')?.data), { n: 0 }, 'p/k is started, given {}, which a start takes as the fields it gives')
+    equal(
+      of(out, 'follow').map(({ view, args }) => [view, args]),
+      [['v', {}]],
+      'and the view is followed with {}',
+    )
   })
 
   test(`${name}: a call's handlers are given what it was called with, under input, or nothing`, () => {
