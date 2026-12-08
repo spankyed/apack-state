@@ -309,9 +309,11 @@ interface Working {
   head: number
   readonly handled: Handled[]
   readonly changes: Change[]
-  /** How many handlers have run. */
+  /** How many handlers have run, and moves a `setup` gave. */
   count: number
   halted: boolean
+  /** How many moves a `setup` gave the handler running now has made: no more than the budget. */
+  setupMoves: number
   /** The reads handlers asked to launch again, until the step has handled everything. */
   reloads: Reload[]
   /** What the handler running asked of calls, done once it has returned. */
@@ -943,8 +945,18 @@ const argsOf = (
   }
 }
 
-/** Starts what the state at `depth` declares for as long as it is active, then runs its `setup`. */
-const enter = (w: Working, ref: string, depth: number): void => {
+/** A move a `setup` gave, made once everything its move enters has been entered: by the state it was entered as. */
+interface SetupMove {
+  readonly entry: number
+  readonly where: string
+  readonly change: Taken
+}
+
+/**
+ * Starts what the state at `depth` declares for as long as it is active, then runs its `setup`. A change of its
+ * fields the `setup` gives is made at once; a move it gives is handed back, to be made once the entering is whole.
+ */
+const enter = (w: Working, ref: string, depth: number): SetupMove | undefined => {
   const r = current(w, ref)
   const def = must(defsOn(r.def, r.path)[depth])
   const entry = must(r.entered[depth])
@@ -1029,7 +1041,11 @@ const enter = (w: Working, ref: string, depth: number): void => {
   }
 
   const setup = decl(def, 'setup')
-  if (setup !== undefined) within(w, ref, depth, (scope) => setup(scope))
+  if (setup === undefined) return undefined
+  const change = changeOf(within(w, ref, depth, (scope) => setup(scope)))
+  if (change === undefined) return undefined
+  if (change.at === undefined) return void make(w, ref, change)
+  return { entry, where, change }
 }
 
 /**
@@ -1103,12 +1119,41 @@ const place = (
   // What is left is taken down while the state is still on the path it leaves, so that its exits see it there
   leave(w, r.ref, leaving, false)
   setRunning(w, { ...r, path, entered, data: Object.freeze(data), moves: starting ? 0 : r.moves + 1 }, r.ref)
-  for (let depth = keep + 1; depth < defs.length; depth++) enter(w, r.ref, depth)
+  const moved: SetupMove[] = []
+  for (let depth = keep + 1; depth < defs.length; depth++) {
+    const move = enter(w, r.ref, depth)
+    if (move !== undefined) moved.push(move)
+  }
+  // What each `setup` moved to, once every state is entered, the outermost first: one an earlier move left is not made
+  for (const { entry, where, change } of moved) {
+    if (!current(w, r.ref).entered.includes(entry)) {
+      w.out.push({
+        kind: 'trace',
+        about: 'dropped',
+        line: `${where}: the move its setup gave was not made, since a move given as the states were entered left it first`,
+      })
+      continue
+    }
+    if (w.setupMoves >= w.cfg.limits.budget) {
+      throw new Refused(
+        `the states it entered moved as they were entered ${w.setupMoves} times, the step's budget, and ${where} would move again`,
+      )
+    }
+    w.setupMoves++
+    w.count++
+    make(w, r.ref, change)
+  }
 }
 
-/** Makes the change a handler returned, or throws `Refused` having made none of it. */
-const apply = (w: Working, ref: string, next: Next | void): void => {
-  if (next === undefined) return
+/** A change a handler returned, read and frozen: where it moves, if it moves, and the fields it gives. */
+interface Taken {
+  readonly at: unknown
+  readonly give: Data
+}
+
+/** Reads the change a handler returned and makes it the kernel's, or throws `Refused`: nothing is made of it yet. */
+const changeOf = (next: Next | void): Taken | undefined => {
+  if (next === undefined) return undefined
   if (typeof next !== 'object' || next === null || Array.isArray(next) || thenable(next)) {
     throw new Refused('a handler returns a change or nothing, and is synchronous')
   }
@@ -1119,9 +1164,20 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
   if (!table(give)) throw new Refused('the data of a change is its fields')
   // What a handler returns is the kernel's from here, whether or not the change is made
   freeze(give)
+  return { at: next.at, give: give as Data }
+}
+
+/** Makes the change a handler returned, or throws `Refused` having made none of it. */
+const apply = (w: Working, ref: string, next: Next | void): void => {
+  const change = changeOf(next)
+  if (change !== undefined) make(w, ref, change)
+}
+
+/** Makes a change that was taken, or throws `Refused` having made none of it. */
+const make = (w: Working, ref: string, { at, give }: Taken): void => {
   const r = current(w, ref)
 
-  if (next.at === undefined) {
+  if (at === undefined) {
     const fields = Object.keys(give)
     if (fields.length === 0) return
     const declared = defsOn(r.def, r.path).flatMap(fieldsOf)
@@ -1139,8 +1195,8 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
     return
   }
 
-  if (typeof next.at !== 'string') throw new Refused('the at of a change is a path')
-  const target = next.at === '' ? [] : next.at.split('.')
+  if (typeof at !== 'string') throw new Refused('the at of a change is a path')
+  const target = at === '' ? [] : at.split('.')
   if (target.length === 0) throw new Refused('the root is left only by a stop')
   let keep = 0
   while (keep < target.length && keep < r.path.length && target[keep] === r.path[keep]) keep++
@@ -1578,13 +1634,16 @@ const handle = (
   failed?: (error: unknown) => void,
 ): void => {
   w.count++
-  const outer = w.doing
+  const outer = { doing: w.doing, setupMoves: w.setupMoves }
   const doing: Cause = { step: w.number, count: w.count }
   w.doing = doing
+  w.setupMoves = 0
   try {
     run(w, record, body, failed)
   } finally {
-    w.doing = outer
+    // A handler run inside another, an exit inside the one that moved, leaves the outer as it found it
+    w.doing = outer.doing
+    w.setupMoves = outer.setupMoves
   }
   w.places[doing.count] = w.handled.length - 1
 }
@@ -2916,6 +2975,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     changes: [],
     count: 0,
     halted: false,
+    setupMoves: 0,
     reloads: [...cfg.reloads],
     calling: [],
     again: new Set(),

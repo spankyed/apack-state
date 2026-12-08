@@ -323,4 +323,139 @@ export const path: readonly Case[] = [
       )
     },
   },
+  // holds: path.setup-changes
+  {
+    name: 'a setup may change its fields at once, and moves once everything its move enters has been entered',
+    run: (kernel) => {
+      const seen: string[] = []
+      const state = define({
+        data: { n: 0 },
+        initial: 'a',
+        on: { GO: () => ({ at: 'b' }) },
+        states: {
+          a: {},
+          b: {
+            setup: ({ data, arm, tell }) => {
+              seen.push(`b sees ${num(data['n'])}`)
+              arm('t')
+              tell({ peer: 'p' }, { type: 'B' })
+              return { data: { n: num(data['n']) + 1 } }
+            },
+            arms: { t: { after: 1, expired: () => {} } },
+            initial: 'x',
+            states: {
+              x: {
+                setup: ({ data, tell }) => {
+                  seen.push(`x sees ${num(data['n'])}`)
+                  tell({ peer: 'p' }, { type: 'X' })
+                  return { at: 'b.y', data: { n: num(data['n']) + 10 } }
+                },
+              },
+              y: { setup: ({ data }) => void seen.push(`y sees ${num(data['n'])}`) },
+            },
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const out = b.event('s', 'GO')
+      equal(
+        seen,
+        ['b sees 0', 'x sees 1', 'y sees 11'],
+        'a change of its fields is made at once, so what is entered after it sees it, and a move once all is entered',
+      )
+      equal(b.read('s')?.at, 'b.y', 'the move its setup gave was made')
+      equal(
+        of(out, 'send').map((send) => send.event.type),
+        ['B', 'X'],
+        'what each setup told was told inside the move, the setup of what the move left included',
+      )
+      equal(of(out, 'timer').length, 1, 'and what it armed on a state the move stays in is set')
+      equal(logOf(out)?.handled.length, 1, 'one handler ran: a setup is part of the move that enters its state')
+    },
+  },
+
+  // holds: path.setup-changes
+  {
+    name: 'the moves setups give are made outermost first, and one whose state an earlier one left is not made',
+    run: (kernel) => {
+      const state = define({
+        initial: 'a',
+        on: { GO: () => ({ at: 'b' }) },
+        states: {
+          a: {},
+          b: {
+            setup: () => ({ at: 'c' }),
+            initial: 'x',
+            states: { x: { setup: () => ({ at: 'b.y' }) }, y: {} },
+          },
+          c: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const out = b.event('s', 'GO')
+      equal(b.read('s')?.at, 'c', 'the outer move was made first, and left the inner state')
+      ok(
+        of(out, 'trace').some(
+          (trace) => trace.about === 'dropped' && trace.line.startsWith('s:b.x: the move its setup gave was not made'),
+        ),
+        'the inner one was not made, and a trace says so',
+      )
+      equal(of(out, 'defect'), [], 'which is no defect')
+    },
+  },
+
+  // holds: path.setup-moves-bounded
+  {
+    name: 'each move a setup gives counts against the budget, and a move whose setups move past it is refused',
+    run: (kernel) => {
+      const told: string[] = []
+      const state = define({
+        data: { left: 0 },
+        initial: 'a',
+        on: { GO: (event) => ({ at: 'b', data: { left: num((event as AnyEvent & { n: number }).n) } }) },
+        states: {
+          a: {},
+          b: {
+            setup: ({ data, tell }) => {
+              told.push('b')
+              tell({ peer: 'p' }, { type: 'B' })
+              const left = num(data['left'])
+              return left > 0 ? { at: 'b', data: { left: left - 1 } } : undefined
+            },
+          },
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 3 } })
+      b.start('s', state)
+      const kept = b.event('s', { type: 'GO', n: 3 } as AnyEvent)
+      equal(b.read('s')?.data['left'], 0, 'a move that enters again as many times as the budget is made whole')
+      equal(of(kept, 'send').length, 4, 'each setup ran, and what it told was told')
+      equal(of(kept, 'defect'), [], 'none of it is halted')
+
+      told.length = 0
+      const refused = b.event('s', { type: 'GO', n: 4 } as AnyEvent)
+      equal(b.read('s')?.at, 'b', 'one more is refused')
+      equal(b.read('s')?.data['left'], 0, 'and nothing of the handler that moved is kept')
+      equal(of(refused, 'send'), [], 'what its setups told was taken back with it')
+      equal(logOf(refused)?.handled[0]?.outcome, 'refused', 'the handler that made the move is refused')
+      ok(
+        of(refused, 'defect').some((defect) => defect.message.includes("the step's budget")),
+        'a defect that names the budget',
+      )
+
+      // A move its setup gives counts as a handler run, so the step is halted before the next
+      const counted = define({
+        initial: 'a',
+        on: { GO: (_event, { raise }) => (raise({ type: 'NEXT' }), { at: 'b' }), NEXT: () => {} },
+        states: { a: {}, b: { setup: () => ({ at: 'c' }) }, c: {} },
+      })
+      const c = bench(kernel, { limits: { budget: 2 } })
+      c.start('s', counted)
+      const halted = c.event('s', 'GO')
+      equal(c.read('s')?.at, 'c', 'the move its setup gave was made')
+      equal(logOf(halted)?.status, 'halted', 'and counted, so the raised event had no budget left')
+    },
+  },
 ]

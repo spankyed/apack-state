@@ -264,6 +264,18 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'path.setup-changes',
+    says: 'A `setup` runs inside the move that enters its state, once what the state holds, writes and runs is begun and before the states inside it are entered, so what it arms, calls and tells is part of that move and is not halted. It may return a change. One of the fields alone is made at once, so what is entered after it sees it. A move is made once the move that entered the state has entered everything, the states inside it and their setups included, the outermost state’s first; one whose state a move made so before it has left is not made, and a trace says so.',
+    from: 'docs/design.md, The forms the door expands',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'path.setup-moves-bounded',
+    says: 'Each move a `setup` gives counts against the step’s budget as a handler run does. A move is not halted partway, so the moves its setups give are made whole, up to the budget in one move; a move whose setups would move more times than that is refused, and the handler that made it fails, a defect that names the budget. No state is kept entered with a move its setup gave left unmade.',
+    from: 'docs/design.md, The forms the door expands',
+    needs: BEHAVIOUR,
+  },
+  {
     id: 'path.enters-in-order',
     says: 'Entering a state acquires what it holds, launches its write and then its standing work, and runs its setup, in that order. Leaving it takes back its timers, drops its work, releases what it holds and ends what was kept under it.',
     from: 'docs/design.md, A step',

@@ -321,7 +321,7 @@ A state declares:
 | `holds` | What it holds outside, each `{ args?, acquire, release, acquired?, failed? }`. `acquire` is given a `report` |
 | `write` | A write of its own, `{ args?, work, done }`, launched when it is entered |
 | `run` | Standing work, `{ args?, work, done? }`, dropped when it is left |
-| `setup` | What it raises, tells and arms as it is entered |
+| `setup` | What it raises, tells, arms and calls as it is entered, inside the move that enters it, and the change it gives |
 | `exit` | What it tells, raises, reports, calls and writes as it is left |
 | `invariants` | What is read from each step that changed it |
 
@@ -478,6 +478,16 @@ Settled in it, each a claim in [claims.md](claims.md):
   step has it at that moment, what a reader would be shown, and `undefined` where nothing runs there. Any other
   address fails the handler. `snapshot` is its own state as the handler was given it. What it reads is in the
   configuration, so a step is still a function of that and its input.
+- **A `setup` is part of the move that enters its state, and may give a change.** It runs once what the state holds,
+  writes and runs is begun and before the states inside it are entered, so what it arms, calls and tells is made
+  inside that move and is never halted. A change of its fields alone is made at once, so what is entered after it sees
+  it. A move it gives is made once the move that entered the state has entered everything, the states inside it and
+  their setups included, the outermost state's first: a move is made whole before another begins. One whose state a
+  move made so before it has left is not made, and a trace says so, as it does of a call its state's handler left.
+- **A move a `setup` gives counts against the budget as a handler run does.** A move is not halted partway, so the
+  moves its setups give are made whole, up to the budget in one move. A move whose setups would move more times than
+  that is refused, and the handler that made it fails as a defect that names the budget. Halting it instead would keep
+  a state entered without the move its setup gave, which no handler could tell from one whose setup moved nowhere.
 - **A state is left through its exits.** As a state is left, its `exit` runs, then what its handlers gave `onExit`,
   the last given first: innermost first, after what it started has been stopped, and before its timers, work and holds
   are taken down; in a move, before what the move enters is entered. Each sees its state as it was. Each is a handler
