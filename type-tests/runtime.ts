@@ -22,7 +22,10 @@ const handle = sys.start('counter', counter)
 
 type Named = { given: { id: string }; data: { n: number } }
 const named = state<Named, E>()({ data: { id: given, n: 0 } })
+type Labelled = { given: { id: string; label: string } }
+const labelled = state<Labelled>()({ data: { id: given, label: given } })
 
+// holds: handle.typed
 export const starting = [
   sys.start('a', named, { id: 'a' }),
   sys.startFor('pack', 'b', named, { id: 'b' }),
@@ -30,10 +33,14 @@ export const starting = [
   sys.start('c', named),
   // @ts-expect-error nor with something else
   sys.start('d', named, { id: 1 }),
+  sys.start('f', labelled, { id: 'f', label: 'F' }),
+  // @ts-expect-error nor with some of what it is given and not the rest
+  sys.start('g', labelled, { id: 'g' }),
   // @ts-expect-error a state that is given nothing is started with nothing
   sys.start('e', counter, { id: 'e' }),
 ]
 
+// holds: handle.typed
 export const sending = [
   sys.send(handle, { type: 'INC' }),
   sys.send(handle, { type: 'GO', id: 'x' }),
@@ -44,9 +51,12 @@ export const sending = [
 ]
 
 const got: Promise<Ended<A['GET']>> = sys.ask(handle, 'GET', { by: 1 }).outcome
+// holds: handle.typed
 export const asking = [
   got,
   sys.ask(handle, 'SAVE', { text: '' }, (updates) => updates.map((update) => update.done satisfies number)),
+  // @ts-expect-error what it reports is what the ask declares
+  sys.ask(handle, 'SAVE', { text: '' }, (updates) => updates.map((update) => update.gone)),
   // @ts-expect-error an ask the state does not answer
   sys.ask(handle, 'DROP', {}),
   // @ts-expect-error an ask with the arguments of another
@@ -56,6 +66,7 @@ export const asking = [
 ]
 
 const shown = sys.read(handle)
+// holds: handle.typed
 export const reading = (): number => {
   if (shown === undefined) return 0
   // @ts-expect-error a field of one state is not read before the reader knows the state is there
@@ -67,6 +78,7 @@ export const reading = (): number => {
 
 // The handle of a state another state started takes what the definition named with it takes
 const child = sys.at('counter/kid', counter)
+// holds: handle.typed
 export const reached = [
   sys.send(child, { type: 'INC' }),
   // @ts-expect-error and nothing else

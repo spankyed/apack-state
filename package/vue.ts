@@ -21,7 +21,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import type { AnyEvent } from '../contract/index.ts'
-import type { AnyState, Asks, Shape, State } from '../door/index.ts'
+import type { AnyState, Asks, Read, Shape, State } from '../door/index.ts'
 import { address, type ChildOf, type Handle, type Shown, type System } from '../runtime/index.ts'
 
 const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
@@ -30,7 +30,8 @@ const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
 export interface Bound<V, E extends AnyEvent, S = Shape> {
   /** Where it is and the fields there, as of the last step that left. It changes when a step that changed it leaves. */
   readonly state: ComputedRef<V>
-  readonly send: (event: E) => void
+  /** What is sent may be what was read from a state, as it is. */
+  readonly send: (event: Read<E>) => void
   /**
    * A state it started, by the name it is declared under and the key where it is one of many, as the shape says it
    * starts: its handle is that state's.

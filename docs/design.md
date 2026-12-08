@@ -411,9 +411,45 @@ contract's definition back, having checked it. The shape says the fields of each
   `args` gives reach `work`, and the value `work` gives reach `done`, with neither written twice.
 - **Work is given its input, a signal, a way to report progress and a way to ask, and nothing of its state.** What
   it may report is a type its shape names: a state's `progress` for its own work, an ask's `progress` for the work
-  that answers it. Work that is named none reports nothing.
+  that answers it. Work that is named none reports nothing: its `progress` is `undefined`, and it is called with a
+  signal and a way to ask alone.
 - **What a builder gives cannot be written by hand.** An entry of `write`, `run`, `holds` or a two-phase answer is
   what its builder returned, and `{}` in its place does not compile.
+- **A two-phase answer is the answer of the state it was built for.** Its type carries the root's shape, the
+  state's path, the events it takes and raises, and the ask, so it is no answer of a state of another shape, one it
+  extends included, of another state of the same root, or of a state that takes or raises other events, whose data
+  and scope its steps were not written for. A table of answers written as it is takes steps
+  only; a two-phase answer goes in the table the builder's function returns.
+- **What an author is handed of data cannot be written.** `Read<T>` is what a handler's and every scope's `data`
+  is, and what `initial`, an `args`, an invariant and a reader or a component is shown: a field is not assigned, a
+  list or table a field holds is not changed in place, and a field of a plain object is not assigned however far
+  in. A list further in than a field keeps the type it was declared with, as legacy's did, and is frozen when it
+  runs. Wherever a value is handed on, as a change, an event, an ask, a view's args, an answer, progress or what a
+  state is started with, the door takes what was read as it is, so nothing read needs a copy to be passed along.
+- **`Read` types as frozen only what a kernel freezes**, a plain object or an array. What a kernel leaves alone
+  keeps its own type: a `Map`, a `Set`, a `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, a promise and an `Error`,
+  which `door/read.ts` names (a map by the set, since the compiler takes a read-only map as a read-only set of its
+  entries), and two kinds told apart because a table of their fields is not assignable to them: a function, which a
+  table cannot call, and an instance of a class with private members. A field declared `unknown` or `any` is read as
+  declared: neither is taken to be an object, since one may hold `null`. Two cases the compiler cannot tell apart,
+  since its types are structural: an instance of a class whose members are all public has the type of a table of
+  them, so `Read` types its fields as frozen though the kernel leaves it alone, and it is still taken wherever the
+  class is; and a plain object whose type has every member of one of the kinds above, an `Error`'s `name` and
+  `message` for one, is typed as that kind and left writable in its type though the kernel freezes it. Legacy's
+  `Read` mapped every object, and lost a class's private members.
+- **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
+  `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
+  local, so none is called as a method of the table it was declared in.
+- **An invariant is typed by its state.** It is given `{ at, data }` for each path at or inside its state, `at` a
+  path and `data` the fields of the states on it, so reading `at` narrows `data`. A compound state's invariant reads
+  a child's field only once `at` says which child it is.
+- **A field is the one state's that declares it.** A state that declares a field, as data or as given, that a state
+  around it declares does not compile, and the error names the field as `Refused<'the field ... is declared by a
+  state around this one'>`. The kernel refuses the same definition when it is started.
+- **`isRefusal` is a guard**: it says its value is a `Refusal`, which is an `Error`, and so narrows what was caught.
+  That is sound because it takes only an `Error` that carries the mark: a value that carries it and is no `Error` is
+  no refusal, and the conformance suite holds every value it takes to be one. Legacy returned `boolean` and so
+  narrowed nothing; a guard is what lets a `catch` read a refusal's `kind` without a cast.
 - **`prepare` and `args` are synchronous**, as a handler is, whatever type the ask's answer has. So is what
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
@@ -452,7 +488,7 @@ contract's definition back, having checked it. The shape says the fields of each
   and no other, so where they differ nothing a move could give is right for each: the move names the child, or the
   shape says where the state starts.
 
-`type-tests/door.ts` holds each of these as a program that must not compile beside one that must.
+`type-tests/` holds each of these as a program that must not compile beside one that must.
 
 ### The forms the door expands
 
@@ -472,7 +508,11 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   date, is held as the very value. The copy and the comparison walk a list and never the stack. An edit that gives
   something back, a promise included, or removes a field, fails its handler. In a move, what the edit made of a
   field of a state the move leaves is gone with that state. A draft's fields are typed writable at every depth,
-  maps, sets and dates whole, so a read value, which is not, is not assigned into one.
+  maps, sets and dates whole, so a list that was read, which is not, is not assigned into one; a change given as
+  fields takes it, as `Givable` says, so the two forms sit side by side. An object that was read is assigned, since
+  a read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the
+  handler, and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it
+  cannot write, and a load that asks is given the fields its `from` names, as every other load is.
 - **An `effect` is a hold**: one named `@apackdev/state/effect` on its state, which a definition may not declare
   itself. It runs after the step that enters the state, with the data the state was entered with, `raise`, which is
   the hold's `report`, a signal of its own, and `onExit(fn)` and `defer(fn)`, which gives a way to take it back. It
@@ -521,16 +561,45 @@ What reading apack for them found:
 - **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
   one entry are those of one call: what `args` gives is what the work or the started state is given, and what the work
   gives is what `done` takes.
-- **A field marked as given is given.** A shape that writes one with a `?` is read as if it had not: a move and a
-  start give it, and a handler reads it as there.
+- **A view's or a read's `args` is given the fields `from` names and no other**, since what it asks with is what it
+  asks for, and a field it read and did not name could change without its being asked again. One with no `from` is
+  asked once and given an empty table; `from: []` is the same, and a `from` of `undefined` is none. One that may be
+  `undefined` gives `Partial` fields, and one typed `any` gives none, since it says nothing of there being any.
+- **A start's `args` is given its starter's data, all of it, read once**, as legacy's `given` was: what a state starts
+  with is given to it once, and a change to the data its starter read does not start it again. Its `from` names only
+  what does: a field named there that changes ends the state and starts it again, given anew. One started for each
+  key is given the key first, `(key, data)`, and the field of its keys starts and ends them by itself. Where that
+  field changes, a key that stays is asked again, and kept where what it is given holds the same; legacy kept it
+  whatever it would have been given.
+- **`each` is the name of a field**, a list of text or a table by its keys, as legacy had it, and the entry is
+  declared once for each key. A view's or a read's `args` is given the key first and then the fields `from` names, or
+  the key alone where there is no `from`, so a keyed `args` reads `(key, from)` and an unkeyed one `(from)`. Its
+  `from` does not name the `each` field, which asks it again by itself, and `each` cannot be a value that may be
+  `undefined`, since whether there is one or one for each key is what the entry is. The door makes the contract's
+  declaration of it (`door/from.ts`): `each` a function of the data giving the field's keys, `from` that field and
+  the ones named, and `args` given the data and the key as the kernel calls it. A function as `each` is not taken at
+  the door.
+- **The type arguments after a builder's own are legacy's**: the fields that may be named, then the field of keys,
+  then what `from` was written as. A view the net names is `follow<Feature, View, Fields, Each>`, and a read of the
+  state's own `load<In, Out, Progress, Fields, Each>`, each as legacy wrote it. A view of a definition that says
+  nothing of its net is `follow<Args, Rows, Fields, Each>`, which legacy had no form of, and a start is
+  `start<Shape, Events, Asks, Gives, Fields, Each>`, since the started state's types come first.
+- **Options held in a constant are taken as they are typed.** This package compiles with
+  `exactOptionalPropertyTypes`, which legacy did not, and under it an optional `from` written `from?: X` says it is
+  `X` where it is there, so inference cannot see that it may be left out and requires it. A constant whose `from`
+  may be left out writes `from?: X | undefined`, and is then taken as legacy took it.
+- **A field marked as given is given.** A shape that writes one with a `?` is read as if it had not: a move, a
+  start and `sys.start` give it, and a handler reads it as there. Under `exactOptionalPropertyTypes` a field written
+  `note?: string` holds text where it is there, so it is given text, and one that may be given `undefined` is written
+  `note?: string | undefined`. Legacy compiled without the flag, where the first form took `undefined` as well.
 - **A started state is given the fields its shape marks as given**, its own and those of the states it starts in, by
   `args`, which is needed where it marks any. `args` gives those fields and no other, written there or not: a table
   with a field more, a promise, text and a list each do not compile. `from` names fields the state has.
 - **A state that is started is one `state` made.** A definition built by `define` alone carries no shape, so the door
   has nothing to hold its `args` to, and it does not compile as one to start.
-- **`key` is text where there is an `each` and `undefined` where there is none**, in `args` and in the handlers of a
-  view or a read. `each` gives a list of text when it returns: a promise of one, or a list that could be awaited,
-  does not compile.
+- **`key` is text where there is an `each`, and there is none to read where there is not**: `args` is not given
+  one, and the scope of a view's or a read's handlers has no `key`. A field that holds neither a list of text nor a
+  table does not compile as `each`.
 - **The door cannot tell what a class made from a table with the same fields.** An instance with a method has more
   than its fields and does not compile; one with fields alone has the type of a table, and the kernel refuses it when
   it is given. The same is so of every place the door takes data.
@@ -689,7 +758,13 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   with no peers need not be given the record, and one given it names none. A record is a value, and one wider than
   the compiler sees reaches `stateIn` as it is, so a name is a peer only where it is listed as `true`, and a system
   refuses to run a name as both a state of its own and a peer: `stateIn` cannot, since what the system's states are
-  is a type it is never given.
+  is a type it is never given. The runtime refuses it in two places. Where a caller starts a state, `start` throws.
+  Where a state starts another, the kernel has started it within a step, which only its starter can undo, so the
+  host tells the runtime of every address a step began to run as it takes that step (`Outside.started`). The
+  runtime finds the definition by walking the `starts` of the one a caller started, and where it may not run, that
+  is a defect and the state the caller started is stopped, with what is under it, ahead of every input waiting.
+  A tell or an ask of a peer under a running state's name reaches neither, which covers what such a state told
+  in the step that started it. What another state told it by its address in that same step reached it.
 - **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
   its definition writes, and a compiler checks what a function gives by assignability alone, so a start the shape does
   not say would pass. `state` and `stateIn` take the definition as a type of its own, bounded by what the shape allows,

@@ -38,6 +38,7 @@ export {
   type NetOptions,
   type Outcome,
   type PreparedWith,
+  type Read,
   type Scope,
   type Shape,
   type ShapeOf,
@@ -67,7 +68,7 @@ export {
   type ViewHost,
 } from '../runtime/index.ts'
 
-export type { Matches, Read, StateContract } from './types.ts'
+export type { Matches, StateContract } from './types.ts'
 
 /**
  * Work that was given up before it finished: what a program throws, or tests for, where work it waits on was

@@ -332,7 +332,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     on: {
@@ -355,7 +355,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     on: {
@@ -368,7 +368,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     on: {
@@ -381,7 +381,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     on: {
@@ -394,7 +394,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     on: {
@@ -407,7 +407,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     states: {
@@ -426,7 +426,7 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       // @ts-expect-error each of them, as the state the shape says
       one: start({ state: helper }),
     }),
@@ -446,9 +446,9 @@ export const children = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       // @ts-expect-error and one where it does not
-      one: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      one: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
     }),
     states: { closed: {}, open: { starts: (start) => ({ helper: start({ state: helper }) }) } },
   }),
@@ -523,7 +523,7 @@ export const netted = [
     data: { ids: [] },
     initial: 'closed',
     starts: (start) => ({
-      kids: start({ each: (data) => data.ids, args: (_data, key) => ({ id: key }), state: kid }),
+      kids: start({ each: 'ids', args: (key) => ({ id: key }), state: kid }),
       one: start({ args: () => ({ id: 'one' }), state: kid }),
     }),
     on: {
@@ -804,4 +804,258 @@ export const options: readonly unknown[] = [
   stateIn<{ here: {}; peers: {}; views: Record<never, never> }>({ peers: { window: true } }),
   // @ts-expect-error a name that is both a state of the system and a peer of it is neither
   stateIn<Overlap>({ peers: { shell: true } }),
+]
+
+// ---- What every callback is held to, held of these forms as well ----
+// Each is called unbound, so one that declares a `this` does not compile; what it is handed of data is read-only
+// through; and a load that asks is given the fields its `from` names and no other.
+
+type Bound = { readonly a: number }
+// holds: handler.called-unbound
+export const formsUnbound = [
+  state<Loading, E>()({
+    data: { ready: false, count: 0 },
+    initial: 'loading',
+    states: {
+      loading: {
+        // @ts-expect-error a step on entry is called unbound
+        entered(this: Bound) {
+          return this.a > 0 ? { at: 'empty' } : undefined
+        },
+      },
+      shown: { data: { since: given } },
+      empty: {},
+    },
+  }),
+  state<Watching, E, {}, Seen>()({
+    data: { topic: 't', seen: 0 },
+    // @ts-expect-error and an effect
+    effect(this: Bound) {
+      void this.a
+      return undefined
+    },
+  }),
+  state<Watching, E>()({
+    data: { topic: 't', seen: 0 },
+    on: {
+      // @ts-expect-error and an edit of a draft
+      GO: () => ({
+        data(this: Bound, draft) {
+          draft.seen = this.a
+          return undefined
+        },
+      }),
+    },
+  }),
+  reader({
+    data: text,
+    loads: (load) => ({
+      // @ts-expect-error and what a load that asks makes its arguments with
+      text: load('files', 'READ', {
+        from: ['path'],
+        args(this: Bound) {
+          return { path: String(this.a) }
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  reader({
+    data: text,
+    loads: (load) => ({
+      // @ts-expect-error what it hands the ask's end
+      text: load('files', 'READ', {
+        args: () => ({ path: '' }),
+        done(this: Bound) {
+          void this.a
+        },
+      }),
+    }),
+  }),
+  reader({
+    data: text,
+    loads: (load) => ({
+      // @ts-expect-error and what it hands what the answer reports
+      text: load('files', 'READ', {
+        args: () => ({ path: '' }),
+        progress(this: Bound) {
+          void this.a
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  state<ParentShape, E, {}, Ready>()({
+    data: { ids: [] },
+    initial: 'closed',
+    starts: (start) => ({
+      kids: start({
+        each: 'ids',
+        // @ts-expect-error and what a state started for each key is given
+        args(this: Bound, key) {
+          return { id: `${key}${this.a}` }
+        },
+        state: kid,
+      }),
+      one: start({ args: () => ({ id: 'one' }), state: kid }),
+    }),
+    states: { closed: {}, open: { starts: (start) => ({ helper: start({ state: helper }) }) } },
+  }),
+]
+
+type Listing = { data: { tags: string[]; box: { n: number }; path: string; text: string; rows: number; read: number } }
+const listing = { tags: [], box: { n: 0 }, ...text }
+const lister = stateIn<Files>({ peers })<Listing, E>()
+// holds: data.read-only-through
+export const formsRead = [
+  state<Loading, E>()({
+    data: { ready: false, count: 0 },
+    initial: 'loading',
+    states: {
+      loading: {
+        entered: ({ data }) => {
+          // @ts-expect-error a step on entry is handed data it cannot write
+          data.count = 1
+        },
+      },
+      shown: { data: { since: given } },
+      empty: {},
+    },
+  }),
+  lister({
+    data: listing,
+    // @ts-expect-error nor is an effect: a list a field holds is not changed in place
+    effect: ({ data }) => void data.tags.push('t'),
+  }),
+  lister({
+    data: listing,
+    effect: ({ data }) => {
+      // @ts-expect-error nor a field of an object assigned
+      data.box.n = 1
+      return undefined
+    },
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      text: load('files', 'READ', {
+        from: ['tags', 'path'],
+        // @ts-expect-error and what a load that asks is given from its fields is as read
+        args: (from) => (from.tags.push('t'), { path: from.path }),
+        done: () => {},
+      }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      text: load('files', 'READ', {
+        args: () => ({ path: '' }),
+        done: (_ended, { data }) => {
+          // @ts-expect-error as is what its done is handed
+          data.box.n = 1
+        },
+      }),
+    }),
+  }),
+  // What was read is handed on as it is: raised from an effect
+  stateIn<Files>({ peers })<Listing, E, {}, { type: 'TAGGED'; tags: string[] }>()({
+    data: listing,
+    internal: { TAGGED: (event) => ({ data: { tags: event.tags } }) },
+    effect: ({ data, raise }) => (raise({ type: 'TAGGED', tags: data.tags }), undefined),
+  }),
+]
+
+// holds: reconcile.from-narrows-args
+export const formsFrom = [
+  lister({
+    data: listing,
+    loads: (load) => ({
+      text: load('files', 'READ', {
+        from: ['path'],
+        // @ts-expect-error a load that asks is given the fields its `from` names, and no other
+        args: (from) => ({ path: from.text }),
+        done: () => {},
+      }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error and none where it names none
+      text: load('files', 'READ', { args: (from) => ({ path: from.path }), done: () => {} }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error nor a field the state does not have
+      text: load('files', 'READ', { from: ['nope'], args: () => ({ path: '' }), done: () => {} }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // One for each key is given its key first, and asks again as the keys come and go
+      rows: load('brain', 'SURFACE', {
+        each: 'tags',
+        from: ['path'],
+        args: (key, from) => ({ surface: `${key}${from.path}` }),
+        done: (_ended, { key }) => void (key satisfies string),
+      }),
+    }),
+  }),
+  lister({
+    data: listing,
+    loads: (load) => ({
+      // @ts-expect-error what one is declared for each key of is a list of text or a table
+      rows: load('brain', 'SURFACE', { each: 'rows', args: (key) => ({ surface: key }), done: () => {} }),
+    }),
+  }),
+]
+
+// A change given as fields and one given as an edit of a draft are written side by side. A read list is given as a
+// field's value, since a change takes what was read; it is not assigned into a draft, whose fields are writable. A
+// read object may be, as a read-only object goes wherever a writable one does, and it is frozen, so changing it in
+// that same edit throws: the next edit is handed a copy.
+// holds: door.draft-edits
+export const givenAndEdited = [
+  state<Picking, E>()({
+    data: picking,
+    initial: 'idle',
+    states: {
+      idle: {
+        on: {
+          GO: (_event, { data }) => ({ data: { picked: data.items } }),
+          TAKE: (_event, { data }) => ({
+            data: (draft) => {
+              draft.picked = [...data.items]
+              draft.byId = data.byId
+            },
+          }),
+        },
+      },
+      open: { data: { since: 0 } },
+      asking: { data: { why: given } },
+    },
+  }),
+  state<Picking, E>()({
+    data: picking,
+    initial: 'idle',
+    states: {
+      idle: {
+        on: {
+          GO: (_event, { data }) => ({ data: { picked: data.items } }),
+          TAKE: (_event, { data }) => ({
+            data: (draft) => {
+              // @ts-expect-error a read list given as a field is not assigned into a draft
+              draft.picked = data.items
+            },
+          }),
+        },
+      },
+      open: { data: { since: 0 } },
+      asking: { data: { why: given } },
+    },
+  }),
 ]

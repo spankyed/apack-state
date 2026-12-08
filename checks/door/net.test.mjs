@@ -224,7 +224,7 @@ for (const [name, kernel] of kernels) {
       data: { kid: null, keys: ['a/b'] },
       starts: (start) => ({
         kid: start({ state: kid }),
-        each: start({ each: (data) => data.keys, state: kid }),
+        each: start({ each: 'keys', state: kid }),
         hands: start({ state: hands }),
       }),
       on: {

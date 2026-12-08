@@ -83,6 +83,7 @@ const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
 const GUARANTEES = 'legacy guarantees'
 const API = 'legacy docs/api.md'
+const LEGACY_TYPES = 'legacy type-tests'
 
 export const CLAIMS = [
   // ---- A step ----
@@ -143,6 +144,12 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'handler.called-unbound',
+    says: 'Every function a definition gives is called unbound, with `this` undefined, by either kernel and by the host: a handler, an answer or its phases, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded with its `args`, `updated`, `done`, `progress` and `each`, `initial`, `setup`, a timer’s `expired` and an invariant; and at the door a step on entry, an effect with what it gives, defers and undoes on exit, an edit of a draft, what work defers, and a load that asks with its `args`, `done` and `progress`. One that declares a `this` does not compile, wherever it goes, nor does the function a table of them is built in.',
+    from: 'legacy types, `this: void` on every callback',
+    needs: { types: 2, conformance: 1, differential: 4 },
+  },
+  {
     id: 'handler.innermost-first',
     says: 'Of the states on the active path that handle an event or an ask, the innermost handles it.',
     from: `${PAPER} §4.2`,
@@ -178,6 +185,18 @@ export const CLAIMS = [
     says: 'What a handler returns is a change, `{ at?, data? }`, or nothing. Anything else is refused and nothing the handler did is kept: another key, a path that is not text, data that is not a plain table of fields, a field no state on the path declares, and what could be awaited, an object or a function whose `then` is a function, as a change, an answer or what `prepare` gives. The fields of a change are the ones its data lists as its own.',
     from: 'docs/design.md, A step',
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'handler.events-apart',
+    says: 'A state takes under `on` only the events others may send it, and under `internal` only the ones it raises for itself. `raise` takes either and nothing else, wherever it is given, and so does what a hold reports to its state; and a system’s `send` takes none of what a state only raises. Any other does not compile.',
+    from: `${LEGACY_TYPES}/internal.ts; ${LEGACY_TYPES}/setup-and-stop.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'handler.net-checked',
+    says: 'Where a definition says what it can reach, what its handlers tell and what its work asks are held to that: a state of the system or a peer it does not name, an event the one told does not take or one without a field it carries, an ask not answered there or with arguments other than those declared, and any peer of a net that names none, do not compile. What it follows is a view the net names, with the arguments the view declares, and the rows the view declares. Work written for one net is not work of another.',
+    from: `${LEGACY_TYPES}/peers.ts; ${LEGACY_TYPES}/answers.ts; ${LEGACY_TYPES}/follows.ts`,
+    needs: TYPES,
   },
 
   // ---- Moving ----
@@ -223,6 +242,66 @@ export const CLAIMS = [
     id: 'data.follows-the-path',
     says: 'The fields a handler may read and write are those of the states on its active path, and a move that leaves a required field ungiven does not compile.',
     from: `${PAPER} §4.1`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.read-only-through',
+    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an effect’s and a step on entry’s included, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. What a kernel leaves alone keeps its own type: a function, a map, a set, a weak map or set, a date, a pattern, a promise, an error, and an instance of a class with private members. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
+    from: 'legacy types, `Read`',
+    needs: TYPES,
+  },
+  {
+    id: 'data.invariant-typed',
+    says: 'An invariant of a state reads the value of its run while that state is active: where it is, typed as a path at or inside that state, and the fields of the states on that path, narrowed by where it is. It reads no field of a state off that path, a compound state none of a child’s until it knows which child it is at, changes nothing it reads, takes no scope, and gives whether it holds or why not as text.',
+    from: 'legacy type-tests, invariants.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'data.field-one-owner',
+    says: 'A state does not declare a field, with a value or as given, that a state around it declares, however far in it is and however the value written for it is typed, and the refusal names each such field. States beside each other may each declare a field of one name.',
+    from: 'legacy types, `NoShadowed`',
+    needs: TYPES,
+  },
+  {
+    id: 'data.given-typed',
+    says: 'A field a shape marks as given is given wherever its state is entered, by a move, by the state that starts it and by whoever starts it in a system, whether or not the shape writes it as one that may be left out, and is given a value of its type: `undefined` only where its type says it may be.',
+    from: 'legacy type-tests, starts.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'data.not-assigned',
+    says: 'A field of the data a handler or `initial` is given, and of what a reader is shown of a state, cannot be assigned: the program does not compile.',
+    from: `${LEGACY_TYPES}/data.ts; ${LEGACY_TYPES}/starts.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.read-handed-on',
+    says: 'What is read of a state, by a handler, a reader or a component, is handed on as the type its shape declares: to a helper typed for that shape, raised, told, sent, answered, handed to work and reported as its progress, or given back as a change, and a value whose type marks it as a kind of text is still marked. Handed on where another type is wanted, it does not compile.',
+    from: `${LEGACY_TYPES}/data.ts; ${LEGACY_TYPES}/vue.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.change-typed',
+    says: 'A change a step gives, from a handler, a timer’s `expired` or beside an answer, is held to the types of the fields it names, and one of another type does not compile. States beside each other may each have a field of one name and a type of its own.',
+    from: `${LEGACY_TYPES}/starts.ts; ${LEGACY_TYPES}/arms.ts; ${LEGACY_TYPES}/answers.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.values-typed',
+    says: 'A field’s value in a definition is of the type its shape declares, and a value typed `any` is taken as any other is.',
+    from: `${LEGACY_TYPES}/starts.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.initial-names-a-state',
+    says: 'A state’s `initial` names one of its states, written as a name or given by a function, at the top or inside: a function gives one of those names and no other text, and is given the fields of its own state and of the states above it, and no other.',
+    from: `${LEGACY_TYPES}/starts.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'data.invariants-observe',
+    says: 'An invariant is given the value a step committed and nothing to act with, and gives `true`, `false` or why it does not hold, as text. One that takes more or gives anything else does not compile.',
+    from: `${LEGACY_TYPES}/invariants.ts`,
     needs: TYPES,
   },
   {
@@ -278,6 +357,12 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'work.progress-typed',
+    says: 'What work reports is of the type its state or its ask declares, or that its own scope or the handler of what it reports is written with, and the handler of what a write or a run reports takes what its state declares. Work that has none of these reports nothing, and has no value to hand on in its place. The handler of what a load for each key reports is given that key, and one with no key is given none.',
+    from: `${LEGACY_TYPES}/own-work.ts; ${LEGACY_TYPES}/answers.ts`,
+    needs: TYPES,
+  },
+  {
     id: 'work.dropped-is-awaited',
     says: 'Work that is dropped has its signal aborted and what it gives ignored, and is not counted as ended before its promise settles.',
     from: `${RFC} §2.6`,
@@ -318,6 +403,12 @@ export const CLAIMS = [
     says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored.',
     from: `${GUARANTEES}, Atomicity and delivery`,
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'work.no-progress-unneeded',
+    says: 'Work that declares no progress is handed none: it is called with its signal and its way to ask alone, and what stands for progress in its scope is `undefined`, which cannot be called or used as a value. Work that declares progress is handed somewhere to report it.',
+    from: 'legacy type-tests, own-work.ts',
+    needs: TYPES,
   },
 
   // ---- A write of a state's own ----
@@ -372,6 +463,18 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'answer.typed',
+    says: 'What an answer gives is checked against what its ask declares, given at once or by the `done` of its work, alone or through `answered`. `answered` is given an answer, and what it gives says the answer and the change beside it; an answer of another type, an error that is no refusal, a refusal of a kind the ask does not declare and a change of the wrong type do not compile. A refusal is kept through `answered` from a handler, `prepare` or `done`, with a change beside it or without. An answer by work is answered under its own name, and a handler of the ask and the `done` of its work are given the ask’s arguments as declared.',
+    from: `${LEGACY_TYPES}/answers.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'answer.refusals-typed',
+    says: 'A refusal is of a kind its ask declares and carries what that kind declares, and whoever asked reads a failure’s fields only once its kind is known. `isRefusal` narrows a value only to a refusal, and leaves what is not one with every type it had.',
+    from: `${LEGACY_TYPES}/refusals.ts`,
+    needs: TYPES,
+  },
+  {
     id: 'answer.lost-commit-says-so',
     says: 'An ask whose step’s commit is lost ends with a failure of its own kind, `lost`, whose words do not say nothing changed, and its work is never launched.',
     from: `${GUARANTEES}, Atomicity and delivery; ${RFC} §4`,
@@ -382,6 +485,18 @@ export const CLAIMS = [
     says: 'A chain of asks inside one system that reaches its depth limit ends the next ask as failed and is reported as a defect that names the cycle where there is one.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'answer.two-phase-is-its-states',
+    says: 'A two-phase answer the builder made is the answer of the state it was made for: it is no answer of a state of another shape, one it extends included, nor of another state of the same root, nor of a state that takes or raises other events, and a table of answers written as it is, not through the builder, takes steps and no two-phase answer.',
+    from: 'legacy type-tests, answers.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'answer.refusal-is-an-error',
+    says: '`isRefusal` takes only an `Error` that carries a refusal’s mark, so what it takes is narrowed to a refusal and so to an `Error`, and what it does not take is left as it was. A value that carries the mark and is no `Error` is no refusal: an answerer that returns one answers it as a value, and one that throws it has failed.',
+    from: 'legacy type-tests, refusals.ts',
+    needs: { types: 2, conformance: 1 },
   },
 
   // ---- Postponement ----
@@ -446,6 +561,24 @@ export const CLAIMS = [
     says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.from-narrows-args',
+    says: 'What is followed or loaded, by a load that asks as by any, is asked from the fields its `from` names, which are fields its state has, and its `args` is given those fields and no other: an empty table for `from: []`. A state that is started is given what it starts with once, so its `args` reads its starter’s data, all of it, and its `from` names only what starts it again. One declared for each key of a field names that field, a list of text or a table, as `each`, is given its key first and then the fields named or its starter’s data, or its key alone where a view or a read names none, and is not also asked from that field. A `from` of `undefined` is none, one that may be `undefined` may give no fields, and one typed `any` gives none. Whether there is one or one for each key cannot go by a value, a misspelt option is refused, and the fields may be given outright as type arguments.',
+    from: 'legacy type-tests, follows.ts, loads.ts and starts.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'reconcile.entries-typed',
+    says: 'What a state starts, follows and loads is declared against its data. What it is asked from are fields the state has, however the list of them is written. One for each key has an `each` that names a field holding a list of text or a table, and is given its key as text, first; an `each` names a field or is not there, never a value that may be either, and is no function. An `args` gives what is asked for, or `null`, `undefined` or `false` to ask for nothing. An option no entry has does not compile.',
+    from: `${LEGACY_TYPES}/follows.ts; ${LEGACY_TYPES}/loads.ts; ${LEGACY_TYPES}/starts.ts; ${LEGACY_TYPES}/own-work.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'reconcile.reload-in-every-step',
+    says: '`reload` is given to every step: `setup`, the handlers of events, of what a state raised, of asks and of timers, `prepare` and `done`, and the handlers of what a write, a run, a view or a read gave. Work is no step and has none. The key it is given is text.',
+    from: `${LEGACY_TYPES}/loads.ts`,
+    needs: TYPES,
   },
 
   // ---- What a state holds ----
@@ -595,6 +728,18 @@ export const CLAIMS = [
     from: 'docs/design.md, A step',
     needs: BEHAVIOUR,
   },
+  {
+    id: 'handle.typed',
+    says: 'A handle carries what its state is written against. A system starts it with the fields its shape marks as given, every one and of its type, and with nothing where it marks none; sends it only the events it takes; asks it only what it answers, with the arguments declared, and is told the declared answer and the declared progress; and reads it as its shape says, so that a field of one state is read once the reader knows, by `at` or `within`, that it is in that state or one inside it.',
+    from: `${LEGACY_TYPES}/starts.ts; ${LEGACY_TYPES}/internal.ts; ${LEGACY_TYPES}/within.ts`,
+    needs: TYPES,
+  },
+  {
+    id: 'handle.component-reads-and-sends',
+    says: 'A component reads a state the window runs by its name, and sends it the events it takes: a name the window does not run, an event the state does not take and a field of a state it may not be in do not compile, a state another started may not be running, and a component has no way to ask.',
+    from: `${LEGACY_TYPES}/vue.ts`,
+    needs: TYPES,
+  },
 
   // ---- The host ----
   {
@@ -651,7 +796,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.draft-edits',
-    says: 'Wherever a handler gives a change it may give an edit of a draft instead, `{ data: (draft) => { … } }`, alone or with a move into a state that needs nothing given. The door copies the plain parts of the data, runs the edit and gives the kernel the fields it changed, each sharing every part the edit did not touch with the value it had, at any depth and without the stack; what is not plain is held as it is. An edit that gives something back or removes a field fails its handler. A draft’s fields are typed writable, so what is read, which is not, is not assigned into one.',
+    says: 'Wherever a handler gives a change it may give an edit of a draft instead, `{ data: (draft) => { … } }`, alone or with a move into a state that needs nothing given. The door copies the plain parts of the data, runs the edit and gives the kernel the fields it changed, each sharing every part the edit did not touch with the value it had, at any depth and without the stack; what is not plain is held as it is. An edit that gives something back or removes a field fails its handler. A draft’s fields are typed writable, so a list that was read, which is not, is not assigned into one, though it may be given as a field’s value beside it: a change takes what was read. An object that was read may be assigned, as a read-only object goes wherever a writable one does; it is frozen, so changing it in that edit fails the handler, and a later edit is handed a copy.',
     from: `${API}, data`,
     needs: { ...TYPES, exemplar: 2 },
   },
@@ -681,7 +826,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.names-one-way',
-    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true` and a system refuses to run a definition naming a state of its own as a peer, a state under the name of a running definition’s peer or of its own peer, and a peer under the name of a running state.',
+    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true`. A system runs no name as both, the states that states start included. Where a caller starts a state it is refused, and the start throws: a definition naming a state of the system or its own address as a peer, a state under the name of a peer or of one a running state’s definition says is a peer, and a peer under the name of a running state. A state another started is held to the same in the step that started it, as the host takes that step, since its start was the step’s: it is a defect, and the state a caller started that it runs under is stopped, with everything under it, before the host takes anything else. A tell or an ask a state makes of a peer under the name of a running state, one made in that same step included, reaches neither: a tell is a defect and an ask is `unavailable`. A state told by its address in the very step that started it is told before the system knows of it.',
     from: 'apack’s 44 `tell({ peer }, …)` and 10 `broadcast` sites',
     needs: TYPES,
   },

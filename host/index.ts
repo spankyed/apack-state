@@ -104,6 +104,11 @@ export interface Outside {
   ) => () => void
   /** Follows a view of the store, handing its rows to `rows` each time it has them. It gives a way to stop. */
   readonly view?: (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
+  /**
+   * The addresses a step began to run, a caller's starts and a state's alike, told as the step is taken and before
+   * anything else is. Each address it gives back is stopped next, before the host takes any other input.
+   */
+  readonly started?: (refs: readonly string[]) => readonly string[] | undefined
   readonly defect?: (defect: { readonly message: string; readonly ref?: string; readonly error?: unknown }) => void
   readonly trace?: (about: string, line: string) => void
   /** A step's log, and the step of another system that caused it where one did. */
@@ -346,7 +351,10 @@ export const host = (ports: Ports): Host => {
     calls(
       'release',
       hold,
-      () => holding.release(holding.kept),
+      () => {
+        const { release, kept } = holding
+        return release(kept)
+      },
       () => land(() => {}),
     )
   }
@@ -483,7 +491,7 @@ export const host = (ports: Ports): Host => {
       case 'launch': {
         const controller = new AbortController()
         const signal = controller.signal
-        const work = output.work
+        const { work, fn } = output
         signals.set(work, controller)
         live.add(work)
         let asked = 0
@@ -492,7 +500,7 @@ export const host = (ports: Ports): Host => {
           'work',
           work,
           () =>
-            output.fn(output.input, {
+            fn(output.input, {
               signal,
               defect: (error) =>
                 safe('defect', () =>
@@ -538,7 +546,7 @@ export const host = (ports: Ports): Host => {
       case 'acquire': {
         const controller = new AbortController()
         const signal = controller.signal
-        const hold = output.hold
+        const { hold, fn } = output
         const holding: Holding = { release: output.release, state: 'acquiring', kept: undefined, released: false }
         signals.set(hold, controller)
         holdings.set(hold, holding)
@@ -548,7 +556,7 @@ export const host = (ports: Ports): Host => {
           'acquire',
           hold,
           () =>
-            output.fn(output.input, {
+            fn(output.input, {
               signal,
               report: (event) => {
                 if (live.has(hold)) send({ kind: 'reported', hold, event })
@@ -575,7 +583,10 @@ export const host = (ports: Ports): Host => {
         calls(
           'release',
           hold,
-          () => output.fn(holding?.kept),
+          () => {
+            const { fn } = output
+            return fn(holding?.kept)
+          },
           (how) =>
             land(() => {
               holdings.delete(hold)
@@ -719,7 +730,17 @@ export const host = (ports: Ports): Host => {
       watch.after?.()
       return
     }
+    const was = config
     config = stepped.config
+    const published = stepped.outputs.find((one) => one.kind === 'publish')
+    if (outside.started !== undefined && published?.kind === 'publish') {
+      const begun = published.changed.filter(
+        (ref) => kernel.read(was, ref) === undefined && kernel.read(config, ref) !== undefined,
+      )
+      const stopping = begun.length === 0 ? undefined : safe('started', () => outside.started?.(begun))
+      // Ahead of whatever is waiting, last first, so that they are taken in the order given
+      for (const ref of [...(stopping ?? [])].reverse()) waiting.unshift(() => take({ kind: 'stop', ref }))
+    }
     const logged = stepped.outputs.find((one) => one.kind === 'log')
     if (from !== undefined && logged?.kind === 'log') caused.set(logged.step.number, from)
     into({

@@ -12,11 +12,12 @@ const counter = state<S, E>()({ data: { n: 0 }, initial: 'idle', states: { idle:
 type P = { data: { keys: readonly string[] }; starts: { kid: Each<typeof counter>; one: typeof counter } }
 const parent = state<P>()({
   data: { keys: [] },
-  starts: (start) => ({ kid: start({ each: (data) => data.keys, state: counter }), one: start({ state: counter }) }),
+  starts: (start) => ({ kid: start({ each: 'keys', state: counter }), one: start({ state: counter }) }),
 })
 const { useState } = vueBinding<{ counter: typeof counter; parent: typeof parent }>()
 
 const top = useState('counter')
+// holds: handle.component-reads-and-sends
 export const named = [
   top.state.value.data.n satisfies number,
   top.send({ type: 'GO', id: 'x' }),
@@ -26,10 +27,13 @@ export const named = [
   top.send({ type: 'NOPE' }),
   // @ts-expect-error a field of a state it may not be in
   top.state.value.data.since,
+  // @ts-expect-error a component sends, and does not ask
+  top.ask,
 ]
 
 const above = useState('parent')
 const kid = useState(() => above.child('kid', 'key'))
+// holds: handle.component-reads-and-sends
 export const started = [
   kid.send({ type: 'INC' }),
   useState(() => above.child('one')).send({ type: 'INC' }),
@@ -48,6 +52,7 @@ export const started = [
 
 declare const sys: System
 const handle = sys.start('c', counter)
+// holds: handle.typed
 export const waiting = [
   waitFor(sys, handle, (shown) => shown.at === 'busy' && shown.data.since > 0),
   // @ts-expect-error a state the shape does not have
@@ -55,6 +60,7 @@ export const waiting = [
 ]
 
 declare const shown: NonNullable<ReturnType<typeof sys.read<S>>>
+// holds: handle.typed
 export const inside = [
   within(shown, 'busy') && (shown.data.since satisfies number),
   // @ts-expect-error a field of a state it is not known to be in
@@ -66,3 +72,38 @@ export const inside = [
 declare const wide: { readonly at: string; readonly data: { readonly n: number } }
 /** What is typed as being at any text is not narrowed away. */
 export const anywhere = within(wide, 'a.b') && (wide.data.n satisfies number)
+
+// A component hands on what it read as it is
+const listState = state<{ data: { items: string[]; count: number } }, { type: 'SET'; items: string[] }>()({
+  data: { items: [], count: 0 },
+})
+const listed = vueBinding<{ list: typeof listState }>().useState('list')
+// holds: handle.component-reads-and-sends
+export const handedOn = [
+  listed.send({ type: 'SET', items: listed.state.value.data.items }),
+  // @ts-expect-error and what it hands on is still of its own type
+  listed.send({ type: 'SET', items: listed.state.value.data.count }),
+]
+
+// Inside a state is inside each state above it, however deep, and inside a parent is not inside one of its states
+type Threads = {
+  data: { n: number }
+  states: {
+    list: {}
+    thread: {
+      given: { threadId: string }
+      initial: 'idle'
+      states: { idle: {}; sending: { data: { documentId: string } } }
+    }
+  }
+}
+declare const threads: NonNullable<ReturnType<typeof sys.read<Threads>>>
+// holds: handle.typed
+export const nested = [
+  within(threads, 'thread') && (threads.data.threadId satisfies string),
+  within(threads, 'thread.sending') && (threads.data.documentId satisfies string) && threads.data.threadId,
+  // @ts-expect-error inside `thread` is not enough to know it is sending
+  within(threads, 'thread') && threads.data.documentId,
+  // @ts-expect-error nor is a state inside it one it does not have
+  within(threads, 'thread.gone'),
+]

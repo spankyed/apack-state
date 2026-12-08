@@ -192,8 +192,8 @@ for (const [name, kernel] of kernels) {
       data: { keys: ['x', 'y'], got: {} },
       loads: (load) => ({
         each: load('echo', 'ECHO', {
-          each: (data) => data.keys,
-          args: (_data, key) => ({ of: key }),
+          each: 'keys',
+          args: (key) => ({ of: key }),
           done: (ended, { data, key }) => ({ data: { got: { ...data.got, [key]: ended.ok ? ended.value : null } } }),
         }),
       }),
@@ -483,6 +483,37 @@ for (const [name, kernel] of kernels) {
     equal(after.n, 1)
     ok(after.deep === deep, 'the deep field it did not touch is the very value it was')
     equal(defects, [])
+  })
+
+  test(`${name}: what was read and put into a draft is frozen in that edit, and the next edit is handed a copy`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { a: { n: 1 }, b: { n: 0 } },
+        on: {
+          SAME: (_event, { data }) => ({
+            data: (draft) => {
+              draft.b = data.a
+              draft.b.n = 5
+            },
+          }),
+          TAKE: (_event, { data }) => ({ data: (draft) => void (draft.b = data.a) }),
+          NEXT: () => ({ data: (draft) => void (draft.b.n = 7) }),
+        },
+      }),
+    )
+    sys.send(s, { type: 'SAME' })
+    await sys.settled()
+    equal(sys.read(s).data, { a: { n: 1 }, b: { n: 0 } }, 'changing it where it was put fails the handler')
+    equal(defects.length, 1)
+    ok(/SAME threw, and nothing it did was kept/.test(defects[0]), defects[0])
+    sys.send(s, { type: 'TAKE' })
+    sys.send(s, { type: 'NEXT' })
+    await sys.settled()
+    const after = sys.read(s).data
+    equal([after.b.n, after.a === after.b], [7, true], 'a later edit changes it, and what shares it with it')
+    equal(defects.length, 1)
   })
 
   // ---- An effect ----
@@ -864,6 +895,120 @@ for (const [name, kernel] of kernels) {
     equal([sys.read(s).at, ran], ['c', []])
   })
 
+  // ---- What every callback is held to ----
+
+  test(`${name}: every function these forms are given is called unbound, and a load that asks reads only its from`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = {}
+    const mark = (what, self) => void (seen[what] = seen[what] === 'bound' || self !== undefined ? 'bound' : 'unbound')
+    const read = []
+    const echo = state()({
+      answers: (answer) => ({
+        ECHO: answer('ECHO', {
+          work: async (args, { progress }) => (progress(1), args.of),
+          done: (outcome) => (outcome.ok ? outcome.value : undefined),
+        }),
+      }),
+    })
+    sys.start('echo', echo)
+    const s = sys.start(
+      's',
+      state()({
+        data: { keys: ['k'], path: 'p', other: 'o', got: [] },
+        initial: 'open',
+        on: {
+          EDIT: () => ({
+            data: function (draft) {
+              mark('an edit of a draft', this)
+              draft.got = ['edited']
+            },
+          }),
+          CLOSE: () => ({ at: 'closed' }),
+        },
+        loads: (load) => ({
+          one: load('echo', 'ECHO', {
+            from: ['path'],
+            args: function (from) {
+              mark('what a load that asks makes its arguments with', this)
+              read.push(from)
+              return { of: from.path }
+            },
+            progress: function () {
+              mark('what hears what its answer reports', this)
+            },
+            done: function () {
+              mark('what is handed how its ask ended', this)
+            },
+          }),
+          each: load('echo', 'ECHO', {
+            each: 'keys',
+            args: function (key) {
+              mark('what one for each key makes its arguments with', this)
+              return { of: key }
+            },
+            done: () => {},
+          }),
+          deferring: load({
+            work: (_input, { defer }) => (
+              defer(function () {
+                mark('what work defers', this)
+              }),
+              1
+            ),
+            done: () => {},
+          }),
+        }),
+        states: {
+          open: {
+            entered: function () {
+              mark('a step on entry', this)
+            },
+            effect: function ({ defer, onExit }) {
+              mark('an effect', this)
+              defer(function () {
+                mark('what an effect defers', this)
+              })
+              onExit(function () {
+                mark('what an effect undoes on exit', this)
+              })
+              return function () {
+                mark('what an effect gives', this)
+              }
+            },
+          },
+          closed: {},
+        },
+      }),
+    )
+    await sys.settled()
+    sys.send(s, { type: 'EDIT' })
+    sys.send(s, { type: 'CLOSE' })
+    await sys.settled()
+    equal(
+      seen,
+      Object.fromEntries(
+        [
+          'an edit of a draft',
+          'what a load that asks makes its arguments with',
+          'what hears what its answer reports',
+          'what is handed how its ask ended',
+          'what one for each key makes its arguments with',
+          'what work defers',
+          'a step on entry',
+          'an effect',
+          'what an effect defers',
+          'what an effect undoes on exit',
+          'what an effect gives',
+        ].map((what) => [what, 'unbound']),
+      ),
+      'each ran, and each with no this',
+    )
+    equal(read, [{ path: 'p' }], 'what a load that asks is given is the fields its from names')
+    ok(Object.isFrozen(read[0]), 'and it cannot be written')
+    equal(sys.read(s).data.got, ['edited'])
+    equal(defects, [])
+  })
+
   // ---- A name told and asked alike ----
 
   test(`${name}: in a net a peer is told and asked by its name, resolved, and a state of the system by its own`, async (t) => {
@@ -900,22 +1045,27 @@ for (const [name, kernel] of kernels) {
   })
 
   test(`${name}: a name a net is given as a peer is one only where it is listed as true`, async (t) => {
-    const { sys, defects } = make(t, kernel)
-    const notes = sys.start(
-      'notes',
-      state()({ data: { saved: 0 }, on: { SAVE: (_e, { data }) => ({ data: { saved: data.saved + 1 } }) } }),
-    )
-    const s = sys.start(
-      'page',
-      stateIn({ peers: { notes: undefined, shell: false, log: 1 } })()({
-        data: {},
-        on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
-      }),
-    )
-    sys.send(s, { type: 'GO' })
-    await sys.settled()
-    equal(sys.read(notes).data.saved, 1, 'what is told by a name listed as anything but true reaches the state')
-    equal(defects, [])
+    for (const listed of [undefined, false, 1, 'yes', null]) {
+      const { sys, defects } = make(t, kernel)
+      const notes = sys.start(
+        'notes',
+        state()({ data: { saved: 0 }, on: { SAVE: (_e, { data }) => ({ data: { saved: data.saved + 1 } }) } }),
+      )
+      const s = sys.start(
+        'page',
+        stateIn({ peers: { notes: listed } })()({
+          data: {},
+          on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+        }),
+      )
+      sys.send(s, { type: 'GO' })
+      await sys.settled()
+      equal(
+        [sys.read(notes).data.saved, defects],
+        [1, []],
+        `what is told by a name listed as ${String(listed)} reaches the state, and starting it was not refused`,
+      )
+    }
   })
 
   test(`${name}: a system runs no name as both a state of its own and a peer`, (t) => {
@@ -948,6 +1098,130 @@ for (const [name, kernel] of kernels) {
     )
   })
 
+  test(`${name}: a definition that names its own address as a peer is not started`, (t) => {
+    const { sys } = make(t, kernel)
+    throws(
+      () => sys.start('page', stateIn({ peers: { page: true } })()({ data: {} })),
+      /page says page is a peer, and page is a state of this system/,
+    )
+    equal(sys.read({ ref: 'page' }), undefined)
+  })
+
+  // A state another started runs as its starter's step started it, so what may not run is a defect, and the state a
+  // caller started that it runs under is stopped before the system takes anything else
+  test(`${name}: a state another started that names a running state as a peer stops the state it runs under`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const told = []
+    const port = {
+      tell: (to, event) => void told.push(`port ${to} ${event.type}`),
+      ask: (to, ask) => (told.push(`port asked ${to} ${ask}`), () => {}),
+      follow: () => () => {},
+    }
+    sys.attach(port)
+    sys.start('notes', state()({ data: {}, on: { SAVE: () => void told.push('the state notes') } }))
+    const kid = stateIn({ peers: { notes: true } })()({
+      data: {},
+      // Told in the very step that started it, before anything could stop it
+      setup: ({ tell }) => void tell('notes', { type: 'SAVE' }),
+      loads: (load) => ({ read: load({ work: (_input, { ask }) => ask('notes', 'READ', undefined), done: () => {} }) }),
+      on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
+    })
+    const parent = sys.start(
+      'parent',
+      state()({ data: {}, initial: 'open', states: { open: { starts: (start) => ({ kid: start({ state: kid }) }) } } }),
+    )
+    sys.send(sys.child(parent, 'kid'), { type: 'GO' })
+    await sys.settled()
+    equal([sys.read(parent), sys.read(sys.child(parent, 'kid'))], [undefined, undefined], 'neither runs')
+    equal(
+      told,
+      [],
+      'and what it told or asked as a peer under the name of a running state reached neither the state nor a port',
+    )
+    ok(
+      defects.includes(
+        'parent/kid says notes is a peer, and notes is a state of this system, so parent, which it runs under, is stopped',
+      ),
+      defects.join('\n'),
+    )
+    ok(defects.includes('notes was told SAVE as a peer, and notes is a state of this system'), defects.join('\n'))
+  })
+
+  test(`${name}: no state is started under a name a running state another started says is a peer`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const inner = stateIn({ peers: { x: true } })()({ data: {} })
+    const kid = state()({ data: {}, starts: (start) => ({ inner: start({ state: inner }) }) })
+    const parent = sys.start(
+      'parent',
+      state()({ data: { ids: ['a'] }, starts: (start) => ({ kids: start({ each: 'ids', state: kid }) }) }),
+    )
+    await sys.settled()
+    ok(sys.read({ ref: 'parent/kids/a/inner' }) !== undefined, 'one that names no running state runs')
+    throws(
+      () => sys.start('x', state()({ data: {} })),
+      /parent\/kids\/a\/inner says x is a peer, and a name is a state of this system or a peer, not both/,
+    )
+    equal(sys.read({ ref: 'x' }), undefined)
+    sys.stop(parent)
+    await sys.settled()
+    sys.start('x', state()({ data: {} }))
+    ok(sys.read({ ref: 'x' }) !== undefined, 'and once it is gone the name is free')
+    equal(defects, [])
+  })
+
+  test(`${name}: what a state another started names is read from the state it runs under, not one that has stopped`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    sys.start('a', state()({ data: {} }))
+    sys.stop({ ref: 'a' })
+    await sys.settled()
+    const c = stateIn({ peers: { x: true } })()({ data: {} })
+    sys.start('a/b', state()({ data: {}, starts: (start) => ({ c: start({ state: c }) }) }))
+    await sys.settled()
+    throws(() => sys.start('x', state()({ data: {} })), /a\/b\/c says x is a peer/)
+    equal(defects, [])
+  })
+
+  test(`${name}: a state another started under the name of a peer stops the state it runs under`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const got = []
+    sys.peer('parent/mid/grand', (event) => void got.push(`peer ${event.type}`))
+    const grand = state()({ data: {}, on: { PING: () => void got.push('the state') } })
+    const mid = state()({ data: {}, starts: (start) => ({ grand: start({ state: grand }) }) })
+    const parent = sys.start('parent', state()({ data: {}, starts: (start) => ({ mid: start({ state: mid }) }) }))
+    sys.send({ ref: 'parent/mid/grand' }, { type: 'PING' })
+    await sys.settled()
+    equal([sys.read(parent), sys.read({ ref: 'parent/mid/grand' })], [undefined, undefined], 'neither runs')
+    equal(got, [], 'and the state was told nothing')
+    ok(
+      defects.includes(
+        'parent/mid/grand is a peer of this system, and a name is a state of it or a peer, not both, so parent, which it runs under, is stopped',
+      ),
+      defects.join('\n'),
+    )
+  })
+
+  test(`${name}: what stops a state another started under a peer's name is taken before what was waiting`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const got = []
+    sys.peer('parent/kid', (event) => void got.push(`peer ${event.type}`))
+    const kid = state()({ data: {}, on: { PING: () => void got.push('the state') } })
+    const parent = state()({ data: {}, starts: (start) => ({ kid: start({ state: kid }) }) })
+    // A peer is told as a step leaves, while the system is under way, so what it starts and sends waits its turn
+    sys.peer('go', () => {
+      sys.start('parent', parent)
+      sys.send({ ref: 'parent/kid' }, { type: 'PING' })
+    })
+    sys.start('trigger', state()({ data: {}, setup: ({ tell }) => void tell({ peer: 'go' }, { type: 'GO' }) }))
+    await sys.settled()
+    equal([sys.read({ ref: 'parent' }), got], [undefined, []], 'the state was stopped before it could be told')
+    ok(
+      defects.includes(
+        'parent/kid is a peer of this system, and a name is a state of it or a peer, not both, so parent, which it runs under, is stopped',
+      ),
+      defects.join('\n'),
+    )
+  })
+
   // ---- A state another started, by the state that started it ----
 
   test(`${name}: a system reaches a state another started by its starter, its name and its key`, async (t) => {
@@ -957,7 +1231,7 @@ for (const [name, kernel] of kernels) {
       'p',
       state()({
         data: { keys: ['a/b'] },
-        starts: (start) => ({ one: start({ state: kid }), many: start({ each: (data) => data.keys, state: kid }) }),
+        starts: (start) => ({ one: start({ state: kid }), many: start({ each: 'keys', state: kid }) }),
       }),
     )
     await sys.settled()

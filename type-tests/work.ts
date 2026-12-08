@@ -1,0 +1,241 @@
+// What work is given and what it reports, each refusal under the `@ts-expect-error` that fails the build if it
+// compiles. Nothing here runs.
+import { state, type Work } from '../door/index.ts'
+
+type Ids = { data: { id: string; ids: string[]; bytes: number } }
+const ids = state<Ids>()
+const data = { id: 'x', ids: [], bytes: 0 }
+
+// What `args` makes is what work is given, and work is given a signal and no other
+// holds: work.value-in-value-out
+export const given = [
+  ids({
+    data,
+    loads: (load) => ({
+      length: load({
+        from: ['id'],
+        args: ({ id }) => id,
+        work: (id, { signal }) => (signal.aborted ? 0 : id.length),
+        done: () => {},
+      }),
+    }),
+  }),
+  ids({
+    data,
+    // @ts-expect-error args gives text, and the work takes a number
+    loads: (load) => ({ f: load({ from: ['id'], args: ({ id }) => id, work: (n: number) => n, done: () => {} }) }),
+  }),
+  ids({
+    data,
+    loads: (load) => ({
+      f: load({
+        work: (_input, scope) => {
+          void scope.signal.aborted
+          // @ts-expect-error work has its own signal, and none that outlasts it
+          return scope.rootSignal
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+
+// What work reports is typed by its scope's annotation or by the parameter of what handles it, and work that declares
+// neither reports nothing
+// holds: work.progress-typed
+export const reported = [
+  ids({
+    data,
+    loads: (load) => ({
+      fromHandler: load({
+        from: ['ids'],
+        args: ({ ids }) => ids.length,
+        progress: (chunk: number, { data }) => ({ data: { bytes: data.bytes + chunk } }),
+        work: async (count, { progress }) => (progress(count), 'ok' as const),
+        done: (outcome) => void (outcome.ok && (outcome.value satisfies 'ok')),
+      }),
+      fromScope: load({
+        work: (_input, { progress }: { progress: (update: string) => void }) => (progress('step'), 1),
+        progress: (update, { data }) => ({ data: { bytes: data.bytes + update.length } }),
+        done: () => {},
+      }),
+    }),
+  }),
+  ids({
+    data,
+    loads: (load) => ({
+      wrong: load({
+        progress: (chunk: number, { data }) => ({ data: { bytes: data.bytes + chunk } }),
+        // @ts-expect-error work reports what its handler is declared to take
+        work: (_input, { progress }) => (progress('step'), 1),
+        done: () => {},
+      }),
+    }),
+  }),
+  ids({
+    data,
+    loads: (load) => ({
+      plain: load({
+        work: (_input, { progress }) => {
+          // @ts-expect-error and a load that declares no progress reports none
+          progress(1)
+          return 1
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+  ids({
+    data,
+    loads: (load) => ({
+      plain: load({
+        work: (_input, { progress }) => {
+          // @ts-expect-error what it has in its place is no value to hand on either
+          const leaked: string = progress
+          return leaked
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+
+// The handler of what a write or a run reports takes what its state declares
+type Saving = { data: { bytes: number }; progress: number }
+// holds: work.progress-typed
+export const ownReported = [
+  state<Saving>()({
+    data: { bytes: 0 },
+    write: (write) =>
+      write({
+        work: (_input, { progress }) => (progress(1), 1),
+        progress: (update, { data }) => ({ data: { bytes: data.bytes + update } }),
+        done: () => {},
+      }),
+  }),
+  state<Saving>()({
+    data: { bytes: 0 },
+    run: (run) =>
+      run({
+        work: () => 1,
+        // @ts-expect-error and no other type
+        progress: (update: string) => void update,
+      }),
+  }),
+  state<Saving>()({
+    data: { bytes: 0 },
+    run: (run) =>
+      run({
+        work: () => 1,
+        progress: (update) => {
+          // @ts-expect-error so what it is given is no text
+          const text: string = update
+          void text
+        },
+      }),
+  }),
+]
+
+// A load for each key hands its handler of what it reports the key, and one with no key hands none
+// holds: work.progress-typed
+export const keyed = [
+  ids({
+    data,
+    loads: (load) => ({
+      each: load({
+        each: 'ids',
+        work: (_input, { progress }: { progress: (update: string) => void }) => (progress('a'), 1),
+        progress: (update, { key }) => ({ data: { id: `${key}:${update}` } }),
+        done: () => {},
+      }),
+      once: load({
+        work: (_input, { progress }: { progress: (update: string) => void }) => (progress('a'), 1),
+        progress: (_update, scope) => {
+          // @ts-expect-error one with no key is handed none
+          const text: string = scope.key
+          void text
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+
+// An answer's work reports what its ask declares, what its `prepare` took from data included
+type Streaming = { STREAM: { args: { tags: string[] }; answer: undefined; progress: { items: string[] } } }
+// holds: work.progress-typed
+export const answering = [
+  state<{ data: { items: string[] } }, never, Streaming>()({
+    data: { items: ['a'] },
+    answers: (answer) => ({
+      STREAM: answer('STREAM', {
+        prepare: (args, { data }) => ({ items: data.items, count: args.tags.length }),
+        work: async (input, { progress }) => progress({ items: input.items }),
+        done: () => undefined,
+      }),
+    }),
+  }),
+  state<{ data: { items: string[] } }, never, Streaming>()({
+    data: { items: ['a'] },
+    answers: (answer) => ({
+      STREAM: answer('STREAM', {
+        prepare: (args, { data }) => ({ items: data.items, count: args.tags.length }),
+        // @ts-expect-error and nothing else
+        work: async (input, { progress }) => progress({ items: input.count }),
+        done: () => undefined,
+      }),
+    }),
+  }),
+]
+
+// Work that declares no progress is handed none, so it is called with what it may stop on, ask, defer and report
+// alone
+declare const scope: Parameters<Work<string, number, unknown>>[1]
+const ping: Work<string, number> = (id) => id.length
+const counting: Work<string, number, number> = (id, { progress }) => (progress(1), id.length)
+
+// holds: work.no-progress-unneeded
+export const progressless = [
+  ping('u1', { signal: scope.signal, ask: scope.ask, defer: scope.defer, defect: scope.defect }),
+  // @ts-expect-error work that declares progress is handed somewhere to report it
+  counting('u1', { signal: scope.signal, ask: scope.ask, defer: scope.defer, defect: scope.defect }),
+  counting('u1', {
+    signal: scope.signal,
+    ask: scope.ask,
+    defer: scope.defer,
+    defect: scope.defect,
+    progress: () => {},
+  }),
+  state<{ data: { id: string } }>()({
+    data: { id: '' },
+    loads: (load) => ({
+      plain: load({
+        work: (_input, { progress }) => {
+          // @ts-expect-error there is no progress to report, so nothing is called
+          progress(1)
+          // @ts-expect-error and what stands for it is nothing, not a value of every type
+          const leaked: string = progress
+          return leaked
+        },
+        done: () => {},
+      }),
+      none: load({
+        work: (_input, { progress }) => {
+          const none: undefined = progress
+          return none
+        },
+        done: () => {},
+      }),
+    }),
+    run: (run) =>
+      run({
+        work: (_input, { progress }) => {
+          // @ts-expect-error nor in a run
+          progress(1)
+          // @ts-expect-error nor is it anything a run could use
+          const leaked: string = progress
+          return leaked
+        },
+      }),
+  }),
+]

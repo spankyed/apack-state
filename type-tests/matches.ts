@@ -50,7 +50,7 @@ const fullState = state<FullShape, PingEvent | HostEvent, CounterAsks, ChildRepo
   data: { keys: [] },
   starts: (start) => ({
     one: start({ state: singleChild }),
-    many: start({ each: (data) => data.keys, state: keyedChild }),
+    many: start({ each: 'keys', state: keyedChild }),
   }),
 })
 declare const asks: FullAsks
@@ -86,7 +86,7 @@ const siblingStartState = state<SiblingStartShape, PingEvent, {}, SiblingReportA
   states: {
     first: { starts: (start) => ({ worker: start({ state: siblingA }) }) },
     second: { starts: (start) => ({ worker: start({ state: siblingB }) }) },
-    third: { starts: (start) => ({ worker: start({ each: (data) => data.ids, state: keyedChild }) }) },
+    third: { starts: (start) => ({ worker: start({ each: 'ids', state: keyedChild }) }) },
   },
 })
 
@@ -107,7 +107,7 @@ export const notAnswerOf = asks.ADD.answer satisfies string
 export type _eventsOfEmpty = Check<Exact<EventsOf<typeof emptyState>, never>>
 export type _notAStateHasNoShape = Check<Exact<ShapeOf<{ not: 'state' }>, never>>
 
-// A value as it is read: nothing of it assigned, and no list, map or set of a field changed in place
+// A value as it is read: nothing plain of it assigned, and no list of a field changed in place
 type Held = {
   list: string[]
   deep: { inner: { n: number }; items: string[][] }
@@ -125,12 +125,9 @@ export const reading = (read: Read<Held>): unknown[] => [
   (read.deep.inner.n = 1),
   // @ts-expect-error nor a list that is a field changed in place
   read.list.push('a'),
-  // @ts-expect-error nor a map
+  // A map and a set are their owner's, as declared: a kernel reads into neither, and freezes neither
   read.byId.set('a', { n: 1 }),
-  // @ts-expect-error nor a set
   read.tags.add('a'),
-  // @ts-expect-error nor what a map holds
-  ((read.byId.get('a') ?? { n: 0 }).n = 1),
 ]
 export const cancelled: Error = new Cancelled('the listing')
 

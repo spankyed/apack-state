@@ -10,9 +10,10 @@ import {
   type AskShape,
   type DataAt,
   type Each,
-  type KeyOf,
   type Paths,
+  type Read,
   type Shape,
+  type StartKey,
   type State,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
@@ -45,19 +46,25 @@ export type StartedName<S> = [keyof AllStarts<S>] extends [never] ? string : key
 /** The key of the state started under `K`: one for each of many, none for the one, and either where nothing says. */
 export type ChildKey<S, K extends string> = [keyof AllStarts<S>] extends [never]
   ? [key?: string]
-  : KeyOf<AllStarts<S>[K & keyof AllStarts<S>]>
+  : StartKey<AllStarts<S>[K & keyof AllStarts<S>]>
 /** The handle of the state started under `K`: what the shape says runs there, or any state where it says nothing. */
 export type ChildHandle<S, K extends string> = [keyof AllStarts<S>] extends [never]
   ? Handle<Shape, AnyEvent, Asks>
   : HandleOf<AllStarts<S>[K & keyof AllStarts<S>]>
 
-/** What a reader is shown of a state: where it is, and the fields of the states on the way there. */
+/**
+ * What a reader is shown of a state: where it is, and the fields of the states on the way there, frozen through, so
+ * nothing of them is written at any depth.
+ */
 export type Shown<S> = [Paths<S>] extends [never]
-  ? { readonly at: ''; readonly data: Readonly<DataAt<S, ''>> }
-  : { [P in Paths<S>]: { readonly at: P; readonly data: Readonly<DataAt<S, P>> } }[Paths<S>]
+  ? { readonly at: ''; readonly data: Read<DataAt<S, ''>> }
+  : { [P in Paths<S>]: { readonly at: P; readonly data: Read<DataAt<S, P>> } }[Paths<S>]
 
-/** What a state must be given to be started: nothing, where its shape marks no field as given. */
-export type Giving<S> = S extends { readonly given: infer G } ? [given: G] : []
+/**
+ * What a state must be given to be started: nothing, where its shape marks no field as given, and otherwise every
+ * field it marks, an optional one included.
+ */
+export type Giving<S> = S extends { readonly given: infer G } ? [given: Required<G> | Read<Required<G>>] : []
 
 /** How an ask of `Q` ends. */
 export type Ended<Q extends AskShape> = AskEnded<Q>
@@ -160,11 +167,12 @@ export interface System {
   readonly stop: (of?: Handle<Shape, never>) => Promise<readonly string[]>
   /** Stops every state of an owner, and settles once all they had is given back. */
   readonly drain: (owner: string) => Promise<readonly string[]>
-  readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: E) => void
+  /** What is sent may be what was read from a state, as it is. */
+  readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: NoInfer<Read<E>>) => void
   readonly ask: <A extends Asks, Q extends keyof A & string>(
     of: Handle<Shape, never, A>,
     name: Q,
-    args: A[Q]['args'],
+    args: NoInfer<Read<A[Q]['args']>>,
     progress?: (updates: readonly A[Q]['progress'][]) => void,
   ) => Asking<A[Q]>
   /** What a reader sees: the state as of the last step that left, or nothing where none runs there. */
@@ -198,6 +206,43 @@ export interface System {
  */
 export const address = (ref: string, name: string, key?: string): string =>
   key === undefined ? `${ref}/${name}` : `${ref}/${name}/${key.replaceAll('%', '%25').replaceAll('/', '%2F')}`
+
+/** The states a definition starts, by the name each is started under, from every state of it, however deep. */
+const startsOf = (
+  def: unknown,
+): readonly (readonly [string, { readonly state: unknown; readonly each: boolean }])[] => {
+  if (typeof def !== 'object' || def === null) return []
+  const { starts, states } = def as { readonly starts?: unknown; readonly states?: unknown }
+  const own =
+    typeof starts === 'object' && starts !== null
+      ? Object.entries(starts).flatMap(([name, entry]) =>
+          typeof entry === 'object' && entry !== null
+            ? [[name, { state: (entry as Table).state, each: (entry as Table).each !== undefined }] as const]
+            : [],
+        )
+      : []
+  const inside = typeof states === 'object' && states !== null ? Object.values(states).flatMap(startsOf) : []
+  return [...own, ...inside]
+}
+
+/**
+ * The definition a state another started runs, found by its address from the definition of the state it is under:
+ * the rest of its address is a name that state starts, a key where it starts one for each, and so on down.
+ */
+const startedAt = (def: unknown, rest: string): unknown => {
+  for (const [name, entry] of startsOf(def)) {
+    if (rest === name && !entry.each) return entry.state
+    if (!rest.startsWith(`${name}/`)) continue
+    const after = rest.slice(name.length + 1)
+    const below = entry.each ? after.split('/').slice(1).join('/') : after
+    if (entry.each && !after.includes('/')) return entry.state
+    const found = startedAt(entry.state, below)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+type Table = Readonly<Record<string, unknown>>
 
 /** A store for a system given none: each handler that ran is a commit, and is durable as it returns. */
 const kept = (unit: Unit): Store => {
@@ -238,6 +283,11 @@ export const runtime =
       ...(options.limits === undefined ? {} : { limits: options.limits }),
       outside: {
         peer: (name, event, tie) => {
+          // What a state tells as a peer under the name of a state of this system is told to neither
+          if (running(name))
+            return defect({
+              message: `${name} was told ${event.type} as a peer, and ${name} is a state of this system`,
+            })
           const peer = peers.get(name)
           if (peer !== undefined) return peer(event, tie)
           if (attached.size === 0)
@@ -247,6 +297,13 @@ export const runtime =
         ask: (name, ask, args, done, tie, progress) => {
           // A peer that is told never answers, and what answers is a system this one is joined to: the first
           const [port] = attached.keys()
+          if (running(name)) {
+            done({
+              ok: false,
+              failure: { kind: 'unavailable', message: `${name} is a state of this system, and no peer` },
+            })
+            return () => {}
+          }
           if (peers.has(name) || port === undefined) {
             done({ ok: false, failure: { kind: 'unavailable', message: `${name} is a peer nothing asks` } })
             return () => {}
@@ -260,6 +317,7 @@ export const runtime =
           defect({ message: `${feature} ${view} is followed, and nothing serves a view` })
           return () => {}
         },
+        started: (refs) => refs.flatMap(admit),
         defect,
         ...(options.trace === undefined ? {} : { trace: options.trace }),
         ...(options.log === undefined ? {} : { log: options.log }),
@@ -267,26 +325,27 @@ export const runtime =
       },
     })
 
-    /** The names each state started here says are peers, by the name it was started under. */
+    /** The names each state running here says are peers, by its address. */
     const listing = new Map<string, readonly string[]>()
+    /** The definition each state a caller started runs, by its address. */
+    const begun = new Map<string, object>()
     const running = (ref: string): boolean => h.ahead(ref) !== undefined
     /**
-     * A name is a state of this system or a peer of it, never both: a state is not started under a name a peer has,
+     * A name is a state of this system or a peer of it, never both: a state does not run under a name a peer has,
      * or one a running state's definition says is a peer, and its definition names no running state as a peer.
+     * What says why it may not run, or nothing where it may.
      */
-    const refuseBoth = (ref: string, state: object): void => {
-      if (peers.has(ref))
-        throw new Error(`${ref} is a peer of this system, and a name is a state of it or a peer, not both`)
+    const both = (ref: string, state: unknown): string | undefined => {
+      if (peers.has(ref)) return `${ref} is a peer of this system, and a name is a state of it or a peer, not both`
       for (const [other, listed] of listing) {
         if (other !== ref && running(other) && listed.includes(ref)) {
-          throw new Error(`${other} says ${ref} is a peer, and a name is a state of this system or a peer, not both`)
+          return `${other} says ${ref} is a peer, and a name is a state of this system or a peer, not both`
         }
       }
-      for (const name of peersOf(state)) {
-        if (name === ref || running(name)) {
-          throw new Error(`${ref} says ${name} is a peer, and ${name} is a state of this system`)
-        }
+      for (const name of typeof state === 'object' && state !== null ? peersOf(state) : []) {
+        if (name === ref || running(name)) return `${ref} says ${name} is a peer, and ${name} is a state of this system`
       }
+      return undefined
     }
     const begin = (
       ref: string,
@@ -294,9 +353,29 @@ export const runtime =
       given: readonly unknown[],
       owner?: string,
     ): void => {
-      refuseBoth(ref, state)
-      h.start(ref, state, given[0] as Data | undefined, owner)
+      const refused = both(ref, state)
+      if (refused !== undefined) throw new Error(refused)
+      begun.set(ref, state)
       listing.set(ref, peersOf(state))
+      h.start(ref, state, given[0] as Data | undefined, owner)
+    }
+    /**
+     * A state another started is held to the same as it begins to run, in the step that started it. Its start was
+     * that step's, so it cannot be refused: it is a defect, and the state a caller started that it is under is
+     * stopped, before anything else is taken. What it gives is that state, or nothing where it may run.
+     */
+    const admit = (ref: string): readonly string[] => {
+      // A state a caller started is under none that runs: it was held to this as it was started
+      const top = [...begun.keys()].find((one) => ref.startsWith(`${one}/`) && running(one))
+      if (top === undefined) return []
+      const state = startedAt(begun.get(top), ref.slice(top.length + 1))
+      const refused = both(ref, state)
+      if (refused === undefined) {
+        listing.set(ref, typeof state === 'object' && state !== null ? peersOf(state) : [])
+        return []
+      }
+      defect({ message: `${refused}, so ${top}, which it runs under, is stopped`, ref })
+      return [top]
     }
 
     const port: Port = {
