@@ -438,6 +438,94 @@ export const unbound = [
     },
     states: { a: {}, b: {} },
   }),
+  define({
+    ...base,
+    // @ts-expect-error nor an exit
+    exit(this: Bound) {
+      void this.a
+      return undefined
+    },
+  }),
+  define({
+    ...base,
+    on: {
+      GO: (_event, { onExit }) =>
+        onExit(
+          // @ts-expect-error nor what a handler gives `onExit`
+          function (this: Bound) {
+            void this.a
+            return undefined
+          },
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      READ: (_args, { awaits }) =>
+        awaits(
+          // @ts-expect-error nor the work an answer awaits
+          function (this: Bound) {
+            return this.a
+          },
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      READ: (_args, { awaits }) =>
+        awaits(
+          () => 1,
+          // @ts-expect-error nor what makes the answer of what it gave
+          function (this: Bound, value: number) {
+            return value + this.a
+          },
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      READ: (_args, { awaits }) =>
+        awaits(
+          () => 1,
+          (value) => value,
+          // @ts-expect-error nor what answers its failure
+          function (this: Bound) {
+            return this.a
+          },
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      READ: (_args, { awaits }) =>
+        awaits(
+          // @ts-expect-error nor the work whose value is made an answer
+          function (this: Bound) {
+            return this.a
+          },
+          (value: number) => value,
+        ),
+    },
+  }),
+  define({
+    ...base,
+    answers: {
+      READ: (_args, { awaits }) =>
+        awaits(
+          () => 1,
+          // @ts-expect-error nor what answers the failure of work whose value is the answer: no form takes it, and the
+          // compiler names the form that takes a `then`
+          undefined,
+          function (this: Bound) {
+            return this.a
+          },
+        ),
+    },
+  }),
   // A method that declares no `this` is taken wherever a function goes
   define({
     ...base,
@@ -458,6 +546,32 @@ export const unbound = [
       positive({ data }) {
         return data.n >= 0
       },
+    },
+    exit() {
+      return undefined
+    },
+  }),
+  define({
+    ...base,
+    on: {
+      GO: (_event, { onExit }) =>
+        onExit(function () {
+          return undefined
+        }),
+    },
+    answers: {
+      READ: (_args, { awaits }) =>
+        awaits(
+          function () {
+            return 1
+          },
+          function (value) {
+            return value + 1
+          },
+          function () {
+            return 0
+          },
+        ),
     },
   }),
 ]

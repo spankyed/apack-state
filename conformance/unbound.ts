@@ -26,6 +26,7 @@ export const unbound: readonly Case[] = [
           PING: see('on'),
           RAISE: (_event, { raise }) => raise({ type: 'IN' }),
           ARM: (_event, { arm }) => arm('t'),
+          LEAVE: () => ({ at: 'off' }),
         },
         internal: { IN: see('internal') },
         arms: { t: { after: 1, expired: see('expired') } },
@@ -40,8 +41,17 @@ export const unbound: readonly Case[] = [
         answers: {
           NOW: see('answer', 1),
           LATER: { prepare: see('prepare', 1), work, done: see('two-phase done', 1) },
+          AWAITS: (_args, { awaits }) => awaits(work, see('awaits then', 1)),
+          FAILS: (_args, { awaits }) => awaits(work, see('awaits then', 1), see('awaits failed', 1)),
         },
-        states: { on: { write: { args: see('write args', 1), work, done: see('write done') } } },
+        states: {
+          on: {
+            exit: see('exit'),
+            on: { GIVE: (_event, { onExit }) => onExit(see('onExit')) },
+            write: { args: see('write args', 1), work, done: see('write done') },
+          },
+          off: {},
+        },
       })
       const b = bench(kernel)
       const all = [...b.start('s', state)]
@@ -61,10 +71,18 @@ export const unbound: readonly Case[] = [
       )
       for (const { follow } of of(all, 'follow')) b.step({ kind: 'view', follow, rows: [1] })
       for (const { timer } of of(b.event('s', 'ARM'), 'timer')) b.step({ kind: 'expired', timer })
+      for (const { work: id } of of(b.ask('s', 'AWAITS', 'awaits'), 'launch')) b.settle(id, { ok: true, value: 1 })
+      for (const { work: id } of of(b.ask('s', 'FAILS', 'fails'), 'launch'))
+        b.settle(id, { ok: false, failure: { kind: 'failed', message: 'not had' } })
+      b.event('s', 'GIVE')
+      b.event('s', 'LEAVE')
       const called = [
         'acquired',
         'answer',
+        'awaits failed',
+        'awaits then',
         'each',
+        'exit',
         'expired',
         'failed',
         'follow args',
@@ -76,6 +94,7 @@ export const unbound: readonly Case[] = [
         'load done',
         'load progress',
         'on',
+        'onExit',
         'prepare',
         'run args',
         'run done',

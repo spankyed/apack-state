@@ -72,6 +72,7 @@ export interface Node {
   readonly write: Write | undefined
   readonly run: Run | undefined
   readonly setup: Def['setup']
+  readonly exit: Def['exit']
   readonly invariants: readonly (readonly [string, (value: Value) => boolean | string])[]
   /** What it starts, follows and loads, in that order and in the order declared. */
   readonly declared: readonly Declaration[]
@@ -193,6 +194,7 @@ const uncallable = (def: Def, where: string): string | undefined => {
     }
   }
   if (!maybe(decl(def, 'setup'))) return `${where} declares a setup that is not a function`
+  if (!maybe(decl(def, 'exit'))) return `${where} declares an exit that is not a function`
   const postpones: unknown = decl(def, 'postpones')
   if (postpones !== undefined && !(Array.isArray(postpones) && postpones.every((name) => typeof name === 'string')))
     return `${where} postpones what is not a list of names`
@@ -326,6 +328,7 @@ const build = (
     write: decl(def, 'write'),
     run: decl(def, 'run'),
     setup: decl(def, 'setup'),
+    exit: decl(def, 'exit'),
     invariants: Object.entries(decl(def, 'invariants') ?? {}),
     declared,
     starts: Object.freeze(starts),
