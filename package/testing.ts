@@ -239,7 +239,7 @@ export const fromEvents = async <S extends Shape, E extends AnyEvent, A extends 
     try {
       const { around, always } = options
       around?.(sys, clock)
-      const start = sys.start as (ref: string, state: State<S, E, A>, ...given: unknown[]) => Handle<S, E, A>
+      const start = sys.start as unknown as (ref: string, state: State<S, E, A>, ...given: unknown[]) => Handle<S, E, A>
       const handle =
         'given' in options ? start('under test', options.state, options.given) : start('under test', options.state)
       sys.subscribe(() => {

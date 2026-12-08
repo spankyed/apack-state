@@ -16,7 +16,7 @@ type Pack = {
     backend: { events: never; asks: { READ: { args: { path: string }; answer: string } } }
   }
   views: {
-    notes: { all: { args: { page: number }; rows: readonly string[] }; count: { args: undefined; rows: number } }
+    notes: { all: { args: { page: number }; rows: readonly string[] }; count: { rows: number } }
   }
 }
 type S = { data: { n: number; rows: readonly string[] } }
@@ -272,8 +272,8 @@ type Filed = {
       events: never
       asks: {
         READ: { args: { path: string }; answer: string; refuses: { missing: { path: string }; busy: {} } }
-        LIST: { args: undefined; answer: readonly string[]; refuses: 'denied' | 'busy' }
-        PING: { args: undefined; answer: true }
+        LIST: { answer: readonly string[]; refuses: 'denied' | 'busy' }
+        PING: { answer: true }
       }
     }
   }
@@ -318,7 +318,7 @@ export const refusing = [
           void failure.path
           // @ts-expect-error a kind the ask does not declare and no ask ends as
           if (failure.kind === 'denied') return ''
-          const listed = await ask('files', 'LIST', undefined)
+          const listed = await ask('files', 'LIST')
           if (!listed.ok)
             listed.failure.kind satisfies
               | 'denied'
