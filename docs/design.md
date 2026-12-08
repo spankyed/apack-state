@@ -916,7 +916,8 @@ What it reads:
   is the case when that is taken, and no handler on the way throws, it is read as armed or called and said as
   uncertain, for the budget. Where some run may leave, by any of those or by what the states the step enters and
   leaves raise, what was raised or postponed before it, or what a state machine it started sends back, which of them
-  arms or calls is not read: it is read as armed or called, and said as uncertain.
+  arms or calls is not read: it is read as armed or called, and said as uncertain. A tell to another system is not
+  followed into that system: what it sends back is read as an event from outside, as any the environment sends.
 - **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is a handler of the
   state's own, run once the state is entered, which moves, arms and calls as one does, under the label `entered`, the
   name the log's event for it is read as. An `effect` runs outside any step: it moves nothing, and what it raises is
