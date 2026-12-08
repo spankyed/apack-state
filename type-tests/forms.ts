@@ -816,6 +816,53 @@ export const pacing = [
   }),
 ]
 
+// So outside a net, where a load may ask any name, and of a peer, by its name as a peer
+type Remote = {
+  here: {}
+  peers: { remote: { events: never; asks: { X: { args: {}; answer: number } } } }
+  views: Record<never, never>
+}
+const pacedOutside = state<Paced, E>()
+const pacedPeer = stateIn<Remote>({ peers: { remote: true } })<Paced, E>()
+export const pacingElsewhere = [
+  pacedOutside({
+    data: pacedData,
+    loads: (load) => ({
+      one: load('svc', 'X', { every: 1000, done: () => {} }),
+      many: load('svc', 'X', { each: 'ids', every: { ms: 10, first: 'after' }, concurrency: 2, done: () => {} }),
+    }),
+  }),
+  pacedOutside({
+    data: pacedData,
+    loads: (load) => ({
+      // @ts-expect-error one read is one at a time, and holds to no number of them, outside a net as in one
+      one: load('svc', 'X', { every: 1000, concurrency: 2, done: () => {} }),
+      many: load('svc', 'X', { each: 'ids', done: () => {} }),
+    }),
+  }),
+  pacedPeer({
+    data: pacedData,
+    loads: (load) => ({
+      one: load({ peer: 'remote' }, 'X', { args: () => ({}), every: 1000, done: () => {} }),
+      many: load({ peer: 'remote' }, 'X', {
+        each: 'ids',
+        args: () => ({}),
+        every: { ms: 10, first: 'after' },
+        concurrency: 2,
+        done: () => {},
+      }),
+    }),
+  }),
+  pacedPeer({
+    data: pacedData,
+    loads: (load) => ({
+      // @ts-expect-error and so for a load that asks a peer
+      one: load({ peer: 'remote' }, 'X', { args: () => ({}), every: 1000, concurrency: 2, done: () => {} }),
+      many: load({ peer: 'remote' }, 'X', { each: 'ids', args: () => ({}), done: () => {} }),
+    }),
+  }),
+]
+
 // What a definition says it can reach names each peer of its net, and no other name
 type Overlap = {
   here: { shell: { events: never } }

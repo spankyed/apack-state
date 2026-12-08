@@ -987,6 +987,27 @@ for (const [name, kernel] of kernels) {
     equal(defects, [])
   })
 
+  test(`${name}: in a net too, entered calls one for each key by its key first`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      stateIn()()({
+        data: { got: [] },
+        initial: 'a',
+        calls: ({ each }) => ({
+          run: each({
+            work: (input) => input,
+            done: (outcome, { key, data }) => ({ data: { got: [...data.got, [key, outcome.value]] } }),
+          }),
+        }),
+        states: { a: { entered: ({ call }) => call('run', 'k', 'x') } },
+      }),
+    )
+    await sys.settled()
+    equal(JSON.parse(JSON.stringify(sys.read(s).data.got)), [['k', 'x']], 'its key is the key, and the rest its input')
+    equal(defects, [])
+  })
+
   test(`${name}: a load that asks is asked again as often as it says, and holds what else it is given`, async (t) => {
     const { sys, defects, clock } = make(t, kernel)
     let asked = 0
