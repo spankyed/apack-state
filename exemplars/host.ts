@@ -32,6 +32,8 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
   const held = new Map<number, unknown>()
   const timers = new Map<number, number>()
   const askers = new Map<string, (outcome: Outcome) => void>()
+  /** What each asker is handed of what the work answering it reports, where it asked to be. */
+  const hearing = new Map<string, (update: unknown) => void>()
   const flying = new Set<Promise<void>>()
 
   const failed = (error: unknown) =>
@@ -62,7 +64,7 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
             output.fn(output.input, {
               signal,
               progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
-              ask: (to, name, args) =>
+              ask: (to, name, args, progress) =>
                 new Promise((resolve) => {
                   // This host joins no other system, so a peer is one nothing asks
                   if (typeof to !== 'string') {
@@ -71,6 +73,7 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
                   }
                   const from = `asker ${++asked}`
                   askers.set(from, resolve)
+                  if (progress !== undefined) hearing.set(from, progress)
                   step({ kind: 'ask', to, name, args, from, by: output.work })
                 }),
             }),
@@ -114,7 +117,14 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
       case 'answer':
         askers.get(output.to)?.(output.outcome)
         askers.delete(output.to)
+        hearing.delete(output.to)
         break
+      case 'progress': {
+        const hear = hearing.get(output.to)
+        // Heard once this step's outputs are done, as an input of its own would be
+        if (hear !== undefined) void Promise.resolve().then(() => output.updates.forEach((update) => hear(update)))
+        break
+      }
       default:
         break
     }

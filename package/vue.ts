@@ -4,7 +4,7 @@
 //   provide(app, system)                                   // once, where the app is made
 //
 //   const { state, send, child } = useState('threads')     // in a component's setup
-//   const { state: thread } = useState(() => child('thread', props.id, threadState))
+//   const { state: thread } = useState(() => child('thread', props.id))
 //
 // A component reads and sends. It does not ask: an ask is work with an owner, and a component is not one.
 import {
@@ -21,28 +21,25 @@ import {
   type ShallowRef,
 } from 'vue'
 import type { AnyEvent } from '../contract/index.ts'
-import type { Asks, Shape, State } from '../door/index.ts'
-import { address, type Handle, type Shown, type System } from '../runtime/index.ts'
+import type { AnyState, Asks, Shape, State } from '../door/index.ts'
+import { address, type ChildOf, type Handle, type Shown, type System } from '../runtime/index.ts'
 
 const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
 
-/** A state another started, by the name it is declared under, the key where it is one of many, and what it is. */
-export type Child = <S extends Shape = Shape, E extends AnyEvent = AnyEvent, A extends Asks = Asks>(
-  name: string,
-  key?: string,
-  of?: State<S, E, A>,
-) => Handle<S, E, A>
-
-/** A running state, as a component has it. */
-export interface Bound<V, E extends AnyEvent> {
+/** A running state of the shape `S`, as a component has it. */
+export interface Bound<V, E extends AnyEvent, S = Shape> {
   /** Where it is and the fields there, as of the last step that left. It changes when a step that changed it leaves. */
   readonly state: ComputedRef<V>
   readonly send: (event: E) => void
-  readonly child: Child
+  /**
+   * A state it started, by the name it is declared under and the key where it is one of many, as the shape says it
+   * starts: its handle is that state's.
+   */
+  readonly child: ChildOf<S>
 }
 
-type AnyState = State<Shape, AnyEvent, Asks>
-type BoundTo<X> = X extends State<infer S, infer E, Asks> ? Bound<Shown<S>, E> : never
+/** What `useState` gives for a state the window runs by name. */
+export type BoundTo<X> = X extends State<infer S, infer E, Asks> ? Bound<Shown<S>, E, S> : never
 
 /** What every component reading one address shares: one box, told by one subscription for the whole system. */
 interface Boxes {
@@ -90,7 +87,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
   const bound = (system: System, state: ComputedRef<unknown>, refOf: () => string): Bound<unknown, AnyEvent> => ({
     state,
     send: (event) => system.send({ ref: refOf() }, event as never),
-    child: ((name: string, key?: string) => ({ ref: address(refOf(), name, key) })) as Child,
+    child: ((name: string, key?: string) => ({ ref: address(refOf(), name, key) })) as ChildOf<Shape>,
   })
 
   /** Reads a state the window runs, by name. It keeps the last it read through a stop, until the state runs again. */
@@ -99,9 +96,9 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
    * Reads a state another started. Given as a function, it is followed: when the handle it gives changes, as when a
    * prop does, this reads the other state from then on. It reads as nothing while that state is not running.
    */
-  function useState<S extends Shape, E extends AnyEvent>(
-    of: MaybeRefOrGetter<Handle<S, E>>,
-  ): Bound<Shown<S> | undefined, E>
+  function useState<S extends Shape, E extends AnyEvent, A extends Asks>(
+    of: MaybeRefOrGetter<Handle<S, E, A>>,
+  ): Bound<Shown<S> | undefined, E, S>
   function useState(source: string | MaybeRefOrGetter<{ readonly ref: string }>): Bound<unknown, AnyEvent> {
     const system = inject(SYSTEM)
     if (system === undefined) {

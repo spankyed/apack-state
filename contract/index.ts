@@ -176,9 +176,15 @@ export interface WorkScope extends Signalled {
   readonly progress: (update: unknown) => void
   /**
    * Asks a state of this system, or a peer of it that answers. The ask is given up when this work ends or is
-   * dropped. A peer nothing asks is `unavailable`, as a state nothing runs is.
+   * dropped. A peer nothing asks is `unavailable`, as a state nothing runs is. `progress` is handed each update the
+   * work that answers reports, in the order it reported them, until the ask ends.
    */
-  readonly ask: (to: string | Peer, name: string, args: unknown) => PromiseLike<Outcome>
+  readonly ask: (
+    to: string | Peer,
+    name: string,
+    args: unknown,
+    progress?: (update: unknown) => void,
+  ) => PromiseLike<Outcome>
 }
 
 /** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */

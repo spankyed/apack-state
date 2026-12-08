@@ -91,9 +91,17 @@ export interface Outside {
   /**
    * Work asks a peer, with the step that launched the work. `done` is told how it ended, and what is told after
    * the first is not heard. What it gives says whoever asked has gone, which is said once and only of an ask
-   * `done` was not told of. Without it, a peer that is asked is `unavailable`.
+   * `done` was not told of. Without it, a peer that is asked is `unavailable`. `progress` is handed what the work
+   * that answers reports, until the ask ends.
    */
-  readonly ask?: (peer: string, name: string, args: unknown, done: (outcome: Outcome) => void, tie: Tie) => () => void
+  readonly ask?: (
+    peer: string,
+    name: string,
+    args: unknown,
+    done: (outcome: Outcome) => void,
+    tie: Tie,
+    progress: (updates: readonly unknown[]) => void,
+  ) => () => void
   /** Follows a view of the store, handing its rows to `rows` each time it has them. It gives a way to stop. */
   readonly view?: (feature: string, view: string, args: unknown, rows: (rows: unknown) => void) => () => void
   readonly defect?: (defect: { readonly message: string; readonly ref?: string; readonly error?: unknown }) => void
@@ -404,7 +412,14 @@ export const host = (ports: Ports): Host => {
   const ended = (message: string): Outcome => ({ ok: false, failure: { kind: 'abandoned', message } })
 
   /** Work asks a peer. The ask is the work's: it is given up when the work ends, is dropped, or the gate closes. */
-  const far = (work: number, to: unknown, what: string, args: unknown, step: number): Promise<Outcome> => {
+  const far = (
+    work: number,
+    to: unknown,
+    what: string,
+    args: unknown,
+    step: number,
+    progress: (updates: readonly unknown[]) => void,
+  ): Promise<Outcome> => {
     const peer = to === null || typeof to !== 'object' ? undefined : (to as { readonly peer?: unknown }).peer
     if (typeof peer !== 'string') throw new Error(`work ${work}: what it asked is neither a name nor a peer`)
     return new Promise((resolve) => {
@@ -433,7 +448,12 @@ export const host = (ports: Ports): Host => {
         if (gone !== undefined) safe('ask', gone)
       }
       asked.add(giveUp)
-      const gave = safe('ask', () => ({ gone: asks(peer, what, args, end, Object.freeze({ system: name, step })) }))
+      const told = (updates: readonly unknown[]): void => {
+        if (asked.has(giveUp)) progress(updates)
+      }
+      const gave = safe('ask', () => ({
+        gone: asks(peer, what, args, end, Object.freeze({ system: name, step }), told),
+      }))
       if (gave === undefined) {
         end({ ok: false, failure: { kind: 'unavailable', message: `${peer} could not be asked` } })
         return
@@ -477,8 +497,13 @@ export const host = (ports: Ports): Host => {
               progress: (update) => {
                 if (live.has(work)) send({ kind: 'progress', work, updates: [update] })
               },
-              ask: (to, ask, args) => {
-                if (typeof to !== 'string') return far(work, to, ask, args, step)
+              ask: (to, ask, args, progress) => {
+                /** What the answer reports, handed on one update at a time while the work is live. */
+                const told = (updates: readonly unknown[]): void => {
+                  if (progress === undefined || !live.has(work)) return
+                  for (const update of updates) progress(update)
+                }
+                if (typeof to !== 'string') return far(work, to, ask, args, step, told)
                 return new Promise((resolve) => {
                   let from = `work ${work} ask ${++asked}`
                   // A name the host makes is one no open ask has
@@ -487,7 +512,7 @@ export const host = (ports: Ports): Host => {
                     resolve({ ok: false, failure: { kind: closed, message: 'the system has stopped' } })
                     return
                   }
-                  open.set(from, { resolve })
+                  open.set(from, { resolve, progress: told })
                   send({ kind: 'ask', to, name: ask, args, from, by: work })
                 })
               },

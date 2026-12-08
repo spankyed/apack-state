@@ -67,6 +67,7 @@ export const FAMILIES = {
   start: 'Starting from rows',
   pause: 'Pausing',
   schedule: 'Schedules',
+  door: 'The door',
 }
 
 // What most claims need: a case on every kernel from stage 1, and the kernel held to the reference at stage 4.
@@ -633,6 +634,62 @@ export const CLAIMS = [
     says: 'What one system sends another to tie their logs together carries no event, no ask’s arguments and no answer.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
     needs: HOSTED,
+  },
+
+  // ---- The door ----
+  {
+    id: 'door.load-asks',
+    says: 'A load may say what it asks and of whom, `load(to, ASK, { from?, each?, args?, progress?, done })`, and the door makes it the work that asks. What `args` makes is the ask’s arguments, and is required unless the ask takes nothing; `progress` is handed what the answer reports while it is worked out; `done` is handed how the ask ended, its answer or its refusal, typed by the ask. A name, or an ask, the net does not have is refused at compile time.',
+    from: 'legacy docs/api.md, loads; apack’s 23 loads, each of which asks another state',
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
+    id: 'door.draft-edits',
+    says: 'Wherever a handler gives a change it may give an edit of a draft instead, `{ data: (draft) => { … } }`, alone or with a move into a state that needs nothing given. The door copies the plain parts of the data, runs the edit and gives the kernel the fields it changed, each sharing every part the edit did not touch with the value it had, at any depth and without the stack; what is not plain is held as it is. An edit that gives something back or removes a field fails its handler. A draft’s fields are typed writable, so what is read, which is not, is not assigned into one.',
+    from: `${API}, data`,
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
+    id: 'door.effect-held',
+    says: 'An `effect` is a hold the door declares on its state. It runs after the step that enters the state, with the data the state was entered with, a way to raise an event of the state’s own, a signal, and `onExit` and `defer` for what to undo. Leaving the state aborts the signal, then undoes what it set up, last first, the cleanup it gave first of all. One that throws is undone at once and is a defect, and one that gives what is no function is a defect. A step has no signal and defers nothing.',
+    from: `${API}, setup`,
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
+    id: 'door.work-defers',
+    says: 'Work is given `defer(fn)`: what it defers runs last first, and once, when the work ends or is dropped, whichever is first, and `defer` gives a way to take it back. A cleanup that throws fails the work, once every other has run.',
+    from: `${API}, work`,
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
+    id: 'door.entered-steps',
+    says: '`entered` is a step of its state’s own, run once the step that entered the state has handled what it had. It may change the state’s fields and move. It runs on every entry, and not for a state left before its turn came. `setup` moves nowhere.',
+    from: `${API}, setup`,
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
+    id: 'door.children-typed',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them, as the state the shape says and one for each key where it says `Each`. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and in a net gives an address told as that state. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, and so is what each reads.',
+    from: `${API}, starts`,
+    needs: TYPES,
+  },
+  {
+    id: 'door.names-one-way',
+    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, and a name that is both a state of the system and a peer of it is refused.',
+    from: 'apack’s 44 `tell({ peer }, …)` and 10 `broadcast` sites',
+    needs: TYPES,
+  },
+  {
+    id: 'door.matches',
+    says: '`Matches<T, C>` holds a state to a contract both ways: every event the contract names and no other but those it allows, with the same fields; every ask with the same arguments, answer, refusals and progress, and no other; and, where the contract says, what it reports and what it must be given. What does not match is said in a sentence naming each thing that differs. What is no state, a state that takes any event or answers any ask, and a contract of `any` or `never` are each said to be so, and never match. What the states a state starts report is no event of its contract.',
+    from: 'legacy type-tests/matches.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'door.package-types',
+    says: 'The package gives the types a program reads a state by: `ShapeOf`, `EventsOf` and `AsksOf`, each exactly what the state declares, `AnyState`, `StateContract`, `Read`, `HandleOf`, `ChildOf` and `BoundTo`.',
+    from: 'apack’s imports from the root entry',
+    needs: TYPES,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

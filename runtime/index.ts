@@ -2,7 +2,7 @@
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
 import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit } from '../contract/index.ts'
-import type { AskEnded, Asks, AskShape, DataAt, Paths, Shape, State } from '../door/index.ts'
+import type { AllStarts, AskEnded, Asks, AskShape, DataAt, Each, KeyOf, Paths, Shape, State } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
 export type { Clock, Store, Tie }
@@ -16,6 +16,28 @@ export interface Handle<S extends Shape = Shape, E extends AnyEvent = never, A e
   readonly ref: string
   readonly [HANDLE]?: { readonly shape: S; readonly takes: (event: E) => void; readonly asks: A }
 }
+
+/** The handle of a state a shape says is started: one of many, or the one, by what runs there. */
+export type HandleOf<T> =
+  T extends Each<infer X> ? HandleOf<X> : T extends State<infer S, infer E, infer A> ? Handle<S, E, A> : never
+
+/**
+ * Reaches a state another started, by the name it is declared under and the key where it is one of many. Where the
+ * shape of the state that started it says what it starts, it is one of those, and the handle is that state's; where
+ * it says nothing, it is any name, and the handle takes any event.
+ */
+export type ChildOf<S> = <K extends StartedName<S>>(name: K, ...key: ChildKey<S, K>) => ChildHandle<S, K>
+
+/** A name `S` says it starts a state under, or any name where it says nothing of what it starts. */
+export type StartedName<S> = [keyof AllStarts<S>] extends [never] ? string : keyof AllStarts<S> & string
+/** The key of the state started under `K`: one for each of many, none for the one, and either where nothing says. */
+export type ChildKey<S, K extends string> = [keyof AllStarts<S>] extends [never]
+  ? [key?: string]
+  : KeyOf<AllStarts<S>[K & keyof AllStarts<S>]>
+/** The handle of the state started under `K`: what the shape says runs there, or any state where it says nothing. */
+export type ChildHandle<S, K extends string> = [keyof AllStarts<S>] extends [never]
+  ? Handle<Shape, AnyEvent, Asks>
+  : HandleOf<AllStarts<S>[K & keyof AllStarts<S>]>
 
 /** What a reader is shown of a state: where it is, and the fields of the states on the way there. */
 export type Shown<S> = [Paths<S>] extends [never]
@@ -108,6 +130,15 @@ export interface System {
     state: State<S, E, A>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
+  /**
+   * The handle of a state another started, by the state that started it, the name it is declared under and its key
+   * where it is one of many. It is typed by what the starter's shape says it starts.
+   */
+  readonly child: <S extends Shape, E extends AnyEvent, A extends Asks, K extends StartedName<S>>(
+    of: Handle<S, E, A>,
+    name: K,
+    ...key: ChildKey<S, K>
+  ) => ChildHandle<S, K>
   /** The handle of a state another state started, by the address `child` gave it. */
   readonly at: <S extends Shape, E extends AnyEvent, A extends Asks>(
     ref: string,
@@ -201,14 +232,14 @@ export const runtime =
             return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })
         },
-        ask: (name, ask, args, done, tie) => {
+        ask: (name, ask, args, done, tie, progress) => {
           // A peer that is told never answers, and what answers is a system this one is joined to: the first
           const [port] = attached.keys()
           if (peers.has(name) || port === undefined) {
             done({ ok: false, failure: { kind: 'unavailable', message: `${name} is a peer nothing asks` } })
             return () => {}
           }
-          return port.ask(name, ask, args, () => {}, done, { origin: tie })
+          return port.ask(name, ask, args, progress, done, { origin: tie })
         },
         view: (feature, view, args, rows) => {
           if (options.views !== undefined) return options.views(feature, view, args, rows)
@@ -252,6 +283,7 @@ export const runtime =
         return { ref }
       },
       at: (ref) => ({ ref }),
+      child: ((of: Handle<Shape, never>, name: string, key?: string) => ({ ref: address(of.ref, name, key) })) as never,
       stop: (of) => h.stop(of?.ref),
       drain: h.drain,
       send: (to, event) => h.send(to.ref, event),

@@ -6,6 +6,7 @@ export {
   defined,
   given,
   isRefusal,
+  type Answered,
   type AnyEvent,
   type AskFailure,
   type Data,
@@ -19,18 +20,27 @@ export {
   prepared,
   state,
   stateIn,
+  type AllStarts,
+  type AnyState,
   type AnswerScope,
   type AnsweredWith,
   type AskEnded,
   type AskFailed,
   type AskShape,
   type Asks,
+  type AsksOf,
+  type Draft,
   type Dropped,
+  type Each,
+  type EffectScope,
+  type EventsOf,
   type Net,
+  type NetOptions,
   type Outcome,
   type PreparedWith,
   type Scope,
   type Shape,
+  type ShapeOf,
   type Started,
   type State,
   type Unanswered,
@@ -39,11 +49,13 @@ export {
 export {
   address,
   type Asking,
+  type ChildOf,
   type Clock,
   type Defect,
   type Ended,
   type Giving,
   type Handle,
+  type HandleOf,
   type Options,
   type Peer,
   type Port,
@@ -54,6 +66,19 @@ export {
   type Tie,
   type ViewHost,
 } from '../runtime/index.ts'
+
+export type { Matches, Read, StateContract } from './types.ts'
+
+/**
+ * Work that was given up before it finished: what a program throws, or tests for, where work it waits on was
+ * dropped. A signal that is aborted says so too, and this is what a program makes of it where it has to throw.
+ */
+export class Cancelled extends Error {
+  constructor(what: string) {
+    super(`${what} was cancelled before it finished`)
+    this.name = 'Cancelled'
+  }
+}
 
 /** Every state a path passes through: `a` and `a.b` for `a.b`. */
 type Through<A> = A extends `${infer H}.${infer T}` ? H | `${H}.${Through<T>}` : A
