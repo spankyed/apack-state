@@ -122,11 +122,11 @@ export interface Each<T extends AnyState> {
 /** Any state, as something another starts and a reader reads. */
 export type AnyState = State<Shape, AnyEvent, Asks>
 /** The shape a state was defined against. */
-export type ShapeOf<T> = T extends State<infer S, AnyEvent, Asks> ? S : never
+export type ShapeOf<T> = T extends State<infer S, AnyEvent, Asks, unknown> ? S : never
 /** The events a state takes. */
-export type EventsOf<T> = T extends State<Shape, infer E, Asks> ? E : never
+export type EventsOf<T> = T extends State<Shape, infer E, Asks, unknown> ? E : never
 /** The asks a state answers. */
-export type AsksOf<T> = T extends State<Shape, AnyEvent, infer A> ? A : never
+export type AsksOf<T> = T extends State<Shape, AnyEvent, infer A, unknown> ? A : never
 
 // ---- What a state can reach ----
 
@@ -316,23 +316,21 @@ type SeenIn<T, Seen> = true extends (
 type UndeclaredStarted<T, P extends string = '', Seen = never> = {
   [K in keyof T & string]: StartedState<T[K]> extends infer X
     ? | UndeclaredIn<AsksOf<X>, `${P}${K}.`>
+      | `${P}${K}.${RefusedOf<X>}`
       | (SeenIn<ShapeOf<X>, Seen> extends true
           ? never
           : UndeclaredStarted<AllStarts<ShapeOf<X>>, `${P}${K}.`, Seen | ShapeOf<X>>)
     : never
 }[keyof T & string]
 /**
- * What a definition `D` says it starts, wherever in it, as the states its `starts` built: what its shape may not say,
- * where the shape says nothing of what it starts.
+ * What a definition `D` says it starts, wherever in it, as the states its `starts` built, each carrying what it is
+ * refused for: what its shape may not say, where the shape says nothing of what it starts.
  */
 type DefinedStarts<D> =
   | (D extends { readonly starts: (...given: never) => infer B }
-      ? { readonly [K in keyof B]: B[K] extends BuiltStart<infer C> ? C : never }
+      ? { readonly [K in keyof B]: B[K] extends BuiltStart<infer C, infer R> ? Refusing<StartedState<C>, R> : never }
       : never)
   | (D extends { readonly states: infer T } ? { [K in keyof T]: DefinedStarts<T[K]> }[keyof T] : never)
-/** The names `UndeclaredStarted` gives of each table of starts a definition `D` built. */
-type UndeclaredDefined<D, Seen> =
-  DefinedStarts<D> extends infer T ? (T extends unknown ? UndeclaredStarted<T, '', Seen> : never) : never
 /** The asks a state of a net or a peer of it answers: none where it says none. */
 type AsksIn<T> = T extends { readonly asks?: infer A } ? A : None
 /** Every name a net declares an ask or a view under whose arguments are `undefined` or `void` alone. */
@@ -353,11 +351,42 @@ export type NetArgsDeclared<N extends Net> = NamedForFix<UndeclaredInNet<N>>
  * that no definition has, holding each ask or view that does. They are refused wherever they are declared: the asks
  * the state answers (`A`), those of each state its shape says it starts (`S`) or its definition starts (`D`), where its
  * shape says nothing of it, and those they start in turn however deep, and those of each state and peer of its net,
- * with its views (`N`). `unknown` where none does, and where they are not yet known (`HeldToFix`).
+ * with its views (`N`), and those a state `state` or `stateIn` made carries (`R`). `unknown` where none does, and where
+ * they are not yet known (`HeldToFix`).
  */
-export type ArgsDeclared<S, A, N extends Net = never, D = {}> = NamedForFix<
-  UndeclaredIn<A> | UndeclaredStarted<AllStarts<S>, '', S> | UndeclaredDefined<D, S> | UndeclaredInNet<N>
+export type ArgsDeclared<S, A, N extends Net = never, D = {}, R = never> = NamedForFix<
+  UndeclaredNames<S, A, N, D> | Extract<R, string>
 >
+/** The names `ArgsDeclared` refuses a definition for, which what `state` and `stateIn` make carries (`State`'s `R`). */
+export type UndeclaredNames<S, A, N extends Net = never, D = {}> = UndeclaredWith<S, A, N, DefinedStarts<D>>
+/**
+ * The names a definition of shape `S`, asks `A` and net `N`, that built the tables of starts `B`, is refused for, or
+ * `true` where there are none: what `RefusedFor` reads once `A` and `N` are known, under a name of its own, so that
+ * where what it reads still hangs on a type parameter, a declaration can write it.
+ */
+export type ArgsRefused<S, A, N extends Net, B> = [UndeclaredWith<S, A, N, B>] extends [never]
+  ? true
+  : UndeclaredWith<S, A, N, B>
+/** The names `UndeclaredNames` gives, of the tables of starts `B` a definition built. */
+type UndeclaredWith<S, A, N extends Net, B> =
+  | UndeclaredIn<A>
+  | UndeclaredStarted<AllStarts<S>, '', S>
+  | (B extends unknown ? UndeclaredStarted<B, '', S> : never)
+  | UndeclaredInNet<N>
+/**
+ * What `state` and `stateIn` make carries as `State`'s `R`: the names `UndeclaredNames` gives, or `true` where it gives
+ * none. It is read for each of `A` and `N` as it is known, so where either is a type parameter it is read again over
+ * that parameter's constraint, which declares no such arguments, and a state made generic widens as one written by
+ * hand does. A shape that is a type parameter needs no reading of its own: what is read of it is read over its
+ * constraint already.
+ */
+export type RefusedFor<S, A, N extends Net = never, B = never> = A extends unknown
+  ? [N] extends [never]
+    ? ArgsRefused<S, A, never, B>
+    : N extends unknown
+      ? ArgsRefused<S, A, N, B>
+      : never
+  : never
 /**
  * What work's `ask` is given after the name: the ask's arguments, which may be left out where it takes nothing, and
  * a progress. What is written is a value of them, so `undefined` is written only where they take it.
@@ -1164,8 +1193,9 @@ type Start<
   CA extends Asks,
   Given extends unknown[],
   Gives,
+  CR = never,
 > = {
-  readonly state: [Reported<CS>] extends [I] ? State<CS, CE, CA> : never
+  readonly state: [Reported<CS>] extends [I] ? State<CS, CE, CA, CR> : never
 } & (keyof Entering<CS> extends never
   ? { readonly args?: (this: void, ...given: Given) => Gives & Only<Gives, None> }
   : { readonly args: (this: void, ...given: Given) => Gives & Only<Gives, Entering<CS>> })
@@ -1175,9 +1205,12 @@ declare const STARTS: unique symbol
  * An entry `start` made, carrying the state it starts and whether one runs for each key. A shape that says what its
  * state starts is held to it: the same state, one for each key where it says `Each`, and nothing else.
  */
-export interface BuiltStart<C> extends Built<'start'> {
+export interface BuiltStart<C, R = never> extends Built<'start'> {
   readonly [STARTS]: (started: C) => C
+  /** What the state it starts is refused for, beside it, so a shape that names the state without it still fits. */
+  readonly [CARRIED]?: R
 }
+declare const CARRIED: unique symbol
 
 /**
  * Each of `starts`, `follows` and `loads` takes, after its own, the fields given outright as `K`, the field it is
@@ -1192,9 +1225,10 @@ interface StartBuilder<R, H extends string, I extends AnyEvent> {
     K extends keyof DataAt<R, H> & string = never,
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
     From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    CR = never,
   >(
-    start: Asking<From, Many> & Start<I, CS, CE, CA, StartGiven<DataAt<R, H>, Many>, Gives>,
-  ): BuiltStart<[Many] extends [string] ? Each<State<CS, CE, CA>> : State<CS, CE, CA>>
+    start: Asking<From, Many> & Start<I, CS, CE, CA, StartGiven<DataAt<R, H>, Many>, Gives, CR>,
+  ): BuiltStart<[Many] extends [string] ? Each<State<CS, CE, CA>> : State<CS, CE, CA>, CR>
 }
 
 /**
@@ -1208,7 +1242,7 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
         this: void,
         start: StartBuilder<R, H, I>,
       ) => {
-        readonly [K in keyof StartsOf<S>]: BuiltStart<StartsOf<S>[K]>
+        readonly [K in keyof StartsOf<S>]: BuiltStart<StartsOf<S>[K], unknown>
       }
     }
 
@@ -1811,11 +1845,20 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
 
 /**
  * A definition a kernel starts, carrying what it was checked against. Only `state` makes one, so a state that is
- * started by another is one whose shape is known.
+ * started by another is one whose shape is known. It carries too the names of the asks and views it was refused for
+ * declaring arguments of `undefined` or `void` alone (`R`, `RefusedFor`), under the field named for the fix, which
+ * holds `true` where there are none: so taken as a state refused for nothing, `AnyState` or one written by hand, it is
+ * refused again, naming them.
  */
-export type State<S extends Shape, E extends AnyEvent, A extends Asks> = Def & {
+export type State<S extends Shape, E extends AnyEvent, A extends Asks, R = never> = Def & {
   readonly [TYPED]: readonly [S, E, A]
-}
+} & { readonly [W in NoArgs]?: Verdict<R> }
+/** What a state's refused slot holds: `true` where there are no `Names`, and otherwise them. */
+type Verdict<Names> = [Names] extends [never] ? true : Names
+/** The names a state is refused for, as what `state` or `stateIn` made it carries them. */
+type RefusedOf<T> = T extends { readonly [W in NoArgs]?: infer R } ? Extract<R, string> : never
+/** A state an entry `starts` built, as it carries `R`. */
+type Refusing<C, R> = C extends State<infer S, infer E, infer A> ? State<S, E, A, R> : C
 
 type Fn = (...given: unknown[]) => unknown
 type Table = Readonly<Record<string, unknown>>
@@ -2080,8 +2123,8 @@ export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<S, '', S, E, A, I>>(
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D>,
-  ): State<S, E, A> =>
-    define(byKind(forms(plain(def as Table)))) as State<S, E, A>
+  ): State<S, E, A, RefusedFor<S, A, never, DefinedStarts<D>>> =>
+    define(byKind(forms(plain(def as Table)))) as State<S, E, A, RefusedFor<S, A, never, DefinedStarts<D>>>
 
 // ---- A definition that says what it can reach ----
 
@@ -2247,7 +2290,7 @@ export const stateIn =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D>,
-  ): State<S, E, A> => {
+  ): State<S, E, A, RefusedFor<S, A, N, DefinedStarts<D>>> => {
     const [given] = options
     const made = byKind(forms(plain(def as Table)))
     // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
@@ -2255,7 +2298,7 @@ export const stateIn =
     const resolve = given?.resolve ?? ((name: string) => name)
     const state = define(naming(made, resolve, new Set(listed)))
     peersListed.set(state, Object.freeze(listed.map(resolve)))
-    return state as State<S, E, A>
+    return state as State<S, E, A, RefusedFor<S, A, N, DefinedStarts<D>>>
   }
 
 /** The peers each definition `stateIn` made names, as its system knows them. */

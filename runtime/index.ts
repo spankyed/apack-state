@@ -230,18 +230,18 @@ export interface System<N extends Net = never> {
    * state its shape starts, declare arguments of `undefined` or `void` alone, as one a generic definition was made
    * into, is refused here, with the fix.
    */
-  readonly start: <S extends Shape, E extends AnyEvent, A extends Asks>(
+  readonly start: <S extends Shape, E extends AnyEvent, A extends Asks, R = never>(
     this: NetArgsDeclared<N>,
     ref: string,
-    state: State<S, E, A> & ArgsDeclared<S, A>,
+    state: State<S, E, A, R> & ArgsDeclared<S, A, never, {}, R>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /** As `start`, for an owner a drain names. */
-  readonly startFor: <S extends Shape, E extends AnyEvent, A extends Asks>(
+  readonly startFor: <S extends Shape, E extends AnyEvent, A extends Asks, R = never>(
     this: NetArgsDeclared<N>,
     owner: string,
     ref: string,
-    state: State<S, E, A> & ArgsDeclared<S, A>,
+    state: State<S, E, A, R> & ArgsDeclared<S, A, never, {}, R>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /**

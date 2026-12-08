@@ -179,7 +179,7 @@ export type Matches<T, C extends StateContract> =
           ? 'value is not a State'
           : [T] extends [never]
             ? 'value is not a State'
-            : T extends State<infer S, infer E, infer A>
+            : T extends State<infer S, infer E, infer A, unknown>
               ? Untyped<S, E, A> extends true
                 ? 'state is untyped (AnyState or any events/asks)'
                 : [Mismatch<S, E, A, C>] extends [never]

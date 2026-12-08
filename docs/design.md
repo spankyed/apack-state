@@ -699,17 +699,34 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   are known, where what the definition made is started, where its asks are named, where a shape says it starts it, and
   in `Matches`. A net is refused where it is named, by each definition held to it and by `system<N>()`, and a system
   held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the net is named by the type
-  argument alone, the options may be left out, and a bound on `N` that named it would be one `N` is circular in. That
-  leaves three limits, each named where it is met. A function generic over a net is held to nothing, as any generic
-  definition is, so made with one it refuses nothing itself. A definition generic over what it starts, whose shape
-  says nothing of it, is held to nothing too, and what it makes is refused nowhere: a state's type carries its shape,
-  not what its `starts` built. A factory typed without `system`'s `this`, a binding or a parameter, makes a system of
-  such a net unrefused, since `this` is compared only where the target declares one; each of its members but `port` is
-  refused where it is used, called on the system or taken from it, so its first use is. Its `port` is not held: it is
-  the system as another reaches it, untyped by design, its `ask` taking arguments `unknown`, which are always written.
-  And a system is covariant in its net, so it is taken as a system of any net its own is assignable to, `Net` and no
-  net among them; where that net declares no such arguments, as those two do not, none of its members declares them,
-  and none is refused.
+  argument alone, the options may be left out, and a bound on `N` that named it would be one `N` is circular in. What
+  `state` and `stateIn` make carries the names it is refused for, under the same field, which holds `true` where there
+  are none (`State`'s `R`, read by `RefusedFor`). It is one mechanism, not a table of starts beside it: an entry
+  `starts` built carries what its state is refused for (`BuiltStart`), and what the definition built is read with it
+  (`DefinedStarts`), so a parent is refused for what a child it was given was made with, however its shape names the
+  child. A table of starts would say what was built; only the names make a refused state disagree with `AnyState` and
+  with any state written by hand, whose `R` is `never`. So widening hides nothing. Taken as any state, as one written
+  by hand, in a table of them or by a parameter of one, it is refused and the names are given. apack's registry of
+  pack systems is that table (`PackSystemLogic`, a `Record` of `AnyState`). Where the names hang on the state's own
+  asks, shape or net as a type parameter, they are read again over that parameter's constraint, which declares no such
+  arguments, so the state widens as one written by hand does. What is read is written under one name, `ArgsRefused`,
+  so a function that returns one still emits its declarations. That leaves these limits, each named where it is met.
+  - A function generic over a net is held to nothing, as any generic definition is, so made with one it refuses
+    nothing itself.
+  - A state made in a function generic over what it starts, where the parameter is not its own asks, shape or net
+    (a parent of a parameter), cannot be taken as any state there until the parameter is known: what it is refused
+    for is not read over a constraint it does not name. Started there, it is held to nothing until then, so such
+    code starts it rather than widening it, as apack's test support starts the state it is given.
+  - A state written by hand, a declared type or a cast, carries no names, since no value made it. It is refused
+    where it is started, and nowhere it is widened.
+  - A `starts` whose builder is typed `any` builds what carries nothing, as `any` checks nothing.
+  - A factory typed without `system`'s `this`, a binding or a parameter, makes a system of such a net unrefused,
+    since `this` is compared only where the target declares one. Each of its members but `port` is refused where
+    it is used, called on the system or taken from it, so its first use is. Its `port` is not held: it is the
+    system as another reaches it, untyped by design, its `ask` taking arguments `unknown`, which are always written.
+    And a system is covariant in its net, so it is taken as a system of any net its own is assignable to, `Net` and
+    no net among them; where that net declares no such arguments, as those two do not, none of its members declares
+    them, and none is refused.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each
