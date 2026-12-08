@@ -1,5 +1,5 @@
 // What a step's log says of where what it handled came from, and of what it sent.
-import { define, Refusal, type Handled } from '../contract/index.ts'
+import { awaits, define, Refusal, type Handled } from '../contract/index.ts'
 import { bench, logOf, only, type Case } from './bench.ts'
 import { equal } from './expect.ts'
 
@@ -71,7 +71,7 @@ export const log: readonly Case[] = [
 
   // holds: log.origin
   {
-    name: 'the origin an event or an ask is given is carried, frozen, by the entry of what takes it',
+    name: 'the origin an event or an ask is given is carried by the entry of what takes it, frozen if it is plain',
     run: (kernel) => {
       const state = define({
         initial: 'a',
@@ -81,7 +81,7 @@ export const log: readonly Case[] = [
       })
       const b = bench(kernel)
       b.start('s', state)
-      const origin = { system: 'window', step: 3 }
+      const origin = { system: 'window', step: 3, at: { path: ['a', 'b'] } }
       const out = b.step({ kind: 'event', to: 's', event: { type: 'GO' }, origin })
       const handled = logOf(out)?.handled ?? []
       equal(
@@ -92,7 +92,27 @@ export const log: readonly Case[] = [
         ],
         'an event’s, and not what its handler said',
       )
-      equal(Object.isFrozen(origin), true, 'frozen with the input')
+      equal(
+        [origin, origin.at, origin.at.path].map((one) => Object.isFrozen(one)),
+        [true, true, true],
+        'a plain one frozen through, as the input is',
+      )
+      // Anything else is opaque: carried as it was given, and never read, so a getter that throws is never called
+      class Tie {
+        get secret(): never {
+          throw new Error('an origin was read')
+        }
+      }
+      const opaque = [new Map([['k', 1]]), new Tie(), () => {}, Symbol('tie'), 10n]
+      const carried = opaque.map(
+        (one) => logOf(b.step({ kind: 'event', to: 's', event: { type: 'NEXT' }, origin: one }))?.handled[0],
+      )
+      equal(
+        carried.map((one, at) => [one?.outcome, one?.origin === opaque[at]]),
+        opaque.map(() => ['ok', true]),
+        'and any other value is carried as given, the same value',
+      )
+      equal(Object.isFrozen(opaque[0]), false, 'and left as it was')
       const asked = logOf(b.step({ kind: 'ask', to: 's', name: 'Q', args: 1, from: 'x', origin: 'tie' }))?.handled
       equal(asked?.[0]?.origin, 'tie', 'an ask’s')
       b.step({ kind: 'event', to: 's', event: { type: 'LATE' }, origin: 'kept' })
@@ -134,7 +154,7 @@ export const log: readonly Case[] = [
 
   // holds: log.sent
   {
-    name: 'a step’s log lists what it sent out and answered, in order, with no payload',
+    name: 'a step’s log lists what it sent out, answered and reported to askers, in order, with no payload',
     run: (kernel) => {
       const state = define({
         on: {
@@ -145,7 +165,12 @@ export const log: readonly Case[] = [
           },
           QUIET: () => {},
         },
-        answers: { OK: () => 'yes', NO: () => new Refusal('busy', 'later'), SLOW: { work: () => 0, done: () => 0 } },
+        answers: {
+          OK: () => 'yes',
+          NO: () => new Refusal('busy', 'later'),
+          SLOW: { work: () => 0, done: () => 0 },
+          LONG: () => awaits(() => 0),
+        },
       })
       const b = bench(kernel)
       b.start('s', state)
@@ -161,6 +186,12 @@ export const log: readonly Case[] = [
       equal(logOf(b.ask('s', 'NO', 'b', undefined))?.sent, [{ kind: 'answer', to: 'b', outcome: 'busy' }], 'a refusal')
       const slow = only(b.ask('s', 'SLOW', 'c', undefined), 'launch').work
       equal(logOf(b.settle(slow))?.sent, [{ kind: 'answer', to: 'c', outcome: 'ok' }], 'what an answer’s done answers')
+      const long = only(b.ask('s', 'LONG', 'd', undefined), 'launch').work
+      equal(
+        logOf(b.step({ kind: 'progress', work: long, updates: [{ secret: 1 }] }))?.sent,
+        [{ kind: 'progress', to: 'd', name: 'LONG' }],
+        'what an ask’s work reported, which leaves the system too, with its asker and the ask',
+      )
       equal(logOf(b.event('s', 'QUIET'))?.sent, [], 'and a step that sent nothing lists nothing')
     },
   },

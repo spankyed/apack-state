@@ -166,11 +166,13 @@ type Ask<N extends Net> = [N] extends [never]
         to: Single<K>,
         name: Q,
         args: Shaped<AsksOf<N, K>[Q]>['args'],
+        progress?: (updates: readonly ProgressOf<AsksOf<N, K>[Q]>[]) => void,
       ): PromiseLike<AskEnded<Shaped<AsksOf<N, K>[Q]>>>
       <K extends keyof N['peers'] & string, Q extends keyof AsksOfPeer<N, K> & string>(
         to: { readonly peer: Single<K> },
         name: Q,
         args: Shaped<AsksOfPeer<N, K>[Q]>['args'],
+        progress?: (updates: readonly ProgressOf<AsksOfPeer<N, K>[Q]>[]) => void,
       ): PromiseLike<AskEnded<Shaped<AsksOfPeer<N, K>[Q]>>>
       /**
        * A state this one started answers what its definition says, which its address does not carry: its answer is
@@ -180,6 +182,7 @@ type Ask<N extends Net> = [N] extends [never]
         to: Started<unknown>,
         name: string,
         args: unknown,
+        progress?: (updates: readonly unknown[]) => void,
       ): PromiseLike<
         { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly failure: AskFailure }
       >
@@ -385,13 +388,16 @@ interface Awaiter<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q
 
 /**
  * Whether an ask `K` of a table `A` may answer for one of the shape `Q`: it takes `Q`'s args, answers within `Q`'s
- * answer and refuses only as `Q` may. `unknown` where it may, `never` where it may not.
+ * answer, refuses only as `Q` may and reports only what `Q` may, since what it reports is reported as `Q`'s.
+ * `unknown` where it may, `never` where it may not.
  */
 type Fits<A, K extends string, Q extends AskShape> = K extends keyof A
   ? [Q['args']] extends [Shaped<A[K]>['args']]
     ? [Shaped<A[K]>['answer']] extends [Q['answer']]
       ? [Refuses<Shaped<A[K]>>] extends [Refuses<Q>]
-        ? unknown
+        ? [ProgressOf<Shaped<A[K]>>] extends [ProgressOf<Q>]
+          ? unknown
+          : never
         : never
       : never
     : never
@@ -894,8 +900,12 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
           throw error
         }
       }
-      const ask = (to: unknown, name: string, args: unknown): PromiseLike<unknown> =>
-        scope.ask(whom(to, named), name, args)
+      const ask = (
+        to: unknown,
+        name: string,
+        args: unknown,
+        progress?: (updates: readonly unknown[]) => void,
+      ): PromiseLike<unknown> => scope.ask(whom(to, named), name, args, progress)
       const failing = <T>(gave: T): T => {
         if (refused !== undefined) throw refused.error
         return gave

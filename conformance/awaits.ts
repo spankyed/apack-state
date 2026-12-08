@@ -14,11 +14,18 @@ import { equal } from './expect.ts'
 /** What a case's ask gives: nothing here waits for it, and the kernel never reads it. */
 const unanswered = undefined as unknown as PromiseLike<Outcome>
 
-/** What the runtime does with a launch: calls its work with its input, here with a scope whose ask is `ask`. */
-const call = (launch: Extract<Output, { kind: 'launch' }>, ask?: WorkScope['ask']): unknown =>
+/**
+ * What the runtime does with a launch: calls its work with its input, here with a scope whose ask is `ask` and whose
+ * progress is `progress`.
+ */
+const call = (
+  launch: Extract<Output, { kind: 'launch' }>,
+  ask?: WorkScope['ask'],
+  progress?: WorkScope['progress'],
+): unknown =>
   launch.fn(launch.input, {
     signal: { aborted: false },
-    progress: () => {},
+    progress: progress ?? (() => {}),
     ask: ask ?? (() => unanswered),
   })
 
@@ -172,7 +179,7 @@ export const awaiting: readonly Case[] = [
       b.step({ kind: 'progress', work: launch.work, updates: ['half'] })
       equal(
         of(b.all, 'progress').at(-1),
-        { kind: 'progress', to: 'p', updates: ['half'] },
+        { kind: 'progress', to: 'p', name: 'PLAIN', updates: ['half'] },
         'its progress goes to the asker',
       )
       const stopped = b.stop('s')
@@ -232,6 +239,46 @@ export const awaiting: readonly Case[] = [
         [false, 0, 'threw'],
         'what is neither an address nor a peer is refused',
       )
+    },
+  },
+
+  // holds: answer.forward-progress
+  {
+    name: 'what is reported to an ask that was forwarded is reported to whoever asked it, in order',
+    run: (kernel) => {
+      const state = define({
+        answers: {
+          GET: (_args, { forward }) => forward('other'),
+          PEER: (_args, { forward }) => forward({ peer: 'far' }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      for (const [name, asker] of [
+        ['GET', 'a'],
+        ['PEER', 'b'],
+      ] as const) {
+        const launch = only(b.ask('s', name, asker, 1), 'launch')
+        const reported: unknown[] = []
+        let other: ((updates: readonly unknown[]) => void) | undefined
+        call(
+          launch,
+          (_to, _name, _args, progress) => {
+            other = progress
+            return unanswered
+          },
+          (update) => void reported.push(update),
+        )
+        other?.(['a quarter', 'half'])
+        other?.(['most'])
+        equal(reported, ['a quarter', 'half', 'most'], `${name}: its work reports what the other reports, in order`)
+        for (const update of reported) b.step({ kind: 'progress', work: launch.work, updates: [update] })
+        equal(
+          of(b.all, 'progress').filter((output) => output.to === asker),
+          reported.map((update) => ({ kind: 'progress', to: asker, name, updates: [update] })),
+          `${name}: and each reaches whoever asked this one`,
+        )
+      }
     },
   },
 ]

@@ -9,7 +9,7 @@
 // A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/differential/kernel.test.mjs` runs that one again.
 import { deepStrictEqual, ok } from 'node:assert'
 import { test } from 'node:test'
-import { answered, awaits, define, defined, given, prepared } from '../../contract/index.ts'
+import { answered, awaits, define, defined, forwarding, given, prepared } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -691,7 +691,10 @@ const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overridi
 // How an answer may wait for work: as one function, with what follows it, and as another's answer
 // holds: answer.awaits
 // holds: answer.forward
+// holds: answer.forward-progress
 const AWAITS = ['awaits', 'awaits', 'awaits then', 'awaits bare', 'awaits failed', 'forward', 'forward']
+// The work every forward launches, by which a launch is known to be one
+const FORWARD = forwarding('s', 'GET', undefined).work
 // Whom an answer is forwarded to: a state, one under it, a peer, and by its place what is neither
 const FORWARDS = ['s', '1', 's/kid/k1', 's/solo', 'nope', { peer: 'window' }, 0, 2, 6]
 // Where a handler reads, from its own address: itself, under it, above it, beside it, and what is no address
@@ -1072,6 +1075,17 @@ const drawInput = (rng, flight, index) => {
     const work = flight.work.length > 0 && rng.chance(0.9) ? rng.pick(flight.work) : rng.below(60)
     const updates = []
     for (let count = rng.below(5); count > 0; count--) updates.push(drawTold(rng, either()))
+    // What the one a forwarded ask was asked of reports, handed on by the work the forward launched, as a runtime would
+    const forward = flight.forwards.get(work)
+    if (forward !== undefined && rng.chance(0.7)) {
+      const reported = []
+      forward.fn(forward.input, {
+        signal: { aborted: false },
+        progress: (update) => void reported.push(update),
+        ask: (_to, _name, _args, progress) => (progress?.(updates), new Promise(() => {})),
+      })
+      return { kind: 'progress', work, updates: reported }
+    }
     return { kind: 'progress', work, updates: rng.chance(0.2) ? Object.freeze(updates) : updates }
   }
   // holds: work.unhandled-failure-is-a-defect
@@ -1300,8 +1314,10 @@ const untouched = (body) => {
 
 const note = (flight, outputs) => {
   for (const output of outputs) {
-    if (output.kind === 'launch') flight.work.push(output.work)
-    else if (output.kind === 'acquire') flight.acquiring.push(output.hold)
+    if (output.kind === 'launch') {
+      flight.work.push(output.work)
+      if (output.fn === FORWARD) flight.forwards.set(output.work, output)
+    } else if (output.kind === 'acquire') flight.acquiring.push(output.hold)
     else if (output.kind === 'release') flight.releasing.push(output.hold)
     else if (output.kind === 'timer') flight.timers.push(output.timer)
     else if (output.kind === 'untimer') {
@@ -1426,6 +1442,7 @@ const sequence = (seed, seen) => {
     timers: [],
     untimed: [],
     follows: [],
+    forwards: new Map(),
     under: new Set(),
     tops: new Set(),
     used: [],

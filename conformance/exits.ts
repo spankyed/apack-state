@@ -226,6 +226,51 @@ export const exits: readonly Case[] = [
       )
     },
   },
+
+  // holds: handler.on-exit
+  {
+    name: 'what exits did in a move that is taken back is taken back with it, so they run once in what is kept',
+    run: (kernel) => {
+      const store = rows()
+      const state = define({
+        initial: 'a',
+        on: { GO: () => ({ at: 'b' }), ELSEWHERE: () => ({ at: 'c' }) },
+        states: {
+          a: {
+            exit: ({ tell }) => {
+              tell({ peer: 'outside' }, { type: 'EXITED' })
+              store.put('exited', true)
+            },
+            setup: ({ onExit }) =>
+              onExit(({ tell }) => {
+                tell({ peer: 'outside' }, { type: 'CLEANED' })
+                store.put('cleaned', true)
+              }),
+          },
+          b: {
+            setup: () => {
+              throw new Error('b cannot be entered')
+            },
+          },
+          c: {},
+        },
+      })
+      const b = bench(kernel, { unit: store.unit })
+      b.start('s', state)
+      const refused = b.event('s', 'GO')
+      equal(
+        [of(refused, 'send'), store.all(), b.read('s')?.at, of(refused, 'defect').length],
+        [[], {}, 'a', 1],
+        'a move whose entering fails sends nothing its exits told and keeps no row they wrote',
+      )
+      const moved = b.event('s', 'ELSEWHERE')
+      equal(
+        [of(moved, 'send').map((send) => send.event.type), store.all(), b.read('s')?.at],
+        [['EXITED', 'CLEANED'], { exited: true, cleaned: true }, 'c'],
+        'and the move that is kept runs them once',
+      )
+    },
+  },
 ]
 
 const NAMES = ['writes', 'returns', 'arms', 'disarms', 'reloads', 'gives', 'throws', 'tells']

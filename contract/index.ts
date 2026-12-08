@@ -206,9 +206,15 @@ export interface WorkScope extends Signalled {
   readonly progress: (update: unknown) => void
   /**
    * Asks a state of this system, or a peer of it that answers. The ask is given up when this work ends or is
-   * dropped. A peer nothing asks is `unavailable`, as a state nothing runs is.
+   * dropped. A peer nothing asks is `unavailable`, as a state nothing runs is. `progress` is handed what the
+   * answering work reports, in the order it was reported, until the ask has ended.
    */
-  readonly ask: (to: string | Peer, name: string, args: unknown) => PromiseLike<Outcome>
+  readonly ask: (
+    to: string | Peer,
+    name: string,
+    args: unknown,
+    progress?: (updates: readonly unknown[]) => void,
+  ) => PromiseLike<Outcome>
 }
 
 /** Work: a value in, a value out, a promise of one, or a throw. It is never called by a kernel. */
@@ -263,10 +269,12 @@ interface Forwarded {
   readonly args: unknown
 }
 
-/** The work a forward launches: it asks, and gives the outcome. */
+/** The work a forward launches: it asks, reports what the other reports as its own, and gives the outcome. */
 const FORWARD: Work = (input, scope) => {
   const { to, name, args } = input as Forwarded
-  return scope.ask(to, name, args)
+  return scope.ask(to, name, args, (updates) => {
+    for (const update of updates) scope.progress(update)
+  })
 }
 
 /** What a forward answers with: the value of the outcome, or a refusal of the kind it was refused as. */
@@ -640,10 +648,10 @@ export interface Handled {
 
 /** Something a step sent out of the system: never a payload. */
 export interface Sent {
-  readonly kind: 'send' | 'answer'
+  readonly kind: 'send' | 'answer' | 'progress'
   /** The peer, or the asker's token. */
   readonly to: string
-  /** What a send's event is. */
+  /** What a send's event is, or the ask progress is reported to. */
   readonly name?: string
   /** How an answer went: `ok`, or the kind of its failure. */
   readonly outcome?: string
@@ -667,7 +675,7 @@ export interface StepLog {
   readonly changed: Readonly<Record<string, Changed>>
   /** How many outputs of each kind the step made. */
   readonly left: Readonly<Record<string, number>>
-  /** What it sends to peers and answers, in the order of its outputs. */
+  /** What it sends to peers, answers and reports to askers, in the order of its outputs. */
   readonly sent: readonly Sent[]
 }
 
@@ -714,8 +722,8 @@ export type Output =
   | { readonly kind: 'untimer'; readonly timer: number }
   | { readonly kind: 'send'; readonly peer: string; readonly event: AnyEvent }
   | { readonly kind: 'answer'; readonly to: string; readonly outcome: Outcome }
-  /** What the work of an ask reported, for whoever asked. */
-  | { readonly kind: 'progress'; readonly to: string; readonly updates: readonly unknown[] }
+  /** What the work of the ask `name` reported, for whoever asked. */
+  | { readonly kind: 'progress'; readonly to: string; readonly name: string; readonly updates: readonly unknown[] }
   | {
       readonly kind: 'defect'
       readonly message: string
@@ -848,4 +856,10 @@ export interface Kernel {
    * not get to begin is not in flight: it was reported with the halt, and the next step begins it.
    */
   idle(config: Config): boolean
+  /**
+   * How much the configuration keeps: one for each field of each plain object, each place of each list and each entry
+   * of each table it reaches, each counted once. A definition, a function and a value that is not plain count
+   * nothing. It is a measure for holding what is kept to what is live, so two kernels need not measure alike.
+   */
+  size(config: Config): number
 }

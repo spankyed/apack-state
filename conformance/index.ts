@@ -12,6 +12,7 @@ import { gate } from './gate.ts'
 import { handlers } from './handlers.ts'
 import { held } from './held.ts'
 import { host } from './host.ts'
+import { kept } from './kept.ts'
 import { log } from './log.ts'
 import { observed } from './observed.ts'
 import { path } from './path.ts'
@@ -43,5 +44,6 @@ export const cases: readonly Case[] = [
   ...drain,
   ...exits,
   ...awaiting,
+  ...kept,
   ...log,
 ]

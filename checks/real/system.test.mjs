@@ -201,6 +201,51 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  // holds: answer.forward-progress
+  test(`${name}: what is reported to a forwarded ask reaches whoever asked it, from a state or a peer`, async (t) => {
+    const here = on(t, kernel)
+    const there = on(t, kernel)
+    here.sys.attach(there.sys.port)
+    /** Work that reports twice and then answers. */
+    const slow = (answer, name) =>
+      answer(name, {
+        work: async (_input, { progress }) => {
+          progress('half')
+          await sleep(5)
+          progress('all')
+          await sleep(5)
+          return 'saved'
+        },
+        done: (outcome) => (outcome.ok ? outcome.value : 'failed'),
+      })
+    const far = state()({
+      data: {},
+      answers: (answer) => ({ HERE: slow(answer, 'HERE'), THERE: slow(answer, 'THERE') }),
+    })
+    here.sys.start('far', far)
+    there.sys.start('far', far)
+    const near = here.sys.start(
+      'near',
+      state()({
+        data: {},
+        answers: {
+          HERE: (_args, { forward }) => forward('far'),
+          THERE: (_args, { forward }) => forward({ peer: 'far' }),
+        },
+      }),
+    )
+    for (const name of ['HERE', 'THERE']) {
+      const got = []
+      const outcome = await here.sys.ask(near, name, undefined, (updates) => void got.push(...updates)).outcome
+      equal(
+        [outcome, got],
+        [{ ok: true, value: 'saved' }, ['half', 'all']],
+        `${name}: each update, in order, then the answer`,
+      )
+    }
+    equal([here.defects, there.defects], [[], []], 'with no defect')
+  })
+
   // holds: host.callbacks-contained
   // holds: publish.reentry-waits
   test(`${name}: a callback that throws ends nothing early, and what one sends waits for the step to have left`, async (t) => {

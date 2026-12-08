@@ -277,6 +277,8 @@ type Pack = {
     picky: { events: never; asks: { GET: { args: { by: 1 }; answer: number } } }
     rude: { events: never; asks: { GET: { args: { by: number }; answer: number; refuses: 'missing' | 'other' } } }
     quiet: { events: never }
+    slow: { events: never; asks: { SAVE: { args: { text: string }; answer: boolean; progress: { done: number } } } }
+    chatty: { events: never; asks: { GET: { args: { by: number }; answer: 1; progress: string } } }
   }
   peers: {
     backend: { events: never; asks: { GET: { args: { by: number }; answer: number } } }
@@ -308,12 +310,43 @@ export const forwarding = [
         void forward('quiet')
         // @ts-expect-error a name the net does not have
         void forward('nobody')
+        // @ts-expect-error one that reports what this ask does not, which forwarding would report as this ask's
+        void forward('chatty')
         // @ts-expect-error a peer whose answer is another
         void forward({ peer: 'wrong' })
         return forward('store')
       },
       // @ts-expect-error what a state answers under this name is not this ask's answer
       SAVE: (_args, { forward }) => forward('store'),
+    },
+  }),
+]
+
+// holds: answer.forward-progress
+export const passing = [
+  // What the other reports is reported again as this ask's, which is what forwarding does in one line
+  inNet({ ...base, answers: { SAVE: (_args, { forward }) => forward('slow') } }),
+  inNet({
+    ...base,
+    answers: {
+      SAVE: (args, { awaits }) =>
+        awaits(async ({ ask, progress }) => {
+          const ended = await ask('slow', 'SAVE', args, (updates) => {
+            for (const update of updates) progress(update)
+          })
+          return ended.ok ? ended.value : false
+        }),
+    },
+  }),
+  inNet({
+    ...base,
+    answers: {
+      SAVE: (args, { awaits }) =>
+        awaits(async ({ ask }) => {
+          // @ts-expect-error what is reported is of the type the ask declares
+          const ended = await ask('slow', 'SAVE', args, (updates) => updates.map((update) => update.percent))
+          return ended.ok ? ended.value : false
+        }),
     },
   }),
 ]

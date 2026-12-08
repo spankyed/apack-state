@@ -1168,11 +1168,14 @@ const run = (
     handled: w.handled.length,
   }
   const moves = w.cfg.running[record.ref]?.moves
-  // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed
+  // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed, and
+  // nor is one that returns without running the handler at all
   const thrown: { error?: unknown } = {}
   let threw = false
+  let ran = false
   try {
     w.unit(() => {
+      ran = true
       try {
         body()
       } catch (error) {
@@ -1183,6 +1186,10 @@ const run = (
     })
   } catch (error) {
     if (!threw) thrown.error = error
+    threw = true
+  }
+  if (!ran && !threw) {
+    thrown.error = new Error('the store’s unit returned without running the handler')
     threw = true
   }
   if (threw) {
@@ -1560,7 +1567,7 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
   const work = flying()
   if (work === undefined) return
   if (work.kind === 'answer') {
-    if (work.from !== undefined) w.out.push({ kind: 'progress', to: work.from, updates })
+    if (work.from !== undefined) w.out.push({ kind: 'progress', to: work.from, name: work.name, updates })
     return
   }
   for (const [at, update] of updates.entries()) {
@@ -2170,7 +2177,8 @@ const checkInvariants = (w: Working, refs: readonly string[]): void => {
 }
 
 const finish = (w: Working, before: Config): Stepped => {
-  if (w.handled.length === 0) {
+  // An input that ran no handler is no step, unless it handed an asker progress, which leaves the system
+  if (w.handled.length === 0 && !w.out.some((output) => output.kind === 'progress')) {
     return { config: w.cfg === open(before) ? before : close(w.cfg), outputs: w.out }
   }
   const changed: Record<string, Changed> = Object.create(null)
@@ -2193,6 +2201,7 @@ const finish = (w: Working, before: Config): Stepped => {
     if (output.kind === 'send') sent.push({ kind: 'send', to: output.peer, name: output.event.type })
     if (output.kind === 'answer')
       sent.push({ kind: 'answer', to: output.to, outcome: output.outcome.ok ? 'ok' : output.outcome.failure.kind })
+    else if (output.kind === 'progress') sent.push({ kind: 'progress', to: output.to, name: output.name })
   }
   outputs.push({
     kind: 'log',
@@ -2449,6 +2458,19 @@ const snapshot = (config: Config): Readonly<Record<string, Value>> => {
 }
 
 /** The reference kernel. */
+/** How much a value keeps: each field of each plain object and each place of each list it reaches, once. */
+const sizeOf = (value: unknown, seen: Set<object>): number => {
+  if (value === null || typeof value !== 'object' || seen.has(value) || defined(value) || !plain(value)) return 0
+  seen.add(value)
+  let size = 0
+  for (const key of Reflect.ownKeys(value)) {
+    if (key === 'length' && Array.isArray(value)) continue
+    const field = Reflect.getOwnPropertyDescriptor(value, key)
+    size += 1 + (field !== undefined && 'value' in field ? sizeOf(field.value, seen) : 0)
+  }
+  return size
+}
+
 export const reference: Kernel = {
   gate,
   create,
@@ -2463,4 +2485,5 @@ export const reference: Kernel = {
     // A stop that is not finished is owed work or a release, so it needs no clause of its own
     return cfg.work.length === 0 && cfg.holds.every((hold) => hold.status === 'held')
   },
+  size: (config) => sizeOf(config, new Set()),
 }

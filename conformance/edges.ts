@@ -1,7 +1,9 @@
 // The edges of the contract: what a kernel does with a scope kept past its handler, a value that is not plain, a
-// definition that is not one, a limit that is no count, a time that is no number and a unit that keeps a throw.
+// definition that is not one, a limit that is no count, a time that is no number and a unit that keeps a throw
+// or never runs what it was given.
 import {
   answered,
+  awaits,
   define,
   given,
   prepared,
@@ -1323,6 +1325,43 @@ export const edges: readonly Case[] = [
         [logOf(started)?.handled[0]?.outcome, failing.read('s')],
         ['threw', undefined],
         'and a unit that throws by itself leaves nothing of the handler it ran',
+      )
+
+      // A unit that returns without running the handler fails it, as one that threw
+      let skip = false
+      const skipping = bench(kernel, { unit: <T>(run: () => T): T => (skip ? (undefined as T) : store.unit(run)) })
+      skipping.start(
+        's',
+        define({
+          data: { n: 0 },
+          on: { MORE: () => ({ data: { n: 1 } }) },
+          answers: {
+            Q: () =>
+              awaits(
+                () => 0,
+                () => 'then',
+              ),
+          },
+        }),
+      )
+      skip = true
+      const skipped = skipping.event('s', 'MORE')
+      equal(
+        [logOf(skipped)?.handled, skipping.read('s')?.data, of(skipped, 'defect').length],
+        [[{ ref: 's', kind: 'event', name: 'MORE', outcome: 'threw' }], { n: 0 }, 1],
+        'and a unit that never runs the handler fails it, as a defect, with nothing of it kept',
+      )
+      ok(
+        of(skipped, 'defect')[0]?.message.includes('returned without running the handler'),
+        'and the defect says the unit did not run it',
+      )
+      skip = false
+      const launched = only(skipping.ask('s', 'Q', 'asker', undefined), 'launch').work
+      skip = true
+      equal(
+        answersTo(skipping.settle(launched, { ok: true, value: 0 }), 'asker').map((outcome) => outcome.ok),
+        [false],
+        'and an ask whose answer it never ran is answered all the same, as failed',
       )
     },
   },

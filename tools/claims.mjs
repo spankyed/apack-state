@@ -110,8 +110,14 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'step.keeps-what-is-live',
+    says: 'What a configuration keeps is bounded by what is live. A state entered and left any number of times, with what it gave `onExit`, the timers it set, the work it launched, what it kept, held and started, and the asks it answered, all settled, keeps no more once it is left than after it was left once, and no more than before it was entered. Each kernel says how much a configuration keeps (`size`).',
+    from: 'review of pull request 217',
+    needs: { conformance: 1 },
+  },
+  {
     id: 'step.whole-or-none',
-    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept.',
+    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept. The store’s unit is not believed: a handler fails as one that threw where the unit throws by itself, where it keeps the handler’s throw to itself, and where it returns without running the handler at all.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.1`,
     needs: BEHAVIOUR,
   },
@@ -123,7 +129,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.runaway-halts',
-    says: 'A step that would run more handlers than its budget is reported as a defect, once, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it has to handle is its own queue and each update of a batch of progress.',
+    says: 'A step that would run more handlers than its budget is reported as a defect, once, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it has to handle is its own queue and each update of a batch of progress. The budget is looked at before each of those handlers is begun, and never inside one: the exits a move runs count against it as handlers, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves, the exit of each state it leaves and what each was given `onExit`.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
     needs: BEHAVIOUR,
   },
@@ -192,13 +198,13 @@ export const CLAIMS = [
   },
   {
     id: 'handler.exit-changes-nothing',
-    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it.',
+    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. A leaving that is taken back, a move whose entering fails, has run its exits, and what they did is taken back with it: an exit does nothing outside the system.',
     from: 'core-kernel parity, item 5',
     needs: BEHAVIOUR,
   },
   {
     id: 'handler.on-exit',
-    says: 'What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once and drops it; a `setup` that gives one has a cleanup of its state as long as the state is active. What is not a function is refused.',
+    says: 'What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once in what is kept and drops it: a move that is taken back has run it, and takes back what it did, with the registration. A `setup` that gives one has a cleanup of its state as long as the state is active. What it is given is a step and does nothing outside the system; what is given back outside is a hold’s `release`, or an effect’s cleanup. What is not a function is refused.',
     from: 'core-kernel parity, item 5',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
@@ -338,7 +344,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.progress-in-order',
-    says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored.',
+    says: 'Progress from work is handed over in the order it was reported and before the work’s `done`, and progress reported after the work settled or was dropped is ignored. An answer’s is handed to its asker in a step that runs no handler.',
     from: `${GUARANTEES}, Atomicity and delivery`,
     needs: BEHAVIOUR,
   },
@@ -423,6 +429,12 @@ export const CLAIMS = [
     says: '`forward(to)` asks a state of this system or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address nor a peer is refused.',
     from: 'core-kernel parity, item 6',
     needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
+    id: 'answer.forward-progress',
+    says: 'What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes.',
+    from: 'core-kernel parity, item 6',
+    needs: { ...BEHAVIOUR, ...TYPES, real: 5 },
   },
 
   // ---- Postponement ----
@@ -690,7 +702,7 @@ export const CLAIMS = [
   },
   {
     id: 'log.origin',
-    says: 'An event or an ask may be given an `origin`, a plain value frozen with the input, and the entry of the handler that takes it carries it, kept or not; the runtime gives one where it has one, for what arrives from another system its tie.',
+    says: 'An event or an ask may be given an `origin`, and the entry of the handler that takes it carries it, kept or not; the runtime gives one where it has one, for what arrives from another system its tie. An origin is a value as an input is: a plain object or an array is frozen through with the input, and any other value is opaque, carried as it was given and never read.',
     from: 'core-kernel parity, item 7',
     needs: BEHAVIOUR,
   },
@@ -702,7 +714,7 @@ export const CLAIMS = [
   },
   {
     id: 'log.sent',
-    says: 'A step’s log lists what it sent out of the system, in the order of its outputs: each send with its peer and its event’s type, and each answer with its asker and `ok` or the kind it failed as, never a payload.',
+    says: 'A step’s log lists what it sent out of the system, in the order of its outputs: each send with its peer and its event’s type, each answer with its asker and `ok` or the kind it failed as, and each batch of progress handed to an asker with the asker and the ask’s name, never a payload. An input that hands an asker progress is a step for that, though it runs no handler.',
     from: 'core-kernel parity, item 7',
     needs: BEHAVIOUR,
   },

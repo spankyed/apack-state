@@ -541,4 +541,52 @@ export const step: readonly Case[] = [
       equal(answersTo(b.ask('s', 'GET', 'next'), 'next'), [{ ok: true, value: 1 }], 'and the next is answered')
     },
   },
+
+  // holds: step.runaway-halts
+  {
+    name: 'the exits a move runs count against the budget, which is looked at only before a handler is begun',
+    run: (kernel) => {
+      const ran: string[] = []
+      const cleanup = (name: string) => () => void ran.push(name)
+      const state = define({
+        initial: 'a',
+        on: {
+          GO: () => ({ at: 'b' }),
+          LOUD: (_event, { raise }) => {
+            raise({ type: 'AFTER' })
+            return { at: 'b' }
+          },
+          AFTER: () => void ran.push('after'),
+          BACK: () => ({ at: 'a' }),
+        },
+        states: {
+          a: {
+            exit: cleanup('exit'),
+            setup: ({ onExit }) => {
+              onExit(cleanup('one'))
+              onExit(cleanup('two'))
+              onExit(cleanup('three'))
+            },
+          },
+          b: {},
+        },
+      })
+      const b = bench(kernel, { limits: { budget: 3 } })
+      b.start('s', state)
+      const moved = b.event('s', 'GO')
+      equal(
+        [logOf(moved)?.status, logOf(moved)?.handled.length, ran, b.read('s')?.at],
+        ['committed', 5, ['exit', 'three', 'two', 'one'], 'b'],
+        'a move past the budget is not halted partway: each exit of what it leaves runs, as a handler',
+      )
+      b.event('s', 'BACK')
+      ran.length = 0
+      const loud = b.event('s', 'LOUD')
+      equal(
+        [logOf(loud)?.status, ran, of(loud, 'defect').length],
+        ['halted', ['exit', 'three', 'two', 'one'], 1],
+        'and once they have spent it, what the move said is not begun',
+      )
+    },
+  },
 ]
