@@ -21,7 +21,8 @@ type Pack = {
 }
 type S = { data: { n: number; rows: readonly string[] } }
 type E = { type: 'GO' }
-const define = stateIn<Pack>((name) => `pack/${name}`)<S, E>()
+const peers = { window: true, other: true, backend: true } as const
+const define = stateIn<Pack>({ resolve: (name) => `pack/${name}`, peers })<S, E>()
 const data = { n: 0, rows: [] } as const
 
 // holds: handler.net-checked
@@ -95,8 +96,11 @@ export const asking = [
           void ask({ peer: 'backend' }, 'READ', { path: 1 })
           // @ts-expect-error a peer that answers nothing
           void ask({ peer: 'window' }, 'READ', { path: 'a' })
-          // @ts-expect-error a peer is not asked as a state of this system
-          void ask('backend', 'READ', { path: 'a' })
+          // A peer is asked by its name, as a state of this system is
+          const named = await ask('backend', 'READ', { path: 'a' })
+          if (named.ok) named.value satisfies string
+          // @ts-expect-error what a peer answers is what it declares, asked by its name or as a peer
+          void ask('backend', 'READ', { path: 1 })
           // @ts-expect-error a state of this system is not asked as a peer
           void ask({ peer: 'notes' }, 'COUNT', { of: 'all' })
           const peer = Math.random() > 0.5 ? ('backend' as const) : ('window' as const)
@@ -219,7 +223,7 @@ export const sized = [
 // An address `child` gave may be kept, and told from a later handler
 type Keeps = { data: { kid: Started | null } }
 export const kept = [
-  stateIn<Pack>()<Keeps, { type: 'KEEP' } | { type: 'TELL' }>()({
+  stateIn<Pack>({ peers })<Keeps, { type: 'KEEP' } | { type: 'TELL' }>()({
     data: { kid: null },
     on: {
       KEEP: (_event, { child }) => ({ data: { kid: child('kid') } }),
@@ -231,7 +235,7 @@ export const kept = [
 ]
 
 // What a started state refuses as is read by its kind, which its address does not say
-export const refusedByAStarted = stateIn<Pack>()<Keeps, { type: 'KEEP' }>()({
+export const refusedByAStarted = stateIn<Pack>({ peers })<Keeps, { type: 'KEEP' }>()({
   data: { kid: null },
   loads: (load) => ({
     read: load({

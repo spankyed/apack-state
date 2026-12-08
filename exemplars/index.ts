@@ -1,8 +1,10 @@
 // Every exemplar: something apack needs, written the way apack would write it, with a run that says what it must do.
 import type { Kernel } from '../contract/index.ts'
+import { run as flowRuns } from './flow-runs.ts'
 import { run as listing } from './listing.ts'
 import { run as openFiles } from './open-files.ts'
 import { run as staging } from './staging.ts'
+import { run as surfaceData } from './surface-data.ts'
 import { run as tabs } from './tabs.ts'
 import { run as transaction } from './transaction.ts'
 
@@ -18,5 +20,12 @@ export const exemplars: readonly Exemplar[] = [
   { name: 'a write of a state’s own, with the next one postponed and none cancelled', run: transaction },
   { name: 'a read that a newer one replaces, with no handler cancelling it', run: listing },
   { name: 'a state for each open file, started and stopped by the list of them', run: tabs },
+  // holds: door.load-asks
+  { name: 'a surface loading what it shows by asking the state that holds it', run: surfaceData },
+  // holds: door.entered-steps
+  // holds: door.draft-edits
+  // holds: door.effect-held
+  // holds: door.work-defers
+  { name: 'flows run one at a time from a queue, each followed and locked while it runs', run: flowRuns },
   { name: 'a call for each file, one at a time, and a call that a newer one replaces', run: staging },
 ]

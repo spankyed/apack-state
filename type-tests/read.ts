@@ -385,7 +385,7 @@ type MaybeReaching = {
 }
 type Tagged = { data: { tags: string[] } }
 const tagged: Tagged['data'] = { tags: [] }
-const reaching = stateIn<Reaching>()<Tagged, { type: 'GO' }>()
+const reaching = stateIn<Reaching>({ peers: { window: true } })<Tagged, { type: 'GO' }>()
 declare const finder: Handle<Tagged, never, { FIND: { args: { tags: string[] }; answer: number } }>
 
 // holds: data.read-only-through
