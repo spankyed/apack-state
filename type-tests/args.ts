@@ -20,8 +20,8 @@ import {
   type StartedText,
   type State,
 } from '../door/index.ts'
-import { system, type Matches } from '../package/index.ts'
-import type { Handle, System } from '../runtime/index.ts'
+import { system, type Matches, type Options } from '../package/index.ts'
+import type { ChildAddress, Handle, System } from '../runtime/index.ts'
 
 type Same<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false
 type Check<T extends true> = T
@@ -549,7 +549,75 @@ export const generic = [
   // refuses nothing itself, as no generic definition does
   genericSystem<Nothing>(),
   genericSystem<Netted<Undef>>(),
+  // A parent a generic function made, of a child made with them, is refused where it is started, for an owner too;
+  // one of a child that declares none is not
+  // @ts-expect-error
+  sys.start('parent', parentOf(madeUndef)),
+  // @ts-expect-error
+  sys.startFor('owner', 'parentFor', parentOf(madeUndef)),
+  sys.start('goodParent', parentOf(genericAsks<Svc>())),
 ]
 export function genericSystem<N extends Net>(options?: {}) {
-  return options === undefined ? system<N>() : system<N>(options)
+  const made = options === undefined ? system<N>() : system<N>(options)
+  const { idle } = made
+  return [made, made.start('kid', state()({})), made.settled(), idle()] as const
 }
+export function parentOf<A extends Asks>(kid: State<{}, never, A>) {
+  return state<{ starts: { kid: State<{}, never, A> } }>()({ starts: (start) => ({ kid: start({ state: kid }) }) })
+}
+
+// A factory typed without `this`, a binding or a parameter, makes a system of a net whose arguments are `undefined`
+// or `void` unrefused; each of its members is refused where it is used, called on it or taken from it
+type Factory = <N extends Net = never>(options?: Options) => System<N>
+const make: Factory = system
+const take = (factory: Factory) => factory<Netted<Undef>>()
+const madeBy = make<Netted<Undef>>()
+const takenBy = take(system)
+const { idle: idleOf } = madeBy
+declare const address: ChildAddress
+// holds: handler.net-checked
+export const factories = [
+  // @ts-expect-error
+  madeBy.start('s', state()({})),
+  // @ts-expect-error
+  takenBy.settled(),
+  // @ts-expect-error
+  madeBy.snapshot(),
+  // @ts-expect-error
+  idleOf(),
+  // and so is every other: what is asked of each is beside the point
+  // @ts-expect-error
+  madeBy.startFor('owner', 's', state()({})),
+  // @ts-expect-error
+  madeBy.child(undefined as never, undefined as never),
+  // @ts-expect-error
+  madeBy.at(address),
+  // @ts-expect-error
+  madeBy.at('s'),
+  // @ts-expect-error
+  madeBy.stop(),
+  // @ts-expect-error
+  madeBy.drain('owner'),
+  // @ts-expect-error
+  madeBy.send(undefined as never, undefined as never),
+  // @ts-expect-error
+  madeBy.ask(undefined as never, undefined as never),
+  // @ts-expect-error
+  madeBy.read(undefined as never),
+  // @ts-expect-error
+  madeBy.subscribe(() => {}),
+  // @ts-expect-error
+  madeBy.attach(undefined as never),
+  // @ts-expect-error
+  madeBy.peer(undefined as never, () => {}),
+  // @ts-expect-error
+  madeBy.close(),
+  // @ts-expect-error
+  madeBy.closed(),
+  // @ts-expect-error
+  madeBy.onClose(() => {}),
+  make<Nothing>().start('s', state()({})),
+  make().settled(),
+  // A system held to any net, to `Net` or to none is one, as a system's type is
+  (made: ReturnType<typeof system>, any: System<any>, net: System<Net>) => [made.idle(), any.idle(), net.idle()],
+]

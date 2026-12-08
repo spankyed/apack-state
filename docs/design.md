@@ -690,14 +690,19 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   and `any` are not refused, and arguments of `never` are never left out.
   An ask or a view whose shape is a union is each of its members, and one member that declares them refuses the whole,
   beside members that declare something (`UndeclaredAsk`); a union whose every member declares arguments, or none, is
-  declared. A program's `start` and `startFor` refuse a state whose asks declare them. A definition generic over its
-  asks or its net is held to none of this while they are not known: the refusal is a branch the compiler does not take
-  while the names hang on a type parameter (`HeldToFix`), and it is made where they are known, where what the
-  definition made is started, where its asks are named, where a shape says it starts it, and in `Matches`. A net is
-  refused where it is named, by each definition held to it and by `system<N>()`, as what its `this` must be
-  (`NetArgsDeclared`): the net is named by the type argument alone, the options may be left out, and a bound on `N`
-  that named it would be one `N` is circular in. A function generic over a net is held to nothing, as any generic
-  definition is, so made with one it refuses nothing itself.
+  declared. A program's `start` and `startFor` refuse a state whose asks, or those of a state its shape starts,
+  declare them. A definition generic over its asks or its net is held to none of this while they are not known: the
+  refusal is a branch the compiler does not take while the names hang on a type parameter (`HeldToFix`), and it is
+  made where they are known, where what the definition made is started, where its asks are named, where a shape says
+  it starts it, and in `Matches`. A net is refused where it is named, by each definition held to it and by
+  `system<N>()`, and a system held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the
+  net is named by the type argument alone, the options may be left out, and a bound on `N` that named it would be one
+  `N` is circular in. That leaves two limits, each named where it is met. A function generic over a net is held to
+  nothing, as any generic definition is, so made with one it refuses nothing itself. A factory typed without
+  `system`'s `this`, a binding or a parameter, makes a system of such a net unrefused, since `this` is compared only
+  where the target declares one; each member of that system is refused where it is used, called on it or taken from
+  it, so its first use is. Taken as a system of no net, it is one, as any system held to a net is, and no member of
+  that declares arguments.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each
