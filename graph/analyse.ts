@@ -4,6 +4,7 @@ import type * as TS from 'typescript'
 import type { GraphEdge, GraphFinding, GraphOptions, StateGraph } from './index.ts'
 import { leadingSuppressDirective } from './directives.ts'
 import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './declared.ts'
+import { endsOf, isUnreached } from './flow.ts'
 import {
   createSpreadCache,
   findFlattenedOption,
@@ -91,15 +92,6 @@ const OWN_KINDS = DOOR_KEYS.filter((key): key is OwnKind => STATE_KEYS[key].hold
 const HEARS = Object.fromEntries(
   [...BUILT_KINDS, ...OWN_KINDS].map((kind) => [kind, kind === 'calls' ? CALLS_HEAR : STATE_KEYS[kind].options.steps]),
 ) as Readonly<Record<OwnKind | BuiltKind, Readonly<Record<string, number>>>>
-
-/** How a run of statements can end: at each of `returns`, or, where `falls`, by reaching the statement after them. */
-interface BodyFlow {
-  readonly returns: readonly TS.ReturnStatement[]
-  readonly falls: boolean
-}
-const FALLS: BodyFlow = { returns: [], falls: true }
-/** A branch no run takes. */
-const NOTHING: BodyFlow = { returns: [], falls: false }
 
 interface TimerEntry {
   readonly key: string
@@ -975,7 +967,9 @@ const analyseState = (
   }
 
   const scan = (inner: TS.Node, at: Site, scopeCtx?: ScopeContext, fromAsk?: string): void => {
-    if (isPureTypeNode(ts, inner)) return
+    // A statement no run reaches tells, asks and arms nothing; a function's body is read for those before it is scanned.
+    if (isPureTypeNode(ts, inner) || isUnreached(env, inner)) return
+    if (ts.isFunctionLike(inner)) endsOf(env, inner)
     if (scopeCtx && ts.isVariableDeclaration(inner) && ts.isObjectBindingPattern(inner.name) && inner.initializer) {
       const init = unwrapParens(ts, inner.initializer)
       if (init && isScopeNode(init, scopeCtx)) scopeCtx.patterns.add(inner.name)
@@ -1126,6 +1120,19 @@ const analyseState = (
     scan(written, at, scopeCtx, fromAsk)
   }
 
+  /**
+   * The moves a handler's type says it makes, and whether each function given a handler was read whole where it is
+   * written. TypeScript types a function by every `return` in it, those no run ends at included, so what its type says
+   * is a move only where it is not read whole: what is read where it is written is each move a run of it can make.
+   */
+  const typedMoves: Array<{
+    readonly key: string
+    readonly at: Site
+    readonly entry: { readonly to: Set<string> }
+    readonly to: ReadonlySet<string>
+  }> = []
+  const readWhole = new Map<string, boolean>()
+  /** What a handler's type says it does: its moves are kept in `typedMoves` until what is written is read. */
   const read = (returned: readonly TS.Type[], path: string, on: string, at: Site, table = '', node?: TS.Node): void => {
     const to = new Set<string>()
     let dynamicAt: string | undefined
@@ -1164,10 +1171,7 @@ const analyseState = (
       markAnywhere(at, where(path, on))
       entry.unknown = true
     }
-    for (const target of to) {
-      at.moves.add(target)
-      entry.to.add(target)
-    }
+    if (to.size) typedMoves.push({ key: `${path}\0${table}\0${on}`, at, entry, to })
   }
 
   const readInitialTypes = (kinds: readonly TS.Type[]): readonly string[] | 'any' => {
@@ -1355,10 +1359,13 @@ const analyseState = (
    */
   const handler = (written: TS.Node, at: Site, path: string, on: string, table = ''): void => {
     const fn = unreadBy(written, at, true, where(path, on))
+    const key = `${path}\0${table}\0${on}`
     if (fn === UNREAD) {
+      readWhole.set(key, false)
       handlerAt(path, on, table).unknown = true
       noteUncertain(`could not statically read ${where(path, on)}`, written)
     } else if (fn) {
+      let whole = true
       readWritten(fn, {
         env,
         library,
@@ -1372,12 +1379,14 @@ const analyseState = (
           handlerAt(path, on, table).to.add(target)
         },
         markAnywhere: (reason, node) => {
+          whole = false
           markAnywhere(at, where(path, on))
           handlerAt(path, on, table).unknown = true
           forgetTypeNotes(path, on, table)
           noteUncertain(reason, node)
         },
       })
+      readWhole.set(key, whole && readWhole.get(key) !== false)
       nudges.inspectHandler(fn.body!, written, path, on, table)
     }
   }
@@ -1415,7 +1424,7 @@ const analyseState = (
 
   /**
    * The builder a table's key is given, where it is written out there, and what it returns: an arrow's expression, or
-   * what each `return` a run of its body can end at gives (`bodyFlow`), not counting those of a function inside it.
+   * what each `return` a run of its body can end at gives (`endsOf`), not counting those of a function inside it.
    * A method is one, and so is a function. Undefined where the key is given no function written out, where it is
    * async or a generator, which return no table, where a run of its body can reach its end or a `return` that gives
    * nothing, or where which `return`s it can end at is not settled as written, and where it is no arrow and names its
@@ -1449,107 +1458,9 @@ const analyseState = (
       if (ownThis) return undefined
     }
     if (!ts.isBlock(fn.body)) return { fn, returned: [unwrapTransparentOrFreeze(env, fn.body)] }
-    const flow = bodyFlow(fn.body)
-    if (!flow || flow.falls || !flow.returns.length || flow.returns.some((each) => !each.expression)) return undefined
-    return { fn, returned: flow.returns.map((each) => unwrapTransparentOrFreeze(env, each.expression)) }
-  }
-
-  /**
-   * How a builder's body can end: the `return`s a run of it can end at, and whether a run can reach its end, which
-   * returns nothing. A statement after one that always returns or throws never runs, and a `finally` that always
-   * returns is what its `try` returns. Undefined where that is not settled by the body as written: a loop or a
-   * `switch` that may leave by a `return` or a `throw`, a loop with no end written, a `catch` that may end other than
-   * by throwing, since whether the `try` throws is not written, a labelled statement, and a call typed `never` other
-   * than as a statement of its own.
-   */
-  const bodyFlow = (body: TS.Block): BodyFlow | undefined => {
-    const neverCalls = new Set<TS.Node>()
-    let undecided = false
-    const scan = (node: TS.Node): void => {
-      if (undecided || ts.isFunctionLike(node)) return
-      if (ts.isCallExpression(node) && checker.getTypeAtLocation(node).flags & ts.TypeFlags.Never) {
-        let site: TS.Node = node
-        while (ts.isParenthesizedExpression(site.parent)) site = site.parent
-        if (ts.isExpressionStatement(site.parent)) neverCalls.add(site.parent)
-        else undecided = true
-      }
-      ts.forEachChild(node, scan)
-    }
-    scan(body)
-    if (undecided) return undefined
-    const seq = (statements: readonly TS.Statement[]): BodyFlow | undefined => {
-      const returns: TS.ReturnStatement[] = []
-      for (const statement of statements) {
-        const each = step(statement)
-        if (!each) return undefined
-        returns.push(...each.returns)
-        if (!each.falls) return { returns, falls: false }
-      }
-      return { returns, falls: true }
-    }
-    const join = (a: BodyFlow, b: BodyFlow): BodyFlow => ({
-      returns: [...a.returns, ...b.returns],
-      falls: a.falls || b.falls,
-    })
-    const leaves = (node: TS.Node): boolean => {
-      let found = false
-      const visit = (each: TS.Node): void => {
-        if (found || ts.isFunctionLike(each)) return
-        // A `break` or `continue` that names a label names one inside: a labelled statement around it is not read.
-        if (ts.isReturnStatement(each) || ts.isThrowStatement(each) || neverCalls.has(each)) found = true
-        else ts.forEachChild(each, visit)
-      }
-      visit(node)
-      return found
-    }
-    const step = (statement: TS.Statement): BodyFlow | undefined => {
-      if (ts.isReturnStatement(statement)) return { returns: [statement], falls: false }
-      if (ts.isThrowStatement(statement) || neverCalls.has(statement)) return { returns: [], falls: false }
-      if (ts.isBlock(statement)) return seq(statement.statements)
-      if (ts.isIfStatement(statement)) {
-        const condition = unwrapParens(ts, statement.expression)?.kind
-        const then = condition === ts.SyntaxKind.FalseKeyword ? NOTHING : step(statement.thenStatement)
-        const otherwise =
-          condition === ts.SyntaxKind.TrueKeyword
-            ? NOTHING
-            : statement.elseStatement
-              ? step(statement.elseStatement)
-              : FALLS
-        return then && otherwise ? join(then, otherwise) : undefined
-      }
-      if (ts.isTryStatement(statement)) {
-        const tried = seq(statement.tryBlock.statements)
-        const caught = statement.catchClause && seq(statement.catchClause.block.statements)
-        if (!tried || (statement.catchClause && (!caught || caught.falls || caught.returns.length))) return undefined
-        if (!statement.finallyBlock) return tried
-        const last = seq(statement.finallyBlock.statements)
-        if (!last) return undefined
-        return last.falls ? join(tried, { returns: last.returns, falls: tried.falls }) : last
-      }
-      if (ts.isIterationStatement(statement, false) || ts.isSwitchStatement(statement)) {
-        const forever =
-          (ts.isWhileStatement(statement) || ts.isDoStatement(statement) || ts.isForStatement(statement)) &&
-          (ts.isForStatement(statement)
-            ? !statement.condition || statement.condition.kind === ts.SyntaxKind.TrueKeyword
-            : unwrapParens(ts, statement.expression)?.kind === ts.SyntaxKind.TrueKeyword)
-        return forever || leaves(statement) ? undefined : FALLS
-      }
-      if (
-        ts.isExpressionStatement(statement) ||
-        ts.isVariableStatement(statement) ||
-        ts.isEmptyStatement(statement) ||
-        ts.isDebuggerStatement(statement) ||
-        ts.isFunctionDeclaration(statement) ||
-        ts.isClassDeclaration(statement) ||
-        ts.isTypeAliasDeclaration(statement) ||
-        ts.isInterfaceDeclaration(statement) ||
-        ts.isEnumDeclaration(statement)
-      ) {
-        return FALLS
-      }
-      return undefined
-    }
-    return seq(body.statements)
+    const ends = endsOf(env, fn)
+    if (!ends || ends.falls || ends.bare || !ends.values.length) return undefined
+    return { fn, returned: ends.values.map((each) => unwrapTransparentOrFreeze(env, each)) }
   }
 
   const readHandlerTable = (
@@ -2301,6 +2212,13 @@ const analyseState = (
   }
   for (const entry of unreadArms) {
     if (hasTimerAround(entry.at.state)) noteUncertain(entry.message, entry.node)
+  }
+  for (const typed of typedMoves) {
+    if (readWhole.get(typed.key)) continue
+    for (const target of typed.to) {
+      typed.at.moves.add(target)
+      typed.entry.to.add(target)
+    }
   }
   // An `initial` not read where it is written is what its type says.
   for (const [path, typed] of initialByType) {

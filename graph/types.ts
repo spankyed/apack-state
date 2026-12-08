@@ -146,6 +146,19 @@ export const symbolOfExpr = (env: GraphEnv, node: TS.Node): TS.Symbol | undefine
 export const resolveAlias = (env: GraphEnv, symbol: TS.Symbol | undefined): TS.Symbol | undefined =>
   symbol && symbol.flags & env.ts.SymbolFlags.Alias ? env.checker.getAliasedSymbol(symbol) : symbol
 
+/** Whether a declaration was given its type without a value TypeScript checked it against. */
+export const isAmbient = (env: GraphEnv, decl: TS.Node | undefined): boolean => {
+  const { ts, program } = env
+  if (!decl) return false
+  const file = decl.getSourceFile()
+  if (program.isSourceFileDefaultLibrary(file)) return false
+  if (file.isDeclarationFile) return true
+  for (let cur: TS.Node | undefined = decl; cur; cur = cur.parent as TS.Node | undefined)
+    if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
+      return true
+  return false
+}
+
 /** Whether a value is a handler's scope: what tells, raises, arms and starts, as the kernel hands every handler. */
 export const isScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
   const t = env.checker.getTypeAtLocation(expr)

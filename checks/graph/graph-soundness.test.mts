@@ -966,7 +966,7 @@ export const s = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'elements by mutable keys, mixed numeric and named properties and narrowed properties are read by their declared types',
+    'elements by mutable keys and mixed numeric and named properties are read by their declared types, and a narrowed property of a const nothing writes is what it is given',
     async () => {
       const mutableKey = await readLetGraph(
         `let k: 'a' | 'b' = 'a'; const flip = () => { k = 'b' }; const box = { a: { at: 'a' as const }, b: { at: 'b' as const } }; if (k === 'a') { flip(); return box[k] }`,
@@ -980,16 +980,17 @@ export const s = state<Shape, { type: 'GO' }>()({
       deepStrictEqual(mixedIndex.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
       deepStrictEqual(dead(messages(mixedIndex)), ['c is never entered'])
 
+      // A property of a `const` given a value written out, which nothing writes, is that value, whatever its type allows.
       const narrowedExcess = await readLetGraph(
         `const box: { next: { at: 'a' } | Data } = { next: toB }; if ('at' in box.next) return box.next`,
       )
-      deepStrictEqual(narrowedExcess.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(narrowedExcess.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       deepStrictEqual(dead(messages(narrowedExcess)), ['c is never entered'])
 
       const narrowedFreshExcess = await readLetGraph(
         `const box: { next: { at: 'a' } | Data } = { next: { data: { n: 1 }, at: 'b' as const } as Data }; if ('at' in box.next) return box.next`,
       )
-      deepStrictEqual(narrowedFreshExcess.moves, [{ from: 'anywhere', on: 'GO', to: ['a', 'b'] }])
+      deepStrictEqual(narrowedFreshExcess.moves, [{ from: 'anywhere', on: 'GO', to: ['b'] }])
       deepStrictEqual(dead(messages(narrowedFreshExcess)), ['c is never entered'])
     },
   ],
@@ -2767,10 +2768,11 @@ export const gDecProp = state<Shape, { type: 'GO' }>()({
 })`)
       strictEqual(graphs.length, 6)
       // Each writes the shared table through `this as any` or `eval`: outside what the reader is held to, and read as
-      // written. (Each writes a definition frozen as it is made, so the write throws.)
+      // written, so `GO` moves only to a, whatever its type allows, and b is never entered. (Each writes a definition
+      // frozen as it is made, so the write throws.)
       deepStrictEqual(
         graphs.map((g) => [g.complete, dead(messages(g))]),
-        graphs.map(() => [true, []]),
+        graphs.map(() => [true, ['b is never entered']]),
       )
     },
   ],
@@ -2962,13 +2964,13 @@ export function makeStateHolderEval() {
 }`)
       strictEqual(graphs.length, 3)
       const [gSpread, gFrom, gHolder] = graphs
-      // What a direct `eval` writes is outside what the reader is held to: each is read as written, and a list
-      // `as const` is the names its type says.
+      // What a direct `eval` writes is outside what the reader is held to: each is read as written, so `GO` moves only
+      // to a, whatever its type allows, and a list `as const` is the names its type says.
       deepStrictEqual(
         [gSpread!, gHolder!].map((g) => [g.complete, dead(messages(g))]),
         [
-          [true, []],
-          [true, []],
+          [true, ['b is never entered']],
+          [true, ['b is never entered']],
         ],
       )
       strictEqual(gFrom!.complete, true)

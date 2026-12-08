@@ -63,6 +63,22 @@ const FOLLOWED: Record<string, (kind: Kind, param: string, made: string) => stri
     `${kind}(${param}) {\n try { return ${made} } catch (error) { throw error } }`,
   'a method whose finally ends at its end': (kind, param, made) =>
     `${kind}(${param}) {\n try { return ${made} } finally { void early } }`,
+  'a method that returns from a loop': (kind, param, made) =>
+    `${kind}(${param}) {\n for (const each of [early]) if (each) return ${made}\n return ${made} }`,
+  'a method with a loop that never ends but by a break': (kind, param, made) =>
+    `${kind}(${param}) {\n while (true) if (early) break\n return ${made} }`,
+  'a method whose catch returns': (kind, param, made) =>
+    `${kind}(${param}) {\n try { return ${made} } catch { return ${made} } }`,
+  'a method whose catch reaches its end before its return': (kind, param, made) =>
+    `${kind}(${param}) {\n try { if (early) throw new Error('early') } catch { void early }\n return ${made} }`,
+  'a method that leaves a label': (kind, param, made) =>
+    `${kind}(${param}) {\n out: { if (early) break out\n return ${made} }\n return ${made} }`,
+  'a method that calls what never returns on one side of an expression': (kind, param, made) =>
+    `${kind}(${param}) {\n void (early || fail())\n return ${made} }`,
+  'a method that returns what never returns on one path': (kind, param, made) =>
+    `${kind}(${param}) {\n if (!early) return fail()\n return ${made} }`,
+  'a method that returns from each case of a switch': (kind, param, made) =>
+    `${kind}(${param}) {\n switch (early ? 1 : 2) {\n case 1: return ${made}\n default: return ${made} } }`,
 }
 /** The ways a builder is written that are not read: each may make something no table written out says. */
 const UNFOLLOWED: Record<string, (kind: Kind, param: string, made: string) => string> = {
@@ -84,18 +100,22 @@ const UNFOLLOWED: Record<string, (kind: Kind, param: string, made: string) => st
     `${kind}(${param}) {\n if (early) return ${made} }`,
   'a body that can reach its end before its return': (kind, param, made) =>
     `${kind}(${param}) {\n if (early) {} else return ${made} }`,
-  'a body that returns from a loop': (kind, param, made) =>
-    `${kind}(${param}) {\n for (const each of [early]) if (each) return ${made}\n return ${made} }`,
-  'a body that loops for ever': (kind, param, made) =>
-    `${kind}(${param}) {\n while (true) if (early) break\n return ${made} }`,
-  'a body whose catch returns': (kind, param, made) =>
-    `${kind}(${param}) {\n try { return ${made} } catch { return ${made} } }`,
+  'a body that may go round a loop no times past its return': (kind, param, made) =>
+    `${kind}(${param}) {\n for (const each of [early]) if (each) return ${made} }`,
+  'a body that loops for ever as while (true)': (kind, param, made) =>
+    `${kind}(${param}) {\n while (true) {}\n return ${made} }`,
+  'a body that loops for ever as for (;;)': (kind, param, made) =>
+    `${kind}(${param}) {\n for (;;) {}\n return ${made} }`,
+  'a body that loops for ever as do while (true)': (kind, param, made) =>
+    `${kind}(${param}) {\n do {} while (true)\n return ${made} }`,
+  'a body that loops for ever on a condition typed truthy': (kind, param, made) =>
+    `${kind}(${param}) {\n while (1) {}\n return ${made} }`,
   'a body whose catch reaches its end': (kind, param, made) =>
-    `${kind}(${param}) {\n try { if (early) throw new Error('early') } catch { void early }\n return ${made} }`,
-  'a body that leaves a label': (kind, param, made) =>
-    `${kind}(${param}) {\n out: { if (early) break out\n return ${made} }\n return ${made} }`,
-  'a body that calls what never returns inside an expression': (kind, param, made) =>
-    `${kind}(${param}) {\n void (early || fail())\n return ${made} }`,
+    `${kind}(${param}) {\n try { return ${made} } catch { void early } }`,
+  'a body whose switch matches no case': (kind, param, made) =>
+    `${kind}(${param}) {\n switch (early ? 1 : 2) {\n case 1: return ${made} } }`,
+  'a body that calls what never returns inside an expression on every run': (kind, param, made) =>
+    `${kind}(${param}) {\n void [fail()]\n return ${made} }`,
 }
 
 /** A state whose idle state is given a builder written some way: what it is defined with comes first (`PRELUDE`). */
@@ -108,6 +128,12 @@ type Net = {
   views: { docs: { all: { args: undefined; rows: string } } }
 }
 const early: boolean = new Date(0).getTime() === 0
+const yes = true as const
+const n: number = Number(early)
+const blank = ''
+const none = null
+const nothing = undefined
+const box = { early }
 const fail = (): never => {
   throw new Error('failed')
 }
@@ -227,6 +253,27 @@ run([
         ],
         [`loads(load) {\n if (false) return ${loaded('far')}\n return ${loaded('done')} }`, 'got (done) → done', 'far'],
         [`loads(load) {\n if (true) return ${loaded('done')}\n return ${loaded('far')} }`, 'got (done) → done', 'far'],
+        [
+          `loads(load) {\n if (!false) return ${loaded('done')}\n return ${loaded('far')} }`,
+          'got (done) → done',
+          'far',
+        ],
+        [`loads(load) {\n if (yes) return ${loaded('done')}\n return ${loaded('far')} }`, 'got (done) → done', 'far'],
+        [`loads(load) {\n if (1) return ${loaded('done')}\n return ${loaded('far')} }`, 'got (done) → done', 'far'],
+        [`loads(load) {\n if (blank) return ${loaded('far')}\n return ${loaded('done')} }`, 'got (done) → done', 'far'],
+        [`loads(load) {\n if (none) return ${loaded('far')}\n return ${loaded('done')} }`, 'got (done) → done', 'far'],
+        [
+          `loads(load) {\n if (nothing) return ${loaded('far')}\n return ${loaded('done')} }`,
+          'got (done) → done',
+          'far',
+        ],
+        [`loads(load) {\n if (0) return ${loaded('far')}\n return ${loaded('done')} }`, 'got (done) → done', 'far'],
+        [`loads(load) {\n if (box) return ${loaded('done')}\n return ${loaded('far')} }`, 'got (done) → done', 'far'],
+        [
+          `loads(load) {\n do {} while (0)\n return ${loaded('done')}\n return ${loaded('far')} }`,
+          'got (done) → done',
+          'far',
+        ],
       ]
       for (const [written, moves, never] of programs) {
         deepStrictEqual(typeErrorsIn(source(written), CHILD), [], written)
@@ -238,6 +285,28 @@ run([
           written,
         )
         deepStrictEqual(dead(messages(graph)), [`${never} is never entered`], written)
+      }
+    },
+  ],
+  // holds: graph.builders-read
+  [
+    'a return on a path a run can take is read: in a finally on one branch, and past a condition its type does not decide',
+    () => {
+      const loaded = (to: string): string => `{ got: load({ work: async () => 1, done: () => ({ at: '${to}' }) }) }`
+      for (const written of [
+        `loads(load) {\n try { return ${loaded('done')} }\n finally { if (early) return ${loaded('far')} } }`,
+        `loads(load) {\n if (n) return ${loaded('done')}\n return ${loaded('far')} }`,
+        `loads(load) {\n if ('' + n) return ${loaded('done')}\n return ${loaded('far')} }`,
+      ]) {
+        deepStrictEqual(typeErrorsIn(source(written), CHILD), [], written)
+        const graph = graphOf(written)
+        strictEqual(graph.complete, true, `${written}: ${messages(graph).join('; ')}`)
+        deepStrictEqual(
+          graph.moves.map(({ on, to }) => `${on} → ${to.join(' | ')}`),
+          ['got (done) → done | far'],
+          written,
+        )
+        deepStrictEqual(dead(messages(graph)), [], written)
       }
     },
   ],

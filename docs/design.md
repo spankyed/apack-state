@@ -694,13 +694,16 @@ What it reads:
   `prepared(input, next)`. A handler of `on` and `internal` is named by its event; an answer's by its ask,
   `GET (answering)`; and a builder's by the name of its entry and the handler, `slow (progress)`, `slow (done)`,
   `lock (acquired)`, `lock (failed)`, `docs (updated)`, a timer's `patience (expired)`. These are the names a step's
-  log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference.
+  log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference. A handler read
+  where it is written moves only where a run of it returns (below); what its type says it returns, which TypeScript
+  makes of every `return` in it and of a return type annotated wider, is read only where it is not, and so is a
+  helper it calls whose code is followed.
 - **What an answer awaits**: an answer, a `prepare` or a `done` that returns `awaits(work, then, failed)` moves where
   its `then` and its `failed` move, each read as an answer is, another `awaits` included, and named as the answer is,
-  which is how the log names them. `answered(awaits(...), next)` moves to `next` as well. One given by name is read by
-  what its type says it returns. An answer that awaits work whose `then` and `failed` are not written where it is
-  returned (held in a `let`, made by a function the analyser does not follow) is not read, and is said as uncertain. A
-  `forward(to)` moves nowhere.
+  which is how the log names them. `answered(awaits(...), next)` moves to `next` as well. One given by name is read
+  by its code where that is followed, as a helper's is, and otherwise by what its type says it returns. An answer
+  that awaits work whose `then` and `failed` are not written where it is returned (held in a `let`, made by a
+  function the analyser does not follow) is not read, and is said as uncertain. A `forward(to)` moves nowhere.
 - **`setup` and `exit`, and what a handler gives `onExit`**: none moves, and each reaches whom it tells. An `arm`
   in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
   armed nowhere else is said never to be armed.
@@ -708,11 +711,25 @@ What it reads:
   and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each a builder written as an arrow whose body is the
   table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose every return a
   run can end at is one. What it returns in more than one place is each read, and an entry written the same way in two
-  is listed once. A `return` no run ends at is not read: one after a statement that always returns or throws or calls
-  what is typed `never`, one in a branch of `if (true)` or `if (false)` that is not taken, and one in a `try` or a
-  `catch` whose `finally` always returns, which is what is returned instead. So a state only such a `return` would
-  move to is said never to be entered.
+  is listed once. A `return` no run ends at is not read, as below.
   `arms` is a plain table, and an entry with `each: true` is keyed.
+- **Where a run ends**: every function read where it is written (a handler, an answer and what it awaits, a builder,
+  `setup`, `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns) is
+  read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return`
+  no run ends at moves nowhere and names no state, so a state only it would move to is said never to be entered, and
+  a statement no run reaches tells and arms nothing; a function declared there is still read, since it is called where
+  it is named. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is
+  typed `never` other than on one branch of a condition or past a `?.`; a branch whose condition is decided the other
+  way; a loop's body whose condition is always falsy, or what follows a loop that never ends but by a `break` and has
+  none (`while (true)`, `for (;;)`, `do … while (1)`); a `catch` around what cannot throw, which is a `try` that
+  evaluates only what is written out and calls nothing; a `case` that is neither what the `switch` is on nor fallen
+  into, where both are one literal; and a `return` that a `finally` always ending otherwise overrides. A condition is
+  decided by its type as TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a
+  string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to; always falsy
+  where every member is `false`, `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared
+  with, not the one it is narrowed to, and not at all where it is declared without a value TypeScript checked, and
+  `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Any other condition takes either branch, so `if (n)`
+  with `const n: number` reads both. A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
   an edge that names its target, and whether that is a state of this system or a
@@ -764,10 +781,8 @@ What it does not read yet, each where it would go:
   that names its own `this` or `super`, which is called on the definition before it is frozen and may write any table
   of it; an async one or a generator, which gives the door no table; one with a return that is not a table written
   out (a call, for `write` and `run`), a return of nothing, or no return; one a run of which can reach the end of its
-  body, which returns nothing, as the door's type refuses; and one where which `return` a run ends at is not settled as
-  written: a loop or a `switch` that may leave by a `return` or a `throw`, a loop with no end written
-  (`while (true)`), a `catch` that may end other than by throwing, since whether its `try` throws is not written, a
-  labelled statement, and a call typed `never` anywhere but as a statement of its own.
+  body, which returns nothing, as the door's type refuses; and one no run of which returns, because it always throws,
+  calls what is typed `never` on every run or loops for ever.
 - **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
   `CALLS_HEAR` and `CALL_HELPERS`, with their `concurrency` and `whenPending`), whose `CALLS_HEAR` becomes an entry of
   `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect` and `entered`, each an entry

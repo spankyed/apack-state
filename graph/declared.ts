@@ -18,6 +18,7 @@
 // TypeScript checked (`declare`, a declaration file outside the default library and this package) is not read by its
 // type (`uncheckedIn`).
 import type * as TS from 'typescript'
+import { endsOf } from './flow.ts'
 import {
   findFlattenedOption,
   flattenObjectLiteral,
@@ -29,6 +30,7 @@ import {
 import {
   constOf,
   inLibrary,
+  isAmbient,
   isAnswered,
   isInlineFn,
   isNonComputedProtoProp,
@@ -208,36 +210,6 @@ const leavesOf = (
     if (op === ts.SyntaxKind.CommaToken) return leavesOf(ts, expr.right, mask, out)
   }
   out.push({ expr, mask })
-}
-
-/** What a function returns: each `return`'s value, or its body where that is one, and nothing a function in it returns. */
-export const returnsOf = (ts: GraphEnv['ts'], fn: TS.FunctionLikeDeclaration): TS.Expression[] => {
-  const out: TS.Expression[] = []
-  if (!fn.body) return out
-  if (!ts.isBlock(fn.body)) return [fn.body]
-  const visit = (node: TS.Node): void => {
-    if (ts.isReturnStatement(node)) {
-      if (node.expression) out.push(node.expression)
-      return
-    }
-    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return
-    ts.forEachChild(node, visit)
-  }
-  ts.forEachChild(fn.body, visit)
-  return out
-}
-
-/** Whether a declaration was given its type without a value TypeScript checked it against. */
-const isAmbient = (env: GraphEnv, decl: TS.Node | undefined): boolean => {
-  const { ts, program } = env
-  if (!decl) return false
-  const file = decl.getSourceFile()
-  if (program.isSourceFileDefaultLibrary(file)) return false
-  if (file.isDeclarationFile) return true
-  for (let cur: TS.Node | undefined = decl; cur; cur = cur.parent as TS.Node | undefined)
-    if (ts.canHaveModifiers(cur) && ts.getModifiers(cur)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
-      return true
-  return false
 }
 
 // ── Under `strict`: what a value is made from ──────────────────────────────────────────────────────────────────────
@@ -451,13 +423,15 @@ const union = (a: Names, b: Names): Names => {
   return a.size ? (b.size ? new Set([...a, ...b]) : a) : b
 }
 /**
- * Of two readings of one value, by its type and by its code, what either says: one that could not be read leaves the
- * other, and where both are, the code may show what a type that leaves `at` out hides. Under `strict`, code
- * that returns what is unchecked makes it so whatever its type says.
+ * Of two readings of one value, by its type and by its code, what is read: one that could not be read leaves the
+ * other, and where both are, the code. It says each value a run of it can give, each read by its own type where it is
+ * not written out, so it shows what a type that leaves `at` out hides, and leaves out what TypeScript types a
+ * function by and no run gives: a `return` no run ends at, and what a return type annotated wider allows. Under
+ * `strict`, code that returns what is unchecked makes it so whatever its type says.
  */
-const either = (a: Names, b: Names): Names => {
-  if (isUnread(a)) return b
-  return isUnread(b) ? (b.strict ? b : a) : union(a, b)
+const either = (byType: Names, byCode: Names): Names => {
+  if (isUnread(byCode)) return byCode.strict || isUnread(byType) ? byCode : byType
+  return byCode
 }
 
 const deeper = (r: Reading): Reading => ({ ...r, depth: r.depth + 1 })
@@ -531,9 +505,12 @@ const givenConst = (r: Reading, e: TS.Expression): TS.VariableDeclaration | unde
  * The helper a call is, where its code is read: a function declared with its body that nothing gives another value,
  * or a `const` given a function written out, and not a generator.
  */
-const followed = (r: Reading, call: TS.CallExpression): TS.FunctionLikeDeclaration | undefined => {
+const followed = (r: Reading, call: TS.CallExpression): TS.FunctionLikeDeclaration | undefined =>
+  followedName(r, call.expression)
+/** The function a name is, where its code is read, as `followed` reads the helper a call calls. */
+const followedName = (r: Reading, named: TS.Expression): TS.FunctionLikeDeclaration | undefined => {
   const { ts } = r.env
-  const callee = unwrapParens(ts, call.expression)
+  const callee = unwrapParens(ts, named)
   if (!callee || !ts.isIdentifier(callee)) return undefined
   if (r.depth >= DEEPEST) {
     r.cuts.deep = true
@@ -595,9 +572,10 @@ const leafNames = (r: Reading, e: TS.Expression, mask: number): Names => {
     if (isObjectFreeze(r.env, e)) return namesOf(deeper(r), e.arguments[0]!, mask)
     const byType = namesOfChecked(r, checker.getTypeAtLocation(e), mask | AWAITED, e)
     const helper = followed(r, e)
-    if (!helper) return byType
+    const ends = helper && endsOf(r.env, helper)
+    if (!ends) return byType
     let byCode: Names = NONE
-    for (const returned of returnsOf(ts, helper)) byCode = union(byCode, namesOf(deeper(r), returned, mask))
+    for (const returned of ends.values) byCode = union(byCode, namesOf(deeper(r), returned, mask))
     return either(byType, byCode)
   }
   if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
@@ -878,23 +856,35 @@ const awaitsCallOf = (r: Reading, e: TS.CallExpression): 'awaits' | 'forward' | 
 }
 
 /**
- * Where what runs once awaited work settles goes: each value an inline `then` or `failed` returns, read as an
- * answer's is, and one given by name by what its type says it returns. Nothing where none is given.
+ * Where what runs once awaited work settles goes: each value a run of an inline `then` or `failed` returns
+ * (`endsOf`), read as an answer's is, and of one given by name the same where its code is read (`followedName`), and
+ * otherwise what its type says it returns. Nothing where none is given.
  */
 const movesOfSettled = (r: Reading, given: TS.Expression | undefined): Names => {
-  const { ts, checker } = r.env
+  const { ts } = r.env
   if (!given || ts.isSpreadElement(given))
     return given ? { why: `${shown(given)} is spread into awaits; write then and failed out`, node: given } : NONE
   const fn = unwrapParens(ts, given)!
   if (fn.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isIdentifier(fn) && fn.text === 'undefined')) return NONE
-  if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+  const byCode = (code: TS.FunctionLikeDeclaration): Names => {
+    const ends = endsOf(r.env, code)
+    if (!ends) return { why: `${shown(code)} ends in a way not settled as written`, node: code }
     let moves: Names = NONE
-    for (const returned of returnsOf(ts, fn)) {
+    for (const returned of ends.values) {
       moves = union(moves, movesOf(deeper(r), returned, 'answer', 0))
       if (isUnread(moves)) return moves
     }
     return moves
   }
+  if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) return byCode(fn)
+  const named = followedName(r, fn as TS.Expression)
+  if (named) return either(byTypeOfSettled(r, fn), byCode(named))
+  return byTypeOfSettled(r, fn)
+}
+
+/** Where what runs once awaited work settles goes by its type: what each function it may be returns. */
+const byTypeOfSettled = (r: Reading, fn: TS.Node): Names => {
+  const { checker } = r.env
   let moves: Names = NONE
   for (const m of kept(r.env, checker.getTypeAtLocation(fn), PRESENT)) {
     const signatures = m.getCallSignatures()
@@ -1005,8 +995,9 @@ const movesOfLiteralOnce = (r: Reading, obj: TS.ObjectLiteralExpression): Names 
     if (ts.isPropertyAssignment(prop)) own = namesOf(deeper(r), prop.initializer, PRESENT)
     else if (ts.isShorthandPropertyAssignment(prop)) own = namesOf(deeper(r), prop.name, PRESENT)
     else if (ts.isGetAccessorDeclaration(prop)) {
-      let got: Names = NONE
-      for (const returned of returnsOf(ts, prop)) got = union(got, namesOf(deeper(r), returned, PRESENT))
+      const ends = endsOf(r.env, prop)
+      let got: Names = ends ? NONE : { why: `${shown(prop)} ends in a way not settled as written`, node: prop }
+      for (const returned of ends?.values ?? []) got = union(got, namesOf(deeper(r), returned, PRESENT))
       own = either(namesOfType(r, checker.getTypeAtLocation(prop), PRESENT, prop, 'the at of '), got)
     } else
       own = {
@@ -1194,9 +1185,10 @@ const leafMoves = (r: Reading, e: TS.Expression, mode: Mode, mask: number): Name
     if (isObjectFreeze(r.env, e)) return movesOf(deeper(r), e.arguments[0]!, mode, mask)
     const byType = movesOfChecked(r, checker.getTypeAtLocation(e), mode, mask, e, merged)
     const helper = followed(r, e)
-    if (!helper) return byType
+    const ends = helper && endsOf(r.env, helper)
+    if (!ends) return byType
     let byCode: Names = NONE
-    for (const returned of returnsOf(ts, helper)) byCode = union(byCode, movesOf(deeper(r), returned, mode, mask))
+    for (const returned of ends.values) byCode = union(byCode, movesOf(deeper(r), returned, mode, mask))
     return either(byType, byCode)
   }
   if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
@@ -1241,7 +1233,15 @@ const readingOf = (
 export const readWritten = (fn: TS.FunctionLikeDeclaration, host: ReadWrittenHost): void => {
   const r = readingOf(host.env, host.strict, host.library, host.cache, 'state names')
   const mode: Mode = host.table === 'answers' ? 'answer' : 'next'
-  for (const returned of returnsOf(host.env.ts, fn)) {
+  const ends = endsOf(host.env, fn)
+  if (!ends) {
+    host.markAnywhere(
+      `could not statically read moves of ${where(host.path, host.on)}: ${shown(fn)} ends in a way not settled as written`,
+      fn,
+    )
+    return
+  }
+  for (const returned of ends.values) {
     const moves = movesOf(r, returned, mode, 0)
     if (isUnread(moves))
       host.markAnywhere(`could not statically read moves of ${where(host.path, host.on)}: ${moves.why}`, moves.node)
@@ -1266,16 +1266,19 @@ const readNames = (value: TS.Expression, host: ReadInitialHost): void => {
 /** Every name a function `initial` can return, each value it returns read as `namesOf` reads it. */
 export const readInitialWritten = (fn: TS.FunctionLikeDeclaration, host: ReadInitialHost): void => {
   const { ts, checker } = host.env
-  // One that may end without a `return` gives no name there: TypeScript says so in what it returns.
-  const returned = checker.getSignatureFromDeclaration(fn)?.getReturnType()
-  if (returned && members(returned).some((m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void))) {
+  const ends = endsOf(host.env, fn)
+  // One that may end without a `return` that gives a value, or return what may be `undefined`, gives no name there.
+  const nothing = (value: TS.Expression): boolean =>
+    members(checker.getTypeAtLocation(value)).some((m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void))
+  if (!ends || ends.falls || ends.bare || ends.values.some(nothing)) {
+    const returned = checker.getSignatureFromDeclaration(fn)?.getReturnType()
     host.markAny(
-      `could not statically read ${where(host.path, host.what ?? 'initial')}: ${shown(fn)} returns ${checker.typeToString(returned)}, which is no name where it ends without one; return a state name on every path`,
+      `could not statically read ${where(host.path, host.what ?? 'initial')}: ${shown(fn)} ${ends ? `returns ${returned ? checker.typeToString(returned) : 'nothing'}, which is no name where it ends without one; return a state name on every path` : 'ends in a way not settled as written'}`,
       fn,
     )
     return
   }
-  for (const returned of returnsOf(ts, fn)) readNames(returned, host)
+  for (const returned of ends.values) readNames(returned, host)
 }
 
 /** Every name a value given as one may be: an `initial` given as a value, and the timer `arm` is given. */
