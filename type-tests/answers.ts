@@ -1,38 +1,312 @@
-// A two-phase answer is the state's it was built for, and a refusal is an `Error`. Each refusal is under the
+// What an answer gives, at once or by its work, checked against what the ask declares, each refusal under the
 // `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
-import { given, isRefusal, type Refusal } from '../contract/index.ts'
-import { state, type Work } from '../door/index.ts'
+import { given } from '../contract/index.ts'
+import { answered, state, type AnsweredWith } from '../door/index.ts'
 
 type Counter = { data: { count: number }; states: { open: {}; closed: { given: { reason: string } } } }
-type CounterEvent = { type: 'CLOSE' }
-type CounterAsks = { READ: { args: {}; answer: number } }
-type Labelled = { data: { label: string } }
-const define = state<Counter, CounterEvent, CounterAsks>()
-const counter = { data: { count: 0 }, initial: 'open' } as const
+type CounterAsks = {
+  READ: { args: {}; answer: number }
+  ADD: { args: {}; answer: number }
+  CLOSE: { args: {}; answer: 'closed' }
+  ADD_LATER: { args: { after: string }; answer: 'added' }
+}
+const counter = state<Counter, never, CounterAsks>()
+const closed = { data: { reason: given } } as const
+declare const flag: boolean
+
+// An answer given at once with `answered` is the ask's, and the change beside it is the state's
+// holds: answer.typed
+// holds: data.change-typed
+export const atOnce = [
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: {
+          READ: (_args, { data }) => answered(data.count),
+          ADD: (_args, { data }) => answered(data.count, flag ? { data: { count: data.count + 1 } } : undefined),
+          CLOSE: () => answered('closed' as const, { at: 'closed', data: { reason: 'done' } }),
+        },
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: {
+          // @ts-expect-error the answer is still checked: this ask answers with a number
+          ADD: () => answered('one', { data: { count: 1 } }),
+          // @ts-expect-error and so it is with nothing beside it
+          READ: () => answered('not a number'),
+        },
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: {
+          // @ts-expect-error a change beside an answer is checked as any other
+          ADD: (_args, { data }) => answered(data.count, flag ? { data: { count: 'more' } } : undefined),
+        },
+      },
+      closed,
+    },
+  }),
+]
+
+// holds: data.follows-the-path
+export const movedByAnAnswer = [
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      // @ts-expect-error a move into `closed` beside an answer gives its reason too
+      open: { answers: { CLOSE: () => answered('closed' as const, { at: 'closed' }) } },
+      closed,
+    },
+  }),
+]
+
+// What `answered` gives says the answer and the change it was given, and it is given an answer
+const single: AnsweredWith<number, undefined> = answered(1)
+const conditional: AnsweredWith<number, { data: { count: number } } | undefined> = answered(
+  1,
+  flag ? { data: { count: 1 } } : undefined,
+)
+// holds: answer.typed
+export const made = [
+  single,
+  conditional,
+  // @ts-expect-error what it says it answers is what it was given
+  answered(1) satisfies AnsweredWith<string, undefined>,
+  // @ts-expect-error and it is given an answer
+  answered(),
+]
+
+// An answer by work: its name is the key it is answered under, its `done` is given the ask's arguments, and gives the
+// answer, at once or with a change
+// holds: answer.typed
+export const byWork = [
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          READ: (_args, { data }) => data.count,
+          ADD_LATER: answer('ADD_LATER', {
+            prepare: (args, { data }) => ({ after: args.after, base: data.count }),
+            work: async (input) => ({ next: input.base + 1, tag: input.after }),
+            done: (outcome, { data, args }) => {
+              if (!outcome.ok) return 'added' as const
+              const after: string = args.after
+              void after
+              return answered('added' as const, { data: { count: data.count + outcome.value.next } })
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        // @ts-expect-error an answer by work is answered under its own name
+        answers: (answer) => ({
+          READ: answer('ADD', { work: async () => 1, done: () => 1 }),
+        }),
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          ADD_LATER: answer('ADD_LATER', {
+            work: async () => 1,
+            done: (_outcome, { args }) => {
+              // @ts-expect-error the arguments are the ask's, as it declares them
+              const after: number = args.after
+              void after
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          ADD_LATER: answer('ADD_LATER', {
+            work: async () => 1,
+            // @ts-expect-error the change `done` gives beside its answer is checked as any other
+            done: (_outcome, { data }) => answered('added' as const, { data: { count: String(data.count) } }),
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+]
+
+// An ask that may answer anything is answered by `answered` from its work, with `prepare` or without. What the work
+// gives is a value whose type is known: one typed `unknown` may be a promise, and is refused as one would be
+type UnknownAsks = { RAW: { args: {}; answer: unknown }; RAW_PREP: { args: { id: string }; answer: unknown } }
+const raw = state<{ data: { n: number } }, never, UnknownAsks>()
+
+// holds: answer.typed
+export const anything = [
+  raw({
+    data: { n: 0 },
+    answers: (answer) => ({
+      RAW: answer('RAW', {
+        work: async () => ({ ok: true }),
+        done: (out) => answered(out.ok ? out.value : null),
+      }),
+      RAW_PREP: answer('RAW_PREP', {
+        prepare: (args, { data }) => `${args.id}:${data.n}`,
+        work: async (key) => ({ key }),
+        done: (out) => answered(out.ok ? out.value : null),
+      }),
+    }),
+  }),
+  raw({
+    data: { n: 0 },
+    answers: (answer) => ({
+      RAW: answer('RAW', {
+        work: async () => ({ ok: true }),
+        // @ts-expect-error and still not with what would be awaited
+        done: () => answered(Promise.resolve(1)),
+      }),
+    }),
+  }),
+]
+
+// A refusal is kept by handing it to `answered`, from `prepare` or `done`, with a change beside it or without
+type PackAsks = { DISABLE: { args: { id: string }; answer: { id: string }; refuses: { busy: {}; refused: {} } } }
+const pack = state<{ data: { n: number } }, never, PackAsks>()
+
+// holds: answer.typed
+export const kept = [
+  pack({
+    data: { n: 0 },
+    answers: (answer) => ({
+      DISABLE: answer('DISABLE', {
+        prepare: ({ id }, { refuse }) => {
+          if (id === '') return answered(refuse('busy', 'empty'))
+          return { id }
+        },
+        work: async ({ id }) => id.length > 0,
+        done: (out, { args, data, refuse }) => {
+          if (!out.ok || !out.value) return answered(refuse('refused', 'could not stop'), { data: { n: data.n + 1 } })
+          return { id: args.id }
+        },
+      }),
+    }),
+  }),
+  pack({
+    data: { n: 0 },
+    answers: (answer) => ({
+      DISABLE: answer('DISABLE', {
+        prepare: ({ id }, { refuse }) => {
+          // @ts-expect-error a kind the ask does not declare is not one `prepare` refuses as
+          if (id === '') return answered(refuse('gone', 'empty'))
+          return { id }
+        },
+        work: async ({ id }) => id.length > 0,
+        done: (_out, { args }) => ({ id: args.id }),
+      }),
+    }),
+  }),
+  pack({
+    data: { n: 0 },
+    answers: (answer) => ({
+      DISABLE: answer('DISABLE', {
+        work: async ({ id }) => id.length > 0,
+        // @ts-expect-error nor one `done` does
+        done: (_out, { refuse }) => answered(refuse('gone', 'could not stop')),
+      }),
+    }),
+  }),
+  pack({
+    data: { n: 0 },
+    answers: { DISABLE: (_args, { refuse }) => answered(refuse('busy', 'kept')) },
+  }),
+  pack({
+    data: { n: 0 },
+    // @ts-expect-error an error that is no refusal is not handed to `answered`
+    answers: { DISABLE: () => answered(new Error('plain')) },
+  }),
+  pack({
+    data: { n: 0 },
+    // @ts-expect-error nor given alone
+    answers: { DISABLE: () => new Error('plain') },
+  }),
+]
+
+// A handler of an ask is given the arguments the ask declares
+// holds: answer.typed
+export const argued = [
+  pack({ data: { n: 0 }, answers: { DISABLE: ({ id }) => ({ id }) } }),
+  pack({
+    data: { n: 0 },
+    answers: {
+      // @ts-expect-error and no field it does not declare
+      DISABLE: (args) => ({ id: args.name }),
+    },
+  }),
+]
+
+// A two-phase answer is the state's it was built for: its shape, its path and its events
+type Phased = { data: { count: number }; states: { open: {}; closed: { given: { reason: string } } } }
+type PhasedEvent = { type: 'CLOSE' }
+type PhasedAsks = { READ: { args: {}; answer: number } }
+type PhasedLabel = { data: { label: string } }
+const phased = state<Phased, PhasedEvent, PhasedAsks>()
+const phasedCounter = { data: { count: 0 }, initial: 'open' } as const
 
 // holds: answer.two-phase-is-its-states
 export const twoPhase = [
-  define({
-    ...counter,
+  phased({
+    ...phasedCounter,
     states: {
       open: {
         answers: (answer) => {
           const entry = answer('READ', { work: async () => 1, done: (outcome) => (outcome.ok ? outcome.value : 0) })
-          state<Labelled, never, CounterAsks>()({
+          state<PhasedLabel, never, PhasedAsks>()({
             data: { label: 'x' },
             // @ts-expect-error an entry built for one state is no entry of a state of another shape
             answers: () => ({ READ: entry }),
           })
-          define({
-            ...counter,
+          phased({
+            ...phasedCounter,
             states: {
               open: {},
               // @ts-expect-error nor of another state of the same root, whose data its steps were not written for
               closed: { data: { reason: given }, answers: () => ({ READ: entry }) },
             },
           })
-          define({
-            ...counter,
+          phased({
+            ...phasedCounter,
             states: {
               // @ts-expect-error a table written as it is takes steps, and a two-phase entry only through the builder
               open: { answers: { READ: entry } },
@@ -46,8 +320,8 @@ export const twoPhase = [
     },
   }),
   // What the builder made for a state goes in that state's table, beside a step
-  define({
-    ...counter,
+  phased({
+    ...phasedCounter,
     states: {
       open: {
         answers: (answer) => ({
@@ -94,99 +368,5 @@ export const twoPhaseApart = [
       })
       return { READ: entry }
     },
-  }),
-]
-
-// What `isRefusal` takes is an `Error`, so it narrows what was caught to one, and leaves what it does not take as it was
-declare const caught: unknown
-declare const failed: Error
-declare const errOrText: Error | string
-declare const either: TypeError | RangeError
-
-// holds: answer.refusal-is-an-error
-export const refusals = [
-  () => {
-    if (!isRefusal(caught)) return undefined
-    const error: Error = caught
-    const refusal: Refusal = caught
-    return [error.message, refusal.kind, refusal.data]
-  },
-  () => {
-    if (isRefusal(caught)) return undefined
-    // @ts-expect-error what is not a refusal is still what it was before, which is not known to be an `Error`
-    const error: Error = caught
-    return error
-  },
-  () => {
-    if (isRefusal(failed)) return undefined
-    // @ts-expect-error an `Error` that is no refusal is still an `Error`, and not nothing
-    const impossible: never = failed
-    const message: string = failed.message
-    return [impossible, message]
-  },
-  () => {
-    if (isRefusal(errOrText)) return undefined
-    // @ts-expect-error what is not a refusal may still be an `Error`, so the `Error` stays in the union
-    const text: string = errOrText
-    const kept: Error | string = errOrText
-    return [text, kept]
-  },
-  () => {
-    if (isRefusal(errOrText)) return undefined
-    // @ts-expect-error and so does the text
-    const error: Error = errOrText
-    return error
-  },
-  () => {
-    if (isRefusal(either)) return undefined
-    // @ts-expect-error a union of `Error`s is kept as it was, not narrowed to nothing
-    const impossible: never = either
-    const kept: TypeError | RangeError = either
-    return [impossible, kept]
-  },
-]
-
-// Work that declares no progress is handed none, so it is called with what it may stop on and ask alone
-declare const scope: Parameters<Work<string, number, unknown>>[1]
-const ping: Work<string, number> = (id) => id.length
-const counting: Work<string, number, number> = (id, { progress }) => (progress(1), id.length)
-
-// holds: work.no-progress-unneeded
-export const progressless = [
-  ping('u1', { signal: scope.signal, ask: scope.ask }),
-  // @ts-expect-error work that declares progress is handed somewhere to report it
-  counting('u1', { signal: scope.signal, ask: scope.ask }),
-  counting('u1', { signal: scope.signal, ask: scope.ask, progress: () => {} }),
-  state<{ data: { id: string } }>()({
-    data: { id: '' },
-    loads: (load) => ({
-      plain: load({
-        work: (_input, { progress }) => {
-          // @ts-expect-error there is no progress to report, so nothing is called
-          progress(1)
-          // @ts-expect-error and what stands for it is nothing, not a value of every type
-          const leaked: string = progress
-          return leaked
-        },
-        done: () => {},
-      }),
-      none: load({
-        work: (_input, { progress }) => {
-          const none: undefined = progress
-          return none
-        },
-        done: () => {},
-      }),
-    }),
-    run: (run) =>
-      run({
-        work: (_input, { progress }) => {
-          // @ts-expect-error nor in a run
-          progress(1)
-          // @ts-expect-error nor is it anything a run could use
-          const leaked: string = progress
-          return leaked
-        },
-      }),
   }),
 ]
