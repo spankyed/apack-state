@@ -102,7 +102,7 @@ for (const [name, kernel] of kernels) {
     )
   })
 
-  test(`${name}: what is no table of options, or not where the builder reads it, or an args that is no function, is handed on to the kernel, which refuses it`, () => {
+  test(`${name}: what is no table of options, or not where the builder reads it, is handed on to the kernel, which refuses it`, () => {
     const started = []
     for (const [what, build] of [
       ['a timer', { arms: ({ single }) => ({ t: single(5) }) }],
@@ -110,37 +110,57 @@ for (const [name, kernel] of kernels) {
       ['an ask', { calls: ({ single }) => ({ c: single('svc', 'GET', 5) }) }],
       // Its own work is built from one argument and an ask from three: two are neither, whatever the first is
       ['two arguments', { calls: ({ single }) => ({ c: single({ work: () => {} }, 'GET') }) }],
-      // An `args` that is no function, and not `undefined`, which is none, is the call's to be refused for
-      ['a call whose args is no function', { calls: ({ single }) => ({ c: single({ args: 5, work: () => {} }) }) }],
-      ['an ask whose args is no function', { calls: ({ single }) => ({ c: single('svc', 'GET', { args: 5 }) }) }],
-      [
-        'a follow whose args is no function',
-        { follows: (follow) => ({ f: follow({ feature: 'f', view: 'v', args: 5 }) }) },
-      ],
-      [
-        'a load whose args is no function',
-        { loads: (load) => ({ l: load('svc', 'GET', { args: 5, done: () => {} }) }) },
-      ],
-      ['a start whose args is no function', { starts: (start) => ({ c: start({ state: state()({}), args: 5 }) }) }],
-      // `null` among them: it is a value, and no function, where `undefined` alone is none
-      ['a call whose args is null', { calls: ({ single }) => ({ c: single({ args: null, work: () => {} }) }) }],
-      ['an ask whose args is null', { calls: ({ single }) => ({ c: single('svc', 'GET', { args: null }) }) }],
-      ['a load whose args is null', { loads: (load) => ({ l: load({ args: null, work: () => {}, done: () => {} }) }) }],
-      [
-        'a load that asks whose args is null',
-        { loads: (load) => ({ l: load('svc', 'GET', { args: null, done: () => {} }) }) },
-      ],
-      [
-        'a follow whose args is null',
-        { follows: (follow) => ({ f: follow({ feature: 'f', view: 'v', args: null }) }) },
-      ],
-      ['a start whose args is null', { starts: (start) => ({ c: start({ state: state()({}), args: null }) }) }],
     ]) {
       const b = bench(kernel)
       const out = b.start('s', state()(build))
       if (b.read('s') !== undefined || of(out, 'defect').length !== 1) started.push(what)
     }
     equal(started, [], 'none of them is started')
+  })
+
+  /**
+   * Each kind of declaration that takes an `args`, given everything else it needs, so that what `args` is decides
+   * alone whether it is refused.
+   */
+  const declaring = [
+    ['a call', (args) => ({ calls: ({ single }) => ({ c: single({ args, work: () => {} }) }) })],
+    ['an ask', (args) => ({ calls: ({ single }) => ({ c: single('svc', 'GET', { args, done: () => {} }) }) })],
+    [
+      'a follow',
+      (args) => ({ follows: (follow) => ({ f: follow({ feature: 'f', view: 'v', args, updated: () => {} }) }) }),
+    ],
+    ['a load', (args) => ({ loads: (load) => ({ l: load({ args, work: () => {}, done: () => {} }) }) })],
+    ['a load that asks', (args) => ({ loads: (load) => ({ l: load('svc', 'GET', { args, done: () => {} }) }) })],
+    ['a start', (args) => ({ starts: (start) => ({ c: start({ state: state()({}), args }) }) })],
+  ]
+
+  test(`${name}: an args that is no function, null among them, is handed on to the kernel, which refuses it for that`, () => {
+    const wrong = []
+    for (const [what, build] of declaring) {
+      // `null` is a value, and no function, where `undefined` alone is none
+      for (const args of [5, null]) {
+        const b = bench(kernel)
+        const defects = of(b.start('s', state()(build(args))), 'defect')
+        if (b.read('s') !== undefined || defects.length !== 1 || !/\bargs\b/.test(defects[0].message))
+          wrong.push([what, args, defects.map((defect) => defect.message)])
+      }
+    }
+    equal(wrong, [], 'each is not started, and the one defect is its args')
+  })
+
+  test(`${name}: the same declarations, with args written undefined or a function, are started`, () => {
+    const wrong = []
+    for (const [what, build] of declaring) {
+      for (const [how, args] of [
+        ['undefined', undefined],
+        ['a function', () => ({})],
+      ]) {
+        const b = bench(kernel)
+        const defects = of(b.start('s', state()(build(args))), 'defect')
+        if (b.read('s') === undefined || defects.length !== 0) wrong.push([what, how, defects.map((d) => d.message)])
+      }
+    }
+    equal(wrong, [], 'each is started, with no defect')
   })
 
   test(`${name}: a start and a follow declared with args written undefined, not through the door, are asked with {}`, () => {
