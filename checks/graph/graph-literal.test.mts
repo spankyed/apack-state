@@ -338,10 +338,12 @@ const later = (): void => {
 later()
 const options = { from: [field.k] }`
       const rest = `on: { GO: (_e, { data }) => ({ data: { id: data.id, name: data.name + 1 } }) },`
-      const result = await seen(
-        loading(prelude, `{ ...options, args: (d) => ({ name: d.name }), ${WORK}, done: () => {} }`, rest),
-        { steps: ['GO'] },
-      )
+      // `args` is given the fields `from` names. The door names them by `from` as narrowed, `id`, which the call has
+      // written past: the kernel gives it `name`.
+      const args = `(d) => ({ name: (d as Record<string, unknown>)['name'] })`
+      const result = await seen(loading(prelude, `{ ...options, args: ${args}, ${WORK}, done: () => {} }`, rest), {
+        steps: ['GO'],
+      })
       deepStrictEqual(result.graph.loads, ['p: work, from id, name'])
       // The kernel loads it from `name`, which `GO` changes, and asks again for what that changes.
       strictEqual(result.launched, 2)

@@ -850,7 +850,7 @@ export const write = (program: Program, index: string): string => {
 import type { Scope as Scoped } from '${index}'
 type S = { data: { k: 'x' | 'y'; f: boolean }; states: { a: {}; b: {}; c: {} } }
 type E = { type: 'GO' }
-type Scope = Scoped<S, '', E, never>
+type Scope = Scoped<S, '', E, never> | Scoped<S, 'a', E, never>
 ${w.top.map(statement).join('\n')}
 export const g = state<S, E>()({
   ${first}${fields.join(',\n  ')},
