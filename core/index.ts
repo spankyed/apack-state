@@ -684,6 +684,8 @@ function leave(w: Working, ref: string, depth: number, stopping: boolean, gaveUp
       }
     } else if (work.kind === 'write') gaveUp.push(`${work.where}'s write`)
     w.s.work = put(w.s.work, id, { ...must(get(w.s.work, id)), flying: false })
+    // Nor is a call this step launched: a step that leaves the state of its own call takes it back
+    if (work.kind === 'call') unlaunch(w, id)
   }
 
   if (level.holds.length > 0) {
@@ -1142,6 +1144,11 @@ const waits = (slot: Slot | undefined, at: string, id: number): InLine | undefin
  */
 const takeBack = (w: Working, id: number): void => {
   dropWork(w, id)
+  unlaunch(w, id)
+}
+
+/** Forgets dropped work this step launched: it leaves the step neither launched nor aborted, and is owed nothing. */
+const unlaunch = (w: Working, id: number): void => {
   if (!w.out.some((output) => output.kind === 'launch' && output.work === id)) return
   w.unlaunched.push(id)
   settled(w, id, { ok: true, value: undefined })

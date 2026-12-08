@@ -329,7 +329,9 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **A call is launched once its handler has returned** and the change it returned is made, so its `args` is given the
   data as the change left it, and it is launched as the step leaves. A handler that fails takes its calls with it.
   What the step itself takes back, by a `cancel` or by a `restart`, is never launched: no work runs for a call its
-  own step ended, and only what the step leaves in flight is launched, in the order it was called.
+  own step ended, and only what the step leaves in flight is launched, in the order it was called. A step that leaves
+  the state of a call it made, by a handler it raised, takes that call back the same way; one launched before is
+  aborted.
 - **A call belongs to the state that declares it.** Leaving that state, or entering it again, takes back what it has
   in flight and drops what waits for a slot, and their `done` never runs. A `cancel` does the same for the call it
   names, in the order the handler wrote it among its calls, and is undone with the handler as a call is.

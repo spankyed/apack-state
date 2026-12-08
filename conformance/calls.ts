@@ -352,6 +352,65 @@ export const calls: readonly Case[] = [
     },
   },
 
+  // holds: call.after-the-handler
+  {
+    name: 'a call its own step leaves the state of is never launched, and one launched by a step before is aborted',
+    run: (kernel) => {
+      const state = define({
+        initial: 'a',
+        on: { BACK: () => ({ at: 'a' }) },
+        states: {
+          a: {
+            calls: {
+              one: { kind: 'single', work },
+              keyed: { kind: 'each', concurrency: 1, work },
+              more: { kind: 'many', work: other },
+            },
+            on: {
+              GO: (_event, { call, raise }) => (call('one', 'a'), raise({ type: 'AWAY' })),
+              KEYED: (_event, { call, raise }) => (
+                call('keyed', 1, 'k'),
+                call('keyed', 2, 'j'),
+                call('more', 'm'),
+                call('more', 'n'),
+                raise({ type: 'AWAY' })
+              ),
+              CALL: (_event, { call }) => call('one', 'b'),
+              LEAVE: (_event, { call, raise }) => (call('more', 'o'), raise({ type: 'AWAY' })),
+            },
+            internal: { AWAY: () => ({ at: 'b' }) },
+          },
+          b: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const go = b.event('s', 'GO')
+      equal(
+        [of(go, 'launch').length, of(go, 'abort').length, b.read('s')?.at],
+        [0, 0, 'b'],
+        'a call whose state a handler its step raised leaves is neither launched nor aborted',
+      )
+      ok(kernel.idle(b.config), 'and leaves nothing to wait for')
+      b.event('s', 'BACK')
+      const keyed = b.event('s', 'KEYED')
+      equal(
+        [of(keyed, 'launch').length, of(keyed, 'abort').length, kernel.idle(b.config)],
+        [0, 0, true],
+        'nor is a call for each key, those waiting for a slot too, nor a many call',
+      )
+      b.event('s', 'BACK')
+      const called = b.event('s', 'CALL')
+      const before = must(works(called)[0])
+      const left = b.event('s', 'LEAVE')
+      equal(
+        [of(left, 'launch').length, aborted(left)],
+        [0, [before]],
+        'and a call launched by a step before is aborted by a step that leaves its state, beside its own, which is not',
+      )
+    },
+  },
+
   // holds: call.when-pending
   {
     name: 'a call restarted in its own step is launched once, with what it was called with last',

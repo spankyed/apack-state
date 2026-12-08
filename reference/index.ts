@@ -822,6 +822,8 @@ const leave = (w: Working, leaving: readonly number[], stopping: boolean): strin
       // A call waiting for a slot was never launched, and is owed nothing
       waiting: w.cfg.waiting.filter((waiting) => waiting.entry !== entry),
     }
+    // Nor is a call this step launched: a step that leaves the state of its own call takes it back
+    for (const work of dropped) if (work.kind === 'call') unlaunch(w, work.id)
 
     w.cfg = {
       ...w.cfg,
@@ -1154,11 +1156,14 @@ const drop = (w: Working, dropped: readonly WorkEntry[]): void => {
  */
 const takeBack = (w: Working, calls: readonly WorkEntry[]): void => {
   drop(w, calls)
-  for (const work of calls) {
-    if (!w.out.some((output) => output.kind === 'launch' && output.work === work.id)) continue
-    w.unlaunched.push(work.id)
-    settled(w, work.id, { ok: true, value: undefined })
-  }
+  for (const work of calls) unlaunch(w, work.id)
+}
+
+/** Forgets dropped work this step launched: it leaves the step neither launched nor aborted, and is owed nothing. */
+const unlaunch = (w: Working, id: number): void => {
+  if (!w.out.some((output) => output.kind === 'launch' && output.work === id)) return
+  w.unlaunched.push(id)
+  settled(w, id, { ok: true, value: undefined })
 }
 
 /**

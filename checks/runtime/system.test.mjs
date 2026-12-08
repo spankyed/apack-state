@@ -5,6 +5,7 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { state } from '../../door/index.ts'
+import { define } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -581,5 +582,40 @@ for (const [name, kernel] of kernels) {
       ],
       'and each throw is a fault, where what reports a fault throws too',
     )
+  })
+
+  test(`${name}: no work runs for a call its own step takes back, by a cancel, a restart or leaving its state`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const ran = []
+    const work = async (input, { signal }) => void ran.push([input, signal.aborted])
+    const s = sys.start(
+      's',
+      define({
+        initial: 'a',
+        on: { BACK: () => ({ at: 'a' }) },
+        states: {
+          a: {
+            calls: { c: { kind: 'single', work }, k: { kind: 'each', whenPending: 'restart', work } },
+            on: {
+              CANCEL: (_event, { call, cancel }) => (call('c', 'cancelled'), cancel('c')),
+              RESTART: (_event, { call }) => (
+                call('k', 'first', 'k'),
+                call('k', 'second', 'k'),
+                call('k', 'last', 'k')
+              ),
+              LEAVE: (_event, { call, raise }) => (call('c', 'left'), raise({ type: 'AWAY' })),
+            },
+            internal: { AWAY: () => ({ at: 'b' }) },
+          },
+          b: {},
+        },
+      }),
+    )
+    for (const type of ['CANCEL', 'RESTART', 'LEAVE']) {
+      sys.send(s, { type })
+      await sys.settled()
+    }
+    equal(ran, [['last', false]], 'only the call its step left in flight runs, and is not aborted as it starts')
+    equal([sys.read(s)?.at, defects], ['b', []], 'with nothing else to say')
   })
 }

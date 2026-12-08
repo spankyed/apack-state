@@ -685,7 +685,7 @@ export const CLAIMS = [
   // ---- Calls ----
   {
     id: 'call.after-the-handler',
-    says: 'A call is made once the handler that calls it has returned and its change is made: its `args` is given the data as the change left it, in the handler’s unit, so args that throw fail the handler; it is launched when the step leaves, and undone with a handler that fails. What the step itself takes back, by a cancel or a restart, is never launched, so no work runs for it.',
+    says: 'A call is made once the handler that calls it has returned and its change is made: its `args` is given the data as the change left it, in the handler’s unit, so args that throw fail the handler; it is launched when the step leaves, and undone with a handler that fails. What the step itself takes back, by a cancel, a restart or leaving the state that declares it, is never launched, so no work runs for it; a call launched by a step before is aborted.',
     from: `${API}, Def keys`,
     needs: BEHAVIOUR,
   },
