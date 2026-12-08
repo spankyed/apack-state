@@ -102,7 +102,7 @@ export const enteringUnread = state<Loading, E>()({
 // holds: door.entered-steps
 // Each refusal says why, as what the compiler says of it
 type Refusal<T> = T extends Refused<infer W> ? W : 'none'
-const watching = state<{ data: { n: number } }, E>()
+declare const watching: ReturnType<typeof state<{ data: { n: number } }, E>>
 type SetupRefused = Refusal<NonNullable<Typed<Loading, '', Loading, E, {}, never>['setup']>>
 type EnteredRefused = Refusal<
   Parameters<typeof watching<{ data: { n: number }; entered: () => () => void }>>[0]['entered']
@@ -366,7 +366,7 @@ export const drafts = [
 type Ready = { type: 'READY'; id: string }
 type KidShape = { data: { n: number }; given: { id: string }; reports: Ready }
 type KidEvents = { type: 'INC' }
-const kid = state<KidShape, KidEvents, { COUNT: { args: undefined; answer: number } }>()({
+const kid = state<KidShape, KidEvents, { COUNT: { answer: number } }>()({
   data: { n: 0, id: given },
   answers: { COUNT: (_args, { data }) => data.n },
 })
@@ -506,7 +506,7 @@ export const children = [
 
 // A definition starts each state its shape says, as that state, and no other
 type Plain = { data: { n: number } }
-type Counts = { COUNT: { args: undefined; answer: number } }
+type Counts = { COUNT: { answer: number } }
 const plainKid = state<Plain, { type: 'A' }, Counts>()({
   data: { n: 0 },
   answers: { COUNT: (_args, { data }) => data.n },
@@ -591,7 +591,7 @@ export const netted = [
       count: load({
         // What a state another started answers is what its shape says
         work: async (_input: undefined, { ask }) => {
-          const ended = await ask(startedOne, 'COUNT', undefined)
+          const ended = await ask(startedOne, 'COUNT')
           return ended.ok ? (ended.value satisfies number) : 0
         },
         done: (ended) => (ended.ok ? { data: { count: ended.value } } : undefined),
@@ -599,7 +599,7 @@ export const netted = [
     }),
   }),
 ]
-declare const startedOne: Started<KidShape, KidEvents, { COUNT: { args: undefined; answer: number } }>
+declare const startedOne: Started<KidShape, KidEvents, { COUNT: { answer: number } }>
 
 // A system reaches a state another started the same way, by the handle of the one that started it
 declare const sys: System
@@ -643,9 +643,9 @@ type Files = {
       events: never
       asks: {
         READ: { args: { path: string }; answer: string; refuses: 'missing'; progress: { read: number } }
-        LIST: { args: undefined; answer: readonly string[] }
+        LIST: { answer: readonly string[] }
         SAVE: { args: { page: number } | undefined; answer: number }
-        PEEK: { args: undefined; answer: string; progress?: { read: number } }
+        PEEK: { answer: string; progress?: { read: number } }
       }
     }
     log: { events: { type: 'LINE'; line: string } }
@@ -658,11 +658,7 @@ type Files = {
 }
 type Reader = { data: { path: string; text: string; rows: number; read: number } }
 const peers = { shell: true, brain: true } as const
-const reader = stateIn<Files>({ resolve: (name) => `pack/${name}`, peers })<
-  Reader,
-  E,
-  { OPEN: { args: undefined; answer: string } }
->()
+const reader = stateIn<Files>({ resolve: (name) => `pack/${name}`, peers })<Reader, E, { OPEN: { answer: string } }>()
 const text = { path: '', text: '', rows: 0, read: 0 }
 export const asking = [
   reader({

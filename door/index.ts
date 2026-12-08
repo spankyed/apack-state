@@ -46,7 +46,11 @@ export type { Refused } from './shadow.ts'
 
 /** One ask: what it is given, what it answers, and the kinds it may refuse as. */
 export interface AskShape {
-  readonly args: unknown
+  /**
+   * What it is given. An ask that takes nothing declares none, and is handed `{}`: arguments of `undefined` or `void`
+   * alone are refused where they are declared (`ArgsDeclared`).
+   */
+  readonly args?: unknown
   readonly answer: unknown
   /** The kinds it may refuse as: their names, or each with the fields a refusal of that kind carries. */
   readonly refuses?: string | Readonly<Record<string, object>>
@@ -118,11 +122,11 @@ export interface Each<T extends AnyState> {
 /** Any state, as something another starts and a reader reads. */
 export type AnyState = State<Shape, AnyEvent, Asks>
 /** The shape a state was defined against. */
-export type ShapeOf<T> = T extends State<infer S, AnyEvent, Asks> ? S : never
+export type ShapeOf<T> = T extends State<infer S, AnyEvent, Asks, unknown> ? S : never
 /** The events a state takes. */
-export type EventsOf<T> = T extends State<Shape, infer E, Asks> ? E : never
+export type EventsOf<T> = T extends State<Shape, infer E, Asks, unknown> ? E : never
 /** The asks a state answers. */
-export type AsksOf<T> = T extends State<Shape, AnyEvent, infer A> ? A : never
+export type AsksOf<T> = T extends State<Shape, AnyEvent, infer A, unknown> ? A : never
 
 // ---- What a state can reach ----
 
@@ -134,7 +138,10 @@ export type AsksOf<T> = T extends State<Shape, AnyEvent, infer A> ? A : never
 export interface Net {
   readonly here: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
   readonly peers?: Readonly<Record<string, { readonly events: AnyEvent; readonly asks?: Asks }>>
-  readonly views: Readonly<Record<string, Readonly<Record<string, { readonly args: unknown; readonly rows: unknown }>>>>
+  /** Each view's arguments and rows. A view that takes nothing declares no `args`, as an ask does. */
+  readonly views: Readonly<
+    Record<string, Readonly<Record<string, { readonly args?: unknown; readonly rows: unknown }>>>
+  >
 }
 
 /**
@@ -236,33 +243,163 @@ type AsksNamed<N extends Net, K> = Named<N, K> extends { readonly asks: infer A 
 /** An ask of a table of them, as the shape it is. */
 type Shaped<Q> = Q extends AskShape ? Q : never
 /**
- * Whether what an ask or a view is given may be left out, the same for every form that asks: where `{}` is all it
- * needs, as an object whose every field may be left out is, or where it is `undefined` or `void` and nothing else.
- * Left out, the asker hands `{}`, which is a value of the first and, of the second, what `legacy` handed. A union of
- * either with anything else is written, since `{}` is a value of neither.
+ * What an ask or a view is given, as it declares it: its `args`, and `{}` where it declares none, the value every
+ * asker hands it then. An answer to one that declares none reads no field of it, since it has none.
  */
-export type TakesNothing<Args> = {} extends Args
-  ? true
-  : // Arguments of `never` have no value, so none is handed for them; arguments of `any` take `{}` above
-    [Args] extends [never]
+export type ArgsOf<Q> = Q extends unknown ? ('args' extends keyof Q ? Required<Q>['args' & keyof Q] : {}) : never
+/**
+ * Whether what an ask or a view is given may be left out, the same for every form that asks: where `{}` is a value of
+ * its arguments, as of none declared, of `{}` and of an object whose every field may be left out. Left out, the asker
+ * hands `{}`. Everywhere else they are written, a union with `undefined` included, since `{}` is no value of it.
+ */
+export type TakesNothing<Args> = {} extends Args ? true : false
+/**
+ * What is written in an ask's place for its arguments: what they are, with `void` read as `undefined`. A place that
+ * takes `void` may be left out where it stands last, so without this, arguments of text or `void`, which `{}` is no
+ * value of, could be left out and handed `{}`.
+ */
+export type Written<Args> = Args extends void ? undefined : Args
+
+/** What declaring arguments of `undefined` or `void` alone is refused with: the fix. */
+export type NoArgs = 'an ask or a view that takes nothing declares no `args`'
+/**
+ * Whether arguments are `undefined` or `void` and nothing else, or both, which no ask or view declares: one that takes
+ * nothing declares no `args`. `undefined` is a value of `void`, so this asks of `void` alone. `never` and `any` are
+ * neither.
+ */
+type Undeclared<Args> = 0 extends 1 & Args
+  ? false
+  : [Args] extends [never]
     ? false
-    : [Args] extends [undefined | void]
+    : [Args] extends [void]
       ? true
       : false
 /**
- * What is written in an ask's place for its arguments: what they are, with `void` read as `undefined`. A place that
- * takes `void` may be left out where it stands last, so without this one of text or `void` would be left out where
- * `TakesNothing` says it is written.
+ * Whether an ask or a view declares arguments of `undefined` or `void` alone, in any member of it where its shape is a
+ * union, each member being an ask of its own.
  */
-export type Written<Args> = Args extends void ? undefined : Args
+type UndeclaredAsk<Q> = true extends (Q extends unknown ? Undeclared<ArgsOf<Q>> : never) ? true : false
+/** `true` where there are no names, and `never` where there are. */
+type NoneOf<Names> = [Names] extends [never] ? true : never
+/**
+ * `Refusal` where there are names to refuse, and `unknown` where there are none. Where the names hang on a type
+ * parameter not yet known, as in a definition generic over its asks or its net, the compiler relates a value to the
+ * branches that could hold whatever the parameter turns out to be, and the refusal's cannot, since the parameter could
+ * be one with no names to refuse; so a generic definition is held to nothing until it is made concrete, and a value
+ * of it is refused wherever its asks are then named, as each place below does.
+ */
+type HeldToFix<Names, Refusal> = [NoneOf<Names>] extends [never] ? Refusal : unknown
+/** Where an ask is named, a refusal that names the fix if its arguments are declared `undefined` or `void` alone. */
+export type DeclaredArgs<Q> = HeldToFix<UndeclaredAsk<Q> extends true ? NoArgs : never, Refused<NoArgs>>
+/**
+ * Whether an ask's arguments may be left out where it is asked: where it takes nothing, and where its name is refused
+ * for arguments of `undefined` or `void` alone, so that the refusal, which names the fix, is what the compiler says.
+ */
+export type MayLeaveOut<Q> = TakesNothing<ArgsOf<Q>> extends true ? true : UndeclaredAsk<Q>
+/** The names, each after `P`, of the asks or views of a table that declare their arguments `undefined` or `void`. */
+type UndeclaredIn<A, P extends string = ''> = {
+  [K in keyof A & string]: UndeclaredAsk<A[K]> extends true ? `${P}${K}` : never
+}[keyof A & string]
+/** The state started under a name, one of many or the one. */
+type StartedState<T> = T extends Each<infer X> ? X : T
+/** Whether `T` is one of `Seen`, as a type and not only as a value of one. */
+type SeenIn<T, Seen> = true extends (
+  Seen extends unknown ? ((<V>() => V extends T ? 1 : 2) extends <V>() => V extends Seen ? 1 : 2 ? true : false) : never
+)
+  ? true
+  : false
+/**
+ * Every name, each after `P`, of an ask declaring arguments of `undefined` or `void` alone, of the states a table of
+ * starts `T` starts and of those they start in turn, as each one's shape says, however deep. A shape met again on the
+ * way, as a state that starts its own kind does, is not read again (`Seen`).
+ */
+type UndeclaredStarted<T, P extends string = '', Seen = never> = {
+  [K in keyof T & string]: StartedState<T[K]> extends infer X
+    ? | UndeclaredIn<AsksOf<X>, `${P}${K}.`>
+      | `${P}${K}.${RefusedOf<X>}`
+      | (SeenIn<ShapeOf<X>, Seen> extends true
+          ? never
+          : UndeclaredStarted<AllStarts<ShapeOf<X>>, `${P}${K}.`, Seen | ShapeOf<X>>)
+    : never
+}[keyof T & string]
+/**
+ * What a definition `D` says it starts, wherever in it, as the states its `starts` built, each carrying what it is
+ * refused for: what its shape may not say, where the shape says nothing of what it starts.
+ */
+type DefinedStarts<D> =
+  | (D extends { readonly starts: (...given: never) => infer B }
+      ? { readonly [K in keyof B]: B[K] extends BuiltStart<infer C, infer R> ? Refusing<StartedState<C>, R> : never }
+      : never)
+  | (D extends { readonly states: infer T } ? { [K in keyof T]: DefinedStarts<T[K]> }[keyof T] : never)
+/** The asks a state of a net or a peer of it answers: none where it says none. */
+type AsksIn<T> = T extends { readonly asks?: infer A } ? A : None
+/** Every name a net declares an ask or a view under whose arguments are `undefined` or `void` alone. */
+type UndeclaredInNet<N extends Net> =
+  | { [K in keyof N['here'] & string]: UndeclaredIn<AsksIn<N['here'][K]>, `${K}.`> }[keyof N['here'] & string]
+  | { [K in keyof PeersOf<N> & string]: UndeclaredIn<AsksIn<PeersOf<N>[K]>, `${K}.`> }[keyof PeersOf<N> & string]
+  | { [F in keyof N['views'] & string]: UndeclaredIn<N['views'][F], `${F}.`> }[keyof N['views'] & string]
+/** A field named for the fix that no value has, holding `Names`, where there are any. */
+type NamedForFix<Names> = HeldToFix<Names, { readonly [W in NoArgs]: Names }>
+/**
+ * What a net named outright, as `system<N>()` names it, is held to where it declares arguments of `undefined` or `void`
+ * alone: the field `ArgsDeclared` holds a definition to, holding each ask or view of its states, its peers and its
+ * views that does. `unknown` where none does, and where the net is not yet known (`HeldToFix`).
+ */
+export type NetArgsDeclared<N extends Net> = NamedForFix<UndeclaredInNet<N>>
+/**
+ * What a definition is held to where it declares arguments of `undefined` or `void` alone: a field named for the fix
+ * that no definition has, holding each ask or view that does. They are refused wherever they are declared: the asks
+ * the state answers (`A`), those of each state its shape says it starts (`S`) or its definition starts (`D`), where its
+ * shape says nothing of it, and those they start in turn however deep, and those of each state and peer of its net,
+ * with its views (`N`), and those a state `state` or `stateIn` made carries (`R`), which a state whose `R` is `unknown`
+ * or `any` does not say (`Untold`). `unknown` where none does, and where they are not yet known (`HeldToFix`).
+ */
+export type ArgsDeclared<S, A, N extends Net = never, D = {}, R = never> = NamedForFix<
+  UndeclaredNames<S, A, N, D> | NamesIn<R>
+> &
+  Untold<R>
+/**
+ * What a state is held to where its `R` is neither of the two forms `state` and `stateIn` give it, `never` or a record
+ * of the names it is refused for, which one check reads, `never` being assignable to a record, and `undefined` beside
+ * them, which is how an `R` is read where an optional property takes it (without `exactOptionalPropertyTypes`):
+ * `unknown`, `any`, `{}`, `object` or any other type a made `R` is assignable to says nothing of what it is refused
+ * for, so it is held to a field named for the fix, which no state has. Read apart from the names, so that a state whose
+ * asks are not yet known is held to it.
+ */
+export type Untold<R> = unknown extends R
+  ? { readonly [W in UntoldFix]: true }
+  : [R] extends [{ readonly names: string } | undefined]
+    ? unknown
+    : { readonly [W in UntoldFix]: true }
+/** The fix `Untold` names. */
+export type UntoldFix = 'a state typed to say nothing of what it is refused for: start it as `state` made it'
+/** The names an `R` a state carries holds. */
+type NamesIn<R> = unknown extends R ? never : R extends { readonly names: infer X extends string } ? X : never
+/** The names `ArgsDeclared` refuses a definition for, which what `state` and `stateIn` make carries (`State`'s `R`). */
+export type UndeclaredNames<S, A, N extends Net = never, D = {}> = UndeclaredWith<S, A, N, DefinedStarts<D>>
+/**
+ * What `state` and `stateIn` make carries as `State`'s `R`: nothing where a definition of shape `S`, asks `A` and net
+ * `N`, that built the tables of starts `B`, is refused for no name, and otherwise the names, as a record. A record and
+ * not the names alone, so that where they hang on a type parameter it is still not nothing: a state made generic is
+ * refused where it is taken as a state refused for nothing until they are known.
+ */
+export type ArgsRefused<S, A, N extends Net, B> = [UndeclaredWith<S, A, N, B>] extends [never]
+  ? never
+  : { readonly names: UndeclaredWith<S, A, N, B> }
+/** The names `UndeclaredNames` gives, of the tables of starts `B` a definition built. */
+type UndeclaredWith<S, A, N extends Net, B> =
+  | UndeclaredIn<A>
+  | UndeclaredStarted<AllStarts<S>, '', S>
+  | (B extends unknown ? UndeclaredStarted<B, '', S> : never)
+  | UndeclaredInNet<N>
 /**
  * What work's `ask` is given after the name: the ask's arguments, which may be left out where it takes nothing, and
  * a progress. What is written is a value of them, so `undefined` is written only where they take it.
  */
 type AskGiven<Q, P> =
-  TakesNothing<Shaped<Q>['args']> extends true
-    ? [] | [args: Read<Written<Shaped<Q>['args']>>, progress?: (this: void, updates: readonly P[]) => void]
-    : [args: Read<Written<Shaped<Q>['args']>>, progress?: (this: void, updates: readonly P[]) => void]
+  MayLeaveOut<Q> extends true
+    ? [] | [args: Read<Written<ArgsOf<Q>>>, progress?: (this: void, updates: readonly P[]) => void]
+    : [args: Read<Written<ArgsOf<Q>>>, progress?: (this: void, updates: readonly P[]) => void]
 type AsksOfPeer<N extends Net, K extends keyof PeersOf<N>> = PeersOf<N>[K] extends {
   readonly asks: infer A extends Asks
 }
@@ -314,7 +451,7 @@ type Ask<N extends Net> = [N] extends [never]
       /** A state this one started answers what the shape that started it says it answers. */
       <CA extends Asks, Q extends keyof CA & string>(
         to: StartedText<Shape, AnyEvent, CA>,
-        name: Q,
+        name: Q & DeclaredArgs<CA[Q]>,
         ...given: AskGiven<CA[Q], ProgressOf<CA[Q]>>
       ): PromiseLike<AnsweredBy<CA, Q>>
       /** Anything else, by its address or as a peer, answers any ask. */
@@ -343,7 +480,7 @@ type Ask<N extends Net> = [N] extends [never]
        */
       <CA extends Asks, Q extends keyof CA & string>(
         to: Started<Shape, AnyEvent, CA>,
-        name: Q,
+        name: Q & DeclaredArgs<CA[Q]>,
         ...given: AskGiven<CA[Q], ProgressOf<CA[Q]>>
       ): PromiseLike<AnsweredBy<CA, Q>>
     }
@@ -774,7 +911,7 @@ interface Awaiter<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q
  * `unknown` where it may, `never` where it may not.
  */
 type Fits<A, K extends string, Q extends AskShape> = K extends keyof A
-  ? [Q['args']] extends [Shaped<A[K]>['args']]
+  ? [ArgsOf<Q>] extends [ArgsOf<A[K]>]
     ? [Shaped<A[K]>['answer']] extends [Q['answer']]
       ? [Refuses<Shaped<A[K]>>] extends [Refuses<Q>]
         ? [ProgressOf<Shaped<A[K]>>] extends [ProgressOf<Q>]
@@ -930,7 +1067,7 @@ interface Phases<
   /** A step: it may refuse, answer at once, await work instead, or say what the work is given and change its state. */
   readonly prepare?: (
     this: void,
-    args: Q['args'],
+    args: ArgsOf<Q>,
     scope: AnswerScope<R, H, E, I, Q, K>,
   ) =>
     | Settled<Handed<In>>
@@ -943,7 +1080,7 @@ interface Phases<
   readonly done: (
     this: void,
     outcome: Outcome<Out>,
-    scope: AnswerScope<R, H, E, I, Q, K> & { readonly args: Q['args'] },
+    scope: AnswerScope<R, H, E, I, Q, K> & { readonly args: ArgsOf<Q> },
   ) => Ends<R, H, Q>
 }
 
@@ -959,7 +1096,7 @@ type TwoPhase<
 
 type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = <
   K extends keyof A & string,
-  In = A[K]['args'],
+  In = ArgsOf<A[K]>,
   Out = unknown,
 >(
   name: K,
@@ -968,7 +1105,7 @@ type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I ex
 
 type Answerer<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, K extends string> = (
   this: void,
-  args: Q['args'],
+  args: ArgsOf<Q>,
   scope: AnswerScope<R, H, E, I, Q, K>,
 ) => Ends<R, H, Q>
 
@@ -1065,8 +1202,9 @@ type Start<
   CA extends Asks,
   Given extends unknown[],
   Gives,
+  CR = never,
 > = {
-  readonly state: [Reported<CS>] extends [I] ? State<CS, CE, CA> : never
+  readonly state: ([Reported<CS>] extends [I] ? State<CS, CE, CA, CR> : never) & Untold<CR>
 } & (keyof Entering<CS> extends never
   ? { readonly args?: (this: void, ...given: Given) => Gives & Only<Gives, None> }
   : { readonly args: (this: void, ...given: Given) => Gives & Only<Gives, Entering<CS>> })
@@ -1076,9 +1214,12 @@ declare const STARTS: unique symbol
  * An entry `start` made, carrying the state it starts and whether one runs for each key. A shape that says what its
  * state starts is held to it: the same state, one for each key where it says `Each`, and nothing else.
  */
-export interface BuiltStart<C> extends Built<'start'> {
+export interface BuiltStart<C, R = never> extends Built<'start'> {
   readonly [STARTS]: (started: C) => C
+  /** What the state it starts is refused for, beside it, so a shape that names the state without it still fits. */
+  readonly [CARRIED]?: R
 }
+declare const CARRIED: unique symbol
 
 /**
  * Each of `starts`, `follows` and `loads` takes, after its own, the fields given outright as `K`, the field it is
@@ -1093,9 +1234,10 @@ interface StartBuilder<R, H extends string, I extends AnyEvent> {
     K extends keyof DataAt<R, H> & string = never,
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
     From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    CR = never,
   >(
-    start: Asking<From, Many> & Start<I, CS, CE, CA, StartGiven<DataAt<R, H>, Many>, Gives>,
-  ): BuiltStart<[Many] extends [string] ? Each<State<CS, CE, CA>> : State<CS, CE, CA>>
+    start: Asking<From, Many> & Start<I, CS, CE, CA, StartGiven<DataAt<R, H>, Many>, Gives, CR>,
+  ): BuiltStart<[Many] extends [string] ? Each<State<CS, CE, CA>> : State<CS, CE, CA>, CR>
 }
 
 /**
@@ -1109,7 +1251,7 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
         this: void,
         start: StartBuilder<R, H, I>,
       ) => {
-        readonly [K in keyof StartsOf<S>]: BuiltStart<StartsOf<S>[K]>
+        readonly [K in keyof StartsOf<S>]: BuiltStart<StartsOf<S>[K], unknown>
       }
     }
 
@@ -1190,11 +1332,13 @@ type NetFollow<R, H extends string, E extends AnyEvent, I extends AnyEvent, From
     rows: V extends { readonly rows: infer Rows } ? Rows : never,
     scope: Keyed<R, H, E, I, KeyOf<Many>>,
   ) => Next<R, H> | void
-} & (V extends { readonly args: infer Args }
-  ? TakesNothing<Args> extends true
-    ? { readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args | Read<Args>> }
-    : { readonly args: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args | Read<Args>> }
-  : never)
+} & (TakesNothing<ArgsOf<V>> extends true
+  ? {
+      readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<V> | Read<ArgsOf<V>>>
+    }
+  : {
+      readonly args: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<V> | Read<ArgsOf<V>>>
+    })
 
 interface NetFollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, V extends Net['views']> {
   <
@@ -1215,18 +1359,12 @@ interface NetFollowBuilder<R, H extends string, E extends AnyEvent, I extends An
 type AskingLoad<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, Q> = {
   readonly done: (this: void, ended: AskEnded<Shaped<Q>>, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
   readonly progress?: (this: void, update: ProgressOf<Q>, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
-} & (TakesNothing<Shaped<Q>['args']> extends true
+} & (TakesNothing<ArgsOf<Q>> extends true
   ? {
-      readonly args?: (
-        this: void,
-        ...given: ArgsGiven<DataAt<R, H>, From, Many>
-      ) => Asked<Shaped<Q>['args'] | Read<Shaped<Q>['args']>>
+      readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<Q> | Read<ArgsOf<Q>>>
     }
   : {
-      readonly args: (
-        this: void,
-        ...given: ArgsGiven<DataAt<R, H>, From, Many>
-      ) => Asked<Shaped<Q>['args'] | Read<Shaped<Q>['args']>>
+      readonly args: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<Q> | Read<ArgsOf<Q>>>
     })
 
 /** An ask whose shape nothing says: any arguments, any answer, any kind of refusal, any progress. */
@@ -1412,7 +1550,7 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
             I,
             Kind,
             In,
-            Shaped<AsksOfPeer<NetOf<R>, K>[Q]>['args'],
+            ArgsOf<AsksOfPeer<NetOf<R>, K>[Q]>,
             AskEnded<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>,
             ProgressOf<Shaped<AsksOfPeer<NetOf<R>, K>[Q]>>
           >,
@@ -1427,7 +1565,7 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
           I,
           Kind,
           In,
-          Shaped<AsksNamed<NetOf<R>, K>[Q]>['args'],
+          ArgsOf<AsksNamed<NetOf<R>, K>[Q]>,
           AskEnded<Shaped<AsksNamed<NetOf<R>, K>[Q]>>,
           ProgressOf<Shaped<AsksNamed<NetOf<R>, K>[Q]>>
         >,
@@ -1743,11 +1881,18 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
 
 /**
  * A definition a kernel starts, carrying what it was checked against. Only `state` makes one, so a state that is
- * started by another is one whose shape is known.
+ * started by another is one whose shape is known. It carries too the names of the asks and views it was refused for
+ * declaring arguments of `undefined` or `void` alone (`R`, `ArgsRefused`), under the field named for the fix, which
+ * holds nothing where there are none: so taken as a state refused for nothing, `AnyState` or one written by hand, it
+ * is refused again, naming them.
  */
-export type State<S extends Shape, E extends AnyEvent, A extends Asks> = Def & {
+export type State<S extends Shape, E extends AnyEvent, A extends Asks, R = never> = Def & {
   readonly [TYPED]: readonly [S, E, A]
-}
+} & { readonly [W in NoArgs]?: R }
+/** The names a state is refused for, as what `state` or `stateIn` made it carries them. */
+type RefusedOf<T> = T extends { readonly [W in NoArgs]?: infer R } ? NamesIn<R> : never
+/** A state an entry `starts` built, as it carries `R`. */
+type Refusing<C, R> = C extends State<infer S, infer E, infer A> ? State<S, E, A, R> : C
 
 type Fn = (...given: unknown[]) => unknown
 type Table = Readonly<Record<string, unknown>>
@@ -2010,9 +2155,9 @@ const byKind = (def: Def, passes = false): Def => {
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<S, '', S, E, A, I>>(
-    def: D & OnlyStarts<D, S> & Unshadowed<S> & EnteredUndoesNothing<D>,
-  ): State<S, E, A> =>
-    define(byKind(forms(plain(def as Table)))) as State<S, E, A>
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D> & EnteredUndoesNothing<D>,
+  ): State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>> =>
+    define(byKind(forms(plain(def as Table)))) as State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>>
 
 // ---- A definition that says what it can reach ----
 
@@ -2177,8 +2322,8 @@ export const stateIn =
   ) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
-    def: D & OnlyStarts<D, S> & Unshadowed<S> & EnteredUndoesNothing<D>,
-  ): State<S, E, A> => {
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
+  ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>> => {
     const [given] = options
     const made = byKind(forms(plain(def as Table)), true)
     // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
@@ -2186,7 +2331,7 @@ export const stateIn =
     const resolve = given?.resolve ?? ((name: string) => name)
     const state = define(naming(made, resolve, new Set(listed)))
     peersListed.set(state, Object.freeze(listed.map(resolve)))
-    return state as State<S, E, A>
+    return state as State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
   }
 
 /** The peers each definition `stateIn` made names, as its system knows them. */

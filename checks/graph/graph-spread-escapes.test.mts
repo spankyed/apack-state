@@ -100,7 +100,7 @@ const wider: { k: string } = keys
 wider.k = '${to}'
 `
 /** A net with a view to follow, for the table entries that hear it. */
-const OPTIONS_NET = `type Heard = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: number } } } }
+const OPTIONS_NET = `type Heard = { here: {}; peers: {}; views: { docs: { all: { rows: number } } } }
 type Arming = { arm: (k: 'u') => void }
 `
 

@@ -786,7 +786,7 @@ export const mixed = state<MixedShape, { type: 'GO' }>()({
     'what only a handler that cannot run enters or arms is dead, and is said by what stops the handler',
     () => {
       const found = findingsIn(`
-type Net = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+type Net = { here: {}; peers: {}; views: { docs: { all: { rows: string } } } }
 const net = stateIn<Net>()
 type Three = { arms: { t: 'single' }; states: { live: {}; dead: {}; beyond: {} } }
 type Event = { type: 'GO' }
@@ -878,7 +878,7 @@ export const byFollow = net<Three, never>()({
     'each kind of handler, in a state that can be the case, enters what it moves to and arms what it arms',
     () => {
       const found = findingsIn(`
-type Net = { here: {}; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+type Net = { here: {}; peers: {}; views: { docs: { all: { rows: string } } } }
 const net = stateIn<Net>()
 type Two = { arms: { t: 'single' }; states: { live: {}; beyond: {} } }
 type Event = { type: 'GO' }
@@ -3164,7 +3164,7 @@ const child = state<Child>()({ data: { v: 0 } })
 type Net = {
   here: { svc: { events: never; asks: { PING: { args: {}; answer: number } } } }
   peers: {}
-  views: { svc: { v: { args: undefined; rows: number } } }
+  views: { svc: { v: { rows: number } } }
 }
 const net = stateIn<Net>()
 type Rich = {

@@ -1,7 +1,7 @@
 // The package as a consumer gets it: the tarball installed into two projects of their own. The first has none of
 // the optional peers, imports `@apackdev/state` and `@apackdev/state/testing`, runs a state on a system and compiles
-// a consumer against the packed declarations with `skipLibCheck: false`. The second has `vue`, and does the same
-// for `@apackdev/state/vue`. What it made is removed either way.
+// a consumer against the packed declarations with `skipLibCheck: false`, writing its own. The second has `vue`, and
+// does the same for `@apackdev/state/vue`. What it made is removed either way.
 //
 //   node tools/package-smoke.mjs [tarball]   (without one, packs this checkout: `prepack` builds dist/ first)
 import { execFileSync } from 'node:child_process'
@@ -40,7 +40,7 @@ guard.check()
 sys.close()
 `
 const TYPES = `
-import { state, stateIn, system, type Handle, type Started } from '@apackdev/state'
+import { state, stateIn, system, type Asks, type Handle, type Started, type State } from '@apackdev/state'
 import { manualClock, waitFor } from '@apackdev/state/testing'
 type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
 const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
@@ -57,6 +57,10 @@ sys.send(handle, { type: 'ADD' })
 // @ts-expect-error an event the state does not take
 sys.send(handle, { type: 'NOPE' })
 export const n: Promise<number> = waitFor(sys, handle, (shown) => shown.data.n === 1).then((shown) => shown.data.n)
+// What a function generic over what it makes returns is written in its declarations by names the package exports
+export const made = <A extends Asks>() => state<{}, never, A>()({})
+export const parentOf = <A extends Asks>(kid: State<{}, never, A>) =>
+  state()({ starts: (start) => ({ kid: start({ state: kid }) }) })
 `
 const VUE = `
 import { createApp, effectScope } from 'vue'
@@ -94,7 +98,9 @@ const TSCONFIG = {
     module: 'nodenext',
     target: 'es2022',
     strict: true,
-    noEmit: true,
+    declaration: true,
+    emitDeclarationOnly: true,
+    outDir: 'declared',
     skipLibCheck: false,
     types: [],
   },

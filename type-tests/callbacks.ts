@@ -19,7 +19,7 @@ const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
 type Notes = {
   here: {}
   peers: {}
-  views: { notes: { all: { args: { page: number }; rows: number }; count: { args: undefined; rows: number } } }
+  views: { notes: { all: { args: { page: number }; rows: number }; count: { rows: number } } }
 }
 const inNet = stateIn<Notes>()<S, E, A, I>()
 const timed = state<S & { arms: { idle: 'single'; each: 'each' } }, E, A, I>()

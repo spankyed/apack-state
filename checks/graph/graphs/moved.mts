@@ -15,7 +15,7 @@ type Peeks = { PEEK: { args: {}; answer: number } }
 type Net = {
   here: { shifting: { events: never; asks: Asks }; answerer: { events: never; asks: Peeks } }
   peers: {}
-  views: { docs: { count: { args: undefined; rows: number } } }
+  views: { docs: { count: { rows: number } } }
 }
 const state = stateIn<Net>()
 const early: boolean = new Date(0).getTime() === 0

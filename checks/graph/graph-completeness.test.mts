@@ -103,7 +103,7 @@ const other = (..._: any[]): any => ({ work: async () => {}, done: () => ({ at: 
 type PlacedNet = {
   here: { svc: { events: never; asks: { X: { args: {}; answer: void } } } }
   peers: {}
-  views: { docs: { all: { args: undefined; rows: string } } }
+  views: { docs: { all: { rows: string } } }
 }
 type Placed = {
   states: {
@@ -196,7 +196,7 @@ import { stateIn, state } from '${door}'
 type Net = {
   here: Record<string, { events: { type: 'PING' }; asks: { GET: { args: {}; answer: string } } }>
   peers: Record<string, { events: { type: 'LOG' } }>
-  views: { docs: { all: { args: undefined; rows: string } } }
+  views: { docs: { all: { rows: string } } }
 }
 const netState = stateIn<Net>()
 
@@ -675,7 +675,7 @@ export const begins = state<Shape, { type: 'GO' }>()({
       const half = (top: string, inLive = ''): string[] =>
         dead(
           findingsIn(`
-type Net = { here: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+type Net = { here: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; peers: {}; views: { docs: { all: { rows: string } } } }
 type Shape = { data: { n: number }; states: { live: {}; dead: {} } }
 export const half = stateIn<Net>()<Shape, { type: 'GO' }, { GET: { args: {}; answer: number } }>()({
   data: { n: 0 }, initial: 'live', ${top}
@@ -776,7 +776,7 @@ export const itself = state<Within, never>()(within)
 declare const flag: boolean
 const quiet = (): void => {}
 const absent = undefined
-type Net = { here: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+type Net = { here: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; peers: {}; views: { docs: { all: { rows: string } } } }
 type Shape = { arms: { t: 'single'; u: 'single' }; data: { n: number }; states: { live: { arms: { v: 'single' } }; dead: {} } }
 export const nothing = stateIn<Net>()<Shape, { type: 'GO' } | { type: 'ARM' }, { GET: { args: {}; answer: number } }>()({
   data: { n: 0 }, initial: 'live',
@@ -894,7 +894,7 @@ const anyHandler: any = () => {}
 const typedVoid: () => void = () => ({ at: 'dead' })
 const goes = () => ({ at: 'dead' as const })
 const stays = () => ({ at: 'live' as const })
-type Net = { here: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; peers: {}; views: { docs: { all: { args: undefined; rows: string } } } }
+type Net = { here: { svc: { events: never; asks: { X: { args: {}; answer: void; progress: number } } } }; peers: {}; views: { docs: { all: { rows: string } } } }
 type Shape = { data: { n: number }; states: { live: {}; dead: {} } }
 export const listed = stateIn<Net>()<Shape, { type: 'GO' } | { type: 'B' }, {}, { type: 'IN' }>()({
   data: { n: 0 }, initial: 'live',
