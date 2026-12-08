@@ -112,6 +112,9 @@ export const asking = [
   }),
 ]
 
+// A value no program can make is of every type: only what the follow is named for refuses it
+declare const anything: never
+
 // holds: handler.net-checked
 export const following = [
   define({
@@ -143,6 +146,8 @@ export const following = [
         // @ts-expect-error the rows are what the view declares
         updated: (rows) => ({ data: { rows } }),
       }),
+      // @ts-expect-error and a feature named outright is one the net has, whatever entry it is given
+      named: follow<'nobody', 'all'>(anything),
     }),
   }),
 ]
