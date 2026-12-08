@@ -690,19 +690,26 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   and `any` are not refused, and arguments of `never` are never left out.
   An ask or a view whose shape is a union is each of its members, and one member that declares them refuses the whole,
   beside members that declare something (`UndeclaredAsk`); a union whose every member declares arguments, or none, is
-  declared. A program's `start` and `startFor` refuse a state whose asks, or those of a state its shape starts,
-  declare them. A definition generic over its asks or its net is held to none of this while they are not known: the
-  refusal is a branch the compiler does not take while the names hang on a type parameter (`HeldToFix`), and it is
-  made where they are known, where what the definition made is started, where its asks are named, where a shape says
-  it starts it, and in `Matches`. A net is refused where it is named, by each definition held to it and by
-  `system<N>()`, and a system held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the
-  net is named by the type argument alone, the options may be left out, and a bound on `N` that named it would be one
-  `N` is circular in. That leaves two limits, each named where it is met. A function generic over a net is held to
-  nothing, as any generic definition is, so made with one it refuses nothing itself. A factory typed without
-  `system`'s `this`, a binding or a parameter, makes a system of such a net unrefused, since `this` is compared only
-  where the target declares one; each member of that system is refused where it is used, called on it or taken from
-  it, so its first use is. Taken as a system of no net, it is one, as any system held to a net is, and no member of
-  that declares arguments.
+  declared. What a state starts is read as far as it goes (`UndeclaredStarted`): what its shape says it starts, and,
+  where its shape says nothing of it, what its definition's `starts` built, wherever in it (`DefinedStarts`); then
+  what each of those starts in turn, as its shape says, however deep, a shape that starts its own kind being read
+  once. A definition is refused for any of them, and a program's `start` and `startFor` for any its shape reaches. A
+  definition generic over its asks or its net is held to none of this while they are not known: the refusal is a
+  branch the compiler does not take while the names hang on a type parameter (`HeldToFix`), and it is made where they
+  are known, where what the definition made is started, where its asks are named, where a shape says it starts it, and
+  in `Matches`. A net is refused where it is named, by each definition held to it and by `system<N>()`, and a system
+  held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the net is named by the type
+  argument alone, the options may be left out, and a bound on `N` that named it would be one `N` is circular in. That
+  leaves three limits, each named where it is met. A function generic over a net is held to nothing, as any generic
+  definition is, so made with one it refuses nothing itself. A definition generic over what it starts, whose shape
+  says nothing of it, is held to nothing too, and what it makes is refused nowhere: a state's type carries its shape,
+  not what its `starts` built. A factory typed without `system`'s `this`, a binding or a parameter, makes a system of
+  such a net unrefused, since `this` is compared only where the target declares one; each of its members but `port` is
+  refused where it is used, called on the system or taken from it, so its first use is. Its `port` is not held: it is
+  the system as another reaches it, untyped by design, its `ask` taking arguments `unknown`, which are always written.
+  And a system is covariant in its net, so it is taken as a system of any net its own is assignable to, `Net` and no
+  net among them; where that net declares no such arguments, as those two do not, none of its members declares them,
+  and none is refused.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each

@@ -566,6 +566,62 @@ export function parentOf<A extends Asks>(kid: State<{}, never, A>) {
   return state<{ starts: { kid: State<{}, never, A> } }>()({ starts: (start) => ({ kid: start({ state: kid }) }) })
 }
 
+// What a definition starts is read from what its `starts` built where its shape says nothing of it, and what each
+// started state starts in turn as its shape says, however deep; a shape that starts its own kind is read once
+const midUndef = parentOf(madeUndef)
+const midSvc = parentOf(genericAsks<Svc>())
+type Kin = { data: { ids: string[] }; starts: { kin: Each<State<Kin, never, Svc>> } }
+type KinUndef = { data: { ids: string[] }; starts: { kin: Each<State<KinUndef, never, Undef>> } }
+declare const kin: State<Kin, never, Svc>
+declare const kinUndef: State<KinUndef, never, Undef>
+export function quietOf<A extends Asks>(kid: State<{}, never, A>) {
+  return state()({ starts: (start) => ({ kid: start({ state: kid }) }) })
+}
+// holds: handler.net-checked
+export const deep = [
+  // @ts-expect-error a definition whose shape says nothing of what it starts
+  state()({ starts: (start) => ({ kid: start({ state: madeUndef }) }) }),
+  // @ts-expect-error in a state below it too
+  state<{ data: { n: number }; initial: 'a'; states: { a: {} } }>()({
+    data: { n: 0 },
+    initial: 'a',
+    states: { a: { starts: (start) => ({ kid: start({ state: madeUndef }) }) } },
+  }),
+  state()({ starts: (start) => ({ kid: start({ state: genericAsks<Svc>() }) }) }),
+  // @ts-expect-error a grandchild, where it is defined
+  state<{ starts: { mid: typeof midUndef } }>()({ starts: (start) => ({ mid: start({ state: midUndef }) }) }),
+  // @ts-expect-error and where it is started
+  sys.start('grand', undefined as unknown as State<{ starts: { mid: typeof midUndef } }, never, {}>),
+  (): Check<Same<Named<{ starts: { mid: typeof midUndef } }, {}>, 'mid.kid.VOID'>> => true,
+  // A chain of three that declares none compiles, defined and started
+  sys.start(
+    'chain',
+    state<{ starts: { mid: typeof midSvc } }>()({ starts: (start) => ({ mid: start({ state: midSvc }) }) }),
+  ),
+  sys.start('kin', kin),
+  // @ts-expect-error
+  sys.start('kinUndef', kinUndef),
+  (): Check<Same<Named<KinUndef, Undef>, 'VOID' | 'kin.VOID'>> => true,
+  // A definition generic over what it starts, whose shape says nothing of it, is held to nothing, and what it makes
+  // says nothing of what it starts either: so made with a state whose arguments are `undefined`, it is not refused
+  sys.start('quiet', quietOf(madeUndef)),
+  // @ts-expect-error a definition held to a net is read the same
+  stateIn<{ here: {}; views: {} }>()<{}>()({ starts: (start) => ({ kid: start({ state: madeUndef }) }) }),
+  // @ts-expect-error a grandchild of a definition whose shape says nothing of what it starts
+  state()({ starts: (start) => ({ mid: start({ state: midUndef }) }) }),
+  // @ts-expect-error what each of its states starts, not only what they all do
+  state<{ data: { n: number }; initial: 'a'; states: { a: {}; b: {} } }>()({
+    data: { n: 0 },
+    initial: 'a',
+    states: {
+      a: { starts: (start) => ({ fine: start({ state: genericAsks<Svc>() }) }) },
+      b: { starts: (start) => ({ kid: start({ state: madeUndef }) }) },
+    },
+  }),
+  // A shape that starts its own kind below the one started is read to it and once more
+  (): Check<Same<Named<{ starts: { k: typeof kinUndef } }, {}>, 'k.VOID' | 'k.kin.VOID'>> => true,
+]
+
 // A factory typed without `this`, a binding or a parameter, makes a system of a net whose arguments are `undefined`
 // or `void` unrefused; each of its members is refused where it is used, called on it or taken from it
 type Factory = <N extends Net = never>(options?: Options) => System<N>
@@ -620,4 +676,8 @@ export const factories = [
   make().settled(),
   // A system held to any net, to `Net` or to none is one, as a system's type is
   (made: ReturnType<typeof system>, any: System<any>, net: System<Net>) => [made.idle(), any.idle(), net.idle()],
+  // Its `port` is not held, being untyped by design; and taken as a system of `Net` or of no net, a net its own is
+  // assignable to, it is one, whose members declare no such arguments
+  madeBy.port,
+  ((asNet: System<Net>, asNone: System) => [asNet.idle(), asNone.idle()])(madeBy, madeBy),
 ]

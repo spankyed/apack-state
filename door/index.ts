@@ -300,8 +300,39 @@ export type MayLeaveOut<Q> = TakesNothing<ArgsOf<Q>> extends true ? true : Undec
 type UndeclaredIn<A, P extends string = ''> = {
   [K in keyof A & string]: UndeclaredAsk<A[K]> extends true ? `${P}${K}` : never
 }[keyof A & string]
-/** The asks a state started under a shape's name answers, one of many or the one. */
-type StartedAsks<T> = T extends Each<infer X> ? AsksOf<X> : AsksOf<T>
+/** The state started under a name, one of many or the one. */
+type StartedState<T> = T extends Each<infer X> ? X : T
+/** Whether `T` is one of `Seen`, as a type and not only as a value of one. */
+type SeenIn<T, Seen> = true extends (
+  Seen extends unknown ? ((<V>() => V extends T ? 1 : 2) extends <V>() => V extends Seen ? 1 : 2 ? true : false) : never
+)
+  ? true
+  : false
+/**
+ * Every name, each after `P`, of an ask declaring arguments of `undefined` or `void` alone, of the states a table of
+ * starts `T` starts and of those they start in turn, as each one's shape says, however deep. A shape met again on the
+ * way, as a state that starts its own kind does, is not read again (`Seen`).
+ */
+type UndeclaredStarted<T, P extends string = '', Seen = never> = {
+  [K in keyof T & string]: StartedState<T[K]> extends infer X
+    ? | UndeclaredIn<AsksOf<X>, `${P}${K}.`>
+      | (SeenIn<ShapeOf<X>, Seen> extends true
+          ? never
+          : UndeclaredStarted<AllStarts<ShapeOf<X>>, `${P}${K}.`, Seen | ShapeOf<X>>)
+    : never
+}[keyof T & string]
+/**
+ * What a definition `D` says it starts, wherever in it, as the states its `starts` built: what its shape may not say,
+ * where the shape says nothing of what it starts.
+ */
+type DefinedStarts<D> =
+  | (D extends { readonly starts: (...given: never) => infer B }
+      ? { readonly [K in keyof B]: B[K] extends BuiltStart<infer C> ? C : never }
+      : never)
+  | (D extends { readonly states: infer T } ? { [K in keyof T]: DefinedStarts<T[K]> }[keyof T] : never)
+/** The names `UndeclaredStarted` gives of each table of starts a definition `D` built. */
+type UndeclaredDefined<D, Seen> =
+  DefinedStarts<D> extends infer T ? (T extends unknown ? UndeclaredStarted<T, '', Seen> : never) : never
 /** The asks a state of a net or a peer of it answers: none where it says none. */
 type AsksIn<T> = T extends { readonly asks?: infer A } ? A : None
 /** Every name a net declares an ask or a view under whose arguments are `undefined` or `void` alone. */
@@ -320,14 +351,12 @@ export type NetArgsDeclared<N extends Net> = NamedForFix<UndeclaredInNet<N>>
 /**
  * What a definition is held to where it declares arguments of `undefined` or `void` alone: a field named for the fix
  * that no definition has, holding each ask or view that does. They are refused wherever they are declared: the asks
- * the state answers (`A`), those of each state its shape says it starts (`S`), and those of each state and peer of its
- * net, with its views (`N`). `unknown` where none does, and where they are not yet known (`HeldToFix`).
+ * the state answers (`A`), those of each state its shape says it starts (`S`) or its definition starts (`D`), where its
+ * shape says nothing of it, and those they start in turn however deep, and those of each state and peer of its net,
+ * with its views (`N`). `unknown` where none does, and where they are not yet known (`HeldToFix`).
  */
-export type ArgsDeclared<S, A, N extends Net = never> = NamedForFix<
-  | UndeclaredIn<A>
-  | { [K in keyof AllStarts<S> & string]: UndeclaredIn<StartedAsks<AllStarts<S>[K]>, `${K}.`> }[keyof AllStarts<S> &
-      string]
-  | UndeclaredInNet<N>
+export type ArgsDeclared<S, A, N extends Net = never, D = {}> = NamedForFix<
+  UndeclaredIn<A> | UndeclaredStarted<AllStarts<S>, '', S> | UndeclaredDefined<D, S> | UndeclaredInNet<N>
 >
 /**
  * What work's `ask` is given after the name: the ask's arguments, which may be left out where it takes nothing, and
@@ -2050,7 +2079,7 @@ const byKind = (def: Def): Def => {
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<S, '', S, E, A, I>>(
-    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A>,
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D>,
   ): State<S, E, A> =>
     define(byKind(forms(plain(def as Table)))) as State<S, E, A>
 
@@ -2217,7 +2246,7 @@ export const stateIn =
   ) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
-    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N>,
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D>,
   ): State<S, E, A> => {
     const [given] = options
     const made = byKind(forms(plain(def as Table)))
