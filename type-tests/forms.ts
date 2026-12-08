@@ -635,9 +635,9 @@ export const asking = [
       }),
       // An ask that takes nothing is asked with nothing
       list: load('files', 'LIST', { done: () => {} }),
-      // and one that may take something, with it or without
+      // and one that may take something, with it or with `undefined` written
       save: load('files', 'SAVE', { args: () => ({ page: 1 }), done: () => {} }),
-      saveAll: load('files', 'SAVE', { done: () => {} }),
+      saveAll: load({ work: async (_input: undefined, { ask }) => ask('files', 'SAVE', undefined), done: () => {} }),
       // Work that asks hears what the answer reports as it is worked out
       reading: load({
         work: async (_input: undefined, { ask }) =>

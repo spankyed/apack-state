@@ -626,7 +626,10 @@ export const host = (ports: Ports): Host => {
                   }),
                 ),
               progress: (update) => report(work, update),
-              ask: (to, ask, args, progress) => {
+              // Asked with nothing, it asks with `{}`, as every form that leaves its arguments out does
+              ask: (to, ask, ...given) => {
+                const args = given.length > 0 ? given[0] : {}
+                const progress = given[1]
                 if (typeof to !== 'string') return far(work, to, ask, args, step, progress)
                 return new Promise((resolve) => {
                   let from = `work ${work} ask ${++asked}`

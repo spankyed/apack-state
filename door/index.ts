@@ -235,14 +235,26 @@ type AsksNamed<N extends Net, K> = Named<N, K> extends { readonly asks: infer A 
 /** An ask of a table of them, as the shape it is. */
 type Shaped<Q> = Q extends AskShape ? Q : never
 /**
- * Whether what an ask or a view is given may be left out: where it takes `undefined`, or where `{}` is all it needs,
- * as an object whose every field may be left out is.
+ * Whether what an ask or a view is given may be left out, the same for every form that asks: where `{}` is all it
+ * needs, as an object whose every field may be left out is, or where it is `undefined` and nothing else. Left out,
+ * the asker hands `{}`, which is a value of the first and, of the second, what `legacy` handed. A union of
+ * `undefined` with anything else is written, since `{}` is a value of neither.
  */
-type TakesNothing<Args> = undefined extends Args ? true : {} extends Args ? true : false
-/** What work's `ask` is given after the name: the ask's arguments, left out where it takes nothing, and a progress. */
+export type TakesNothing<Args> = {} extends Args
+  ? true
+  : // Arguments of `never` have no value, so none is handed for them; arguments of `any` take `{}` above
+    [Args] extends [never]
+    ? false
+    : [Args] extends [undefined | void]
+      ? true
+      : false
+/**
+ * What work's `ask` is given after the name: the ask's arguments, which may be left out where it takes nothing, and
+ * a progress. What is written is a value of them, so `undefined` is written only where they take it.
+ */
 type AskGiven<Q, P> =
   TakesNothing<Shaped<Q>['args']> extends true
-    ? [args?: Read<Shaped<Q>['args']>, progress?: (this: void, updates: readonly P[]) => void]
+    ? [] | [args: Read<Shaped<Q>['args']>, progress?: (this: void, updates: readonly P[]) => void]
     : [args: Read<Shaped<Q>['args']>, progress?: (this: void, updates: readonly P[]) => void]
 type AsksOfPeer<N extends Net, K extends keyof PeersOf<N>> = PeersOf<N>[K] extends {
   readonly asks: infer A extends Asks
@@ -1295,9 +1307,7 @@ type OwnCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, 
  * input where that is an object the ask takes. A call for each key is told which by its key, so its `args` says how.
  */
 type Passes<Kind, In, Args> = [In] extends [Nothing]
-  ? {} extends Args
-    ? true
-    : false
+  ? TakesNothing<Args>
   : Kind extends 'each'
     ? false
     : [In] extends [object]
@@ -1752,11 +1762,12 @@ const calling =
     const made: Record<string, unknown> = {
       ...present(policy),
       kind,
-      // Given the key first for an `each`, then what it was called with where it was called with anything
+      // Given the key first for an `each`, then what it was called with where it was called with anything. An ask
+      // called with nothing asks with `{}`, as every form that leaves its arguments out does
       args: (input: unknown, data: unknown, key: unknown): unknown => {
         const box = input as Box
         if (typeof args === 'function') return (args as Fn)(...(kind === 'each' ? [key] : []), ...box, data)
-        return box.length > 0 ? box[0] : undefined
+        return box.length > 0 ? box[0] : own ? undefined : {}
       },
       // An ask's work reports what the ask reports, each update as its own, where the call has a step for it
       work: own
@@ -2052,12 +2063,12 @@ const naming = (def: Def, resolve: (name: string) => string, peers: ReadonlySet<
           throw error
         }
       }
+      // What it asks with is handed on as it was given, so arguments left out are left out, and `{}` is asked with
       const ask = (
         to: unknown,
         name: string,
-        args: unknown,
-        progress?: (updates: readonly unknown[]) => void,
-      ): PromiseLike<unknown> => given.ask(whom(to, named, peers), name, args, progress)
+        ...rest: [args?: unknown, progress?: (updates: readonly unknown[]) => void]
+      ): PromiseLike<unknown> => given.ask(whom(to, named, peers), name, ...rest)
       const failing = <T>(gave: T): T => {
         if (refused !== undefined) throw refused.error
         return gave

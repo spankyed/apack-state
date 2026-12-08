@@ -17,6 +17,7 @@ import {
   type Shown,
   type StartKey,
   type State,
+  type TakesNothing,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
@@ -201,6 +202,17 @@ export interface Options {
   readonly limits?: Partial<Limits>
 }
 
+/** What a program's `ask` is given after the name: what it asks with, left out where the ask takes nothing, and how. */
+type AskedBy<Q extends AskShape> = [
+  args: NoInfer<Read<Q['args']>>,
+  progress?: (updates: readonly Q['progress'][]) => void,
+  how?: Delivering,
+] extends infer Given extends unknown[]
+  ? TakesNothing<Q['args']> extends true
+    ? [] | Given
+    : Given
+  : never
+
 /**
  * A running set of states. Held to a net `N`, its peers are the ones `N` declares, each told what `N` says it takes;
  * held to none, a peer is any name told any event. A system held to a net is a system, for whatever takes one.
@@ -249,13 +261,14 @@ export interface System<N extends Net = never> {
    * be what was read from a state, as it is.
    */
   readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: NoInfer<Read<E>>) => Promise<void>
-  /** Asks a state. `how` says what it is delivered as, and the step of another system that caused it. */
+  /**
+   * Asks a state. `how` says what it is delivered as, and the step of another system that caused it. Its arguments
+   * may be left out where the ask takes nothing, as in every form that asks, and are then `{}`.
+   */
   readonly ask: <A extends Asks, Q extends keyof A & string>(
     of: Handle<Shape, never, A>,
     name: Q,
-    args: NoInfer<Read<A[Q]['args']>>,
-    progress?: (updates: readonly A[Q]['progress'][]) => void,
-    how?: Delivering,
+    ...given: AskedBy<A[Q]>
   ) => Asking<A[Q]>
   /** What a reader sees: the state as of the last step that left, or nothing where none runs there. */
   readonly read: <S extends Shape>(of: Handle<S, never>) => Shown<S> | undefined
@@ -521,8 +534,14 @@ export const runtime =
       stop: (of) => h.stop(of?.ref),
       drain: h.drain,
       send: (to, event) => h.send(to.ref, event),
-      ask: (of, name, args, progress, how) =>
-        asking(of.ref, name, args, progress as ((updates: readonly unknown[]) => void) | undefined, how),
+      ask: (of, name, ...given) =>
+        asking(
+          of.ref,
+          name,
+          given.length > 0 ? given[0] : {},
+          given[1] as ((updates: readonly unknown[]) => void) | undefined,
+          given[2],
+        ),
       read: (of) => h.read(of.ref) as never,
       snapshot: h.snapshot,
       subscribe: h.subscribe,

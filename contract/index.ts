@@ -243,12 +243,13 @@ export interface WorkScope extends Signalled {
   /**
    * Asks a state of this system, or a peer of it that answers. The ask is given up when this work ends or is
    * dropped. A peer nothing asks is `unavailable`, as a state nothing runs is. `progress` is handed what the
-   * answering work reports, in the order it was reported, until the ask has ended.
+   * answering work reports, in the order it was reported, until the ask has ended. Asked with no `args` at all, it
+   * asks with `{}`; what is given, `undefined` included, is handed on as it is.
    */
   readonly ask: (
     to: string | Peer,
     name: string,
-    args: unknown,
+    args?: unknown,
     progress?: (updates: readonly unknown[]) => void,
   ) => PromiseLike<Outcome>
   /**

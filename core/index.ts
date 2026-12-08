@@ -2527,12 +2527,11 @@ const declarationOf = (w: Working, d: Decl): { r: Running; level: Level; declara
 }
 
 /**
- * What an ask or a view is handed where whoever asked gave it nothing: an empty table, for every form that asks alike,
- * so an answer whose arguments may all be left out reads them from a table. A read's own work asks nothing, and is
- * given nothing.
+ * What a view or a state is asked for with where its declaration has no `args`: an empty table, as every asker that
+ * leaves its arguments out hands one. A read with none is its own work's, and is given nothing. What an ask is given
+ * is the asker's to say, `undefined` included, and is handed on as it was given.
  */
-const askedWith = (args: unknown): unknown => (args === undefined ? EMPTY_ARGS : args)
-const EMPTY_ARGS = Object.freeze({})
+const DECLARED_NO_ARGS = Object.freeze({})
 
 /** What a declaration asks for under one key, or `undefined` where its args asks for nothing. It throws what args does. */
 const askFor = (
@@ -2541,7 +2540,7 @@ const askFor = (
   key: string | undefined,
 ): Omit<Wanted, 'at'> | undefined => {
   const given = declared.args
-  const args = given === undefined ? (kind === 'loads' ? undefined : askedWith(undefined)) : given(data, key)
+  const args = given === undefined ? (kind === 'loads' ? undefined : DECLARED_NO_ARGS) : given(data, key)
   if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
@@ -2864,7 +2863,7 @@ const ask = (w: Working, input: Input & { kind: 'ask' }): void => {
     item: {
       kind: 'ask',
       name: input.name,
-      args: askedWith(input.args),
+      args: input.args,
       from: input.from,
       by: input.by,
       chain,

@@ -662,12 +662,16 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   asks `to` with what `args` made. `done` is handed how the ask ended, the answer or the refusal, typed by the ask,
   rather than work that ended with an ask that ended. `progress` is handed what the answer reports, which the
   contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
-  live. `args` may be left out where the ask's arguments take `undefined` or take `{}`, so where every field of them may
-  be left out, and is required where one must be given; the same rule holds for work's `ask` and for a follow's view.
-  Left out, what is handed is `{}`, by every form alike: a load that asks, work's `ask`, a call that asks and a
-  follow. Both kernels make an ask and a follow given nothing one with `{}`, as `legacy` did, so an answer whose
-  fields may all be left out reads them from a table; one whose arguments are declared `undefined` is handed `{}`
-  too, since the kernel cannot tell which it serves. A read's own work asks nothing, and is given nothing.
+  live. Every form that asks takes one rule for leaving its arguments out, a load that asks, work's `ask`, a call
+  that asks, a follow and a program's `sys.ask` alike: they may be left out where `{}` is a value of them, as of an
+  object whose every field may be left out, or where they are `undefined` and nothing else, and are written
+  everywhere else. Left out, the asker hands `{}`: the door where its options have no `args` or its `ask` was given
+  no argument, the kernel where a follow declares no `args`, and the package where `sys.ask` was given none. What is
+  written is handed on as it was written, `undefined` included, on both kernels and across a net, and `undefined` is
+  written only where the arguments take it. So what an answer is handed is a value of its arguments, but for one:
+  arguments that are `undefined` alone are handed `{}` where they were left out, as `legacy` handed them, since
+  nothing at run time knows the type an answer declared. A union of `undefined` with anything else, an object or
+  text, is written, since `{}` is a value of neither. A read's own work asks nothing, and is given nothing.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each

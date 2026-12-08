@@ -171,7 +171,7 @@ for (const [name, kernel] of kernels) {
     equal(
       [bare.input, given.input, ended],
       [
-        undefined,
+        {},
         { id: 1 },
         [
           { ok: true, value: 5 },
