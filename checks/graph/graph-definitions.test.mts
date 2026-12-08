@@ -154,9 +154,9 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
   ],
   // holds: graph.keys-said
   [
-    'every key of a definition the contract has is said, as the door reads it, and each option of each entry',
+    'every key of a definition the contract has is said as the contract types it: what it holds, where a step hands it its scope, and the group of each option of each entry',
     () => {
-      // The contract, read by the compiler: `Def` and what each of its tables holds an entry of.
+      // The contract, read by the compiler: `Def`, and what a step's scope and the state's data are.
       const contract = `${root}/contract/index.ts`
       const program = ts.createProgram([contract], { ...readConfigOptions(ts, tsconfig, true), noEmit: true })
       const checker = program.getTypeChecker()
@@ -167,33 +167,91 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
         ok(symbol, `the contract declares ${name}`)
         return checker.getDeclaredTypeOfSymbol(symbol)
       }
-      const keysOf = (type: TS.Type): string[] =>
-        type
-          .getProperties()
-          .map((each) => each.name)
-          .sort()
       const def = declared('Def')
-      deepStrictEqual(Object.keys(STATE_KEYS).sort(), keysOf(def))
-      // An entry of each table, or the entry, whose options are said.
-      const entryOf = (key: string): TS.Type => {
-        const held = checker.getNonNullableType(checker.getTypeOfSymbol(def.getProperty(key)!))
-        const index = checker.getIndexInfosOfType(held)[0]?.type
-        const entry = index ?? held
-        // An answer is a function or options: the options are the entry whose options are said.
-        const options = entry.isUnion() ? entry.types.find((each) => each.getCallSignatures().length === 0) : entry
-        ok(options, `${key} holds options`)
-        return options
+      const stepScope = declared('StepScope')
+      const data = declared('Data')
+      const same = (a: TS.Type, b: TS.Type): boolean =>
+        checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a)
+      const typeOf = (symbol: TS.Symbol): TS.Type => checker.getNonNullableType(checker.getTypeOfSymbol(symbol))
+      const parameters = (fn: TS.Type): TS.Type[] => {
+        const [signature, ...others] = fn.getCallSignatures()
+        ok(signature && !others.length, checker.typeToString(fn))
+        return signature.getParameters().map(typeOf)
       }
-      let said = 0
-      for (const [key, read] of Object.entries(STATE_KEYS)) {
-        if (!('options' in read)) continue
-        const { steps, ofData, outside, values } = read.options
-        const groups = [...Object.keys(steps), ...ofData, ...outside, ...values]
-        deepStrictEqual([...groups].sort(), keysOf(entryOf(key)), key)
-        strictEqual(new Set(groups).size, groups.length, `${key} says each option once`)
-        said++
+      // A function runs in a step where one of its parameters is a step's scope, of any kind: that is where it is
+      // handed it.
+      const scopeAt = (fn: TS.Type): number | undefined => {
+        const at = parameters(fn).findIndex((each) => checker.isTypeAssignableTo(each, stepScope))
+        return at < 0 ? undefined : at
       }
-      ok(said >= 8, `${said} kinds of entry said`)
+      const ofData = (fn: TS.Type): boolean => {
+        const [first] = parameters(fn)
+        return first !== undefined && same(first, data)
+      }
+      const sorted = (names: string[]): string[] => names.sort()
+      const groupsOf = (options: TS.Type): unknown => {
+        const steps: Record<string, number> = {}
+        const groups = { ofData: [] as string[], outside: [] as string[], values: [] as string[] }
+        for (const option of options.getProperties()) {
+          const type = typeOf(option)
+          const at = type.getCallSignatures().length ? scopeAt(type) : undefined
+          if (at !== undefined) steps[option.name] = at
+          else if (!type.getCallSignatures().length) groups.values.push(option.name)
+          else (ofData(type) ? groups.ofData : groups.outside).push(option.name)
+        }
+        return { steps, ofData: sorted(groups.ofData), outside: sorted(groups.outside), values: sorted(groups.values) }
+      }
+      const fail = (key: string, type: TS.Type): never => {
+        throw new Error(`${key}: no reading of ${checker.typeToString(type)}`)
+      }
+      const holdsOf = (key: string, type: TS.Type): unknown => {
+        if (checker.isArrayType(type)) return { holds: 'value' }
+        if (type.isUnion()) {
+          const fn = type.types.find((each) => each.getCallSignatures().length)
+          return fn && ofData(fn) && type.types.length === 2 ? { holds: 'value or of data' } : fail(key, type)
+        }
+        if (type.getCallSignatures().length) return { holds: 'step', scope: scopeAt(type) ?? fail(key, type) }
+        const index = checker.getIndexInfosOfType(type).find((info) => info.keyType.flags & ts.TypeFlags.String)?.type
+        if (!index) return { holds: 'entry', options: groupsOf(type) }
+        if (index.flags & ts.TypeFlags.Unknown) return { holds: 'value' }
+        if (same(index, def)) return { holds: 'states' }
+        if (index.isUnion()) {
+          const fn = index.types.find((each) => each.getCallSignatures().length)
+          const options = index.types.find((each) => !each.getCallSignatures().length)
+          if (!fn || !options || index.types.length !== 2) return fail(key, type)
+          return { holds: 'handlers', scope: scopeAt(fn) ?? fail(key, fn), options: groupsOf(options) }
+        }
+        if (index.getCallSignatures().length) {
+          const at = scopeAt(index)
+          return at === undefined ? { holds: 'checks' } : { holds: 'handlers', scope: at }
+        }
+        return { holds: 'entries', options: groupsOf(index) }
+      }
+      const derived = Object.fromEntries(
+        def.getProperties().map((key) => [key.name, holdsOf(key.name, typeOf(key))] as const),
+      )
+      ok(Object.keys(derived).length, 'Def has keys')
+      // What `STATE_KEYS` says of each, but for which may be a builder, which the contract does not say.
+      const said = Object.fromEntries(
+        Object.entries(STATE_KEYS).map(([key, read]) => {
+          const { built: _built, ...rest } = read as typeof read & { readonly built?: true }
+          if (!('options' in rest)) return [key, rest]
+          const { steps, ofData, outside, values } = rest.options
+          return [
+            key,
+            {
+              ...rest,
+              options: {
+                steps,
+                ofData: sorted([...ofData]),
+                outside: sorted([...outside]),
+                values: sorted([...values]),
+              },
+            },
+          ]
+        }),
+      )
+      deepStrictEqual(said, derived)
     },
   ],
 ])

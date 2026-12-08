@@ -803,13 +803,13 @@ export const CLAIMS = [
   },
   {
     id: 'graph.keys-said',
-    says: '`STATE_KEYS` says every key of a definition the contract has, and every option of each kind of entry, each in one group: run in a step, a function of the state’s data, run outside any step, or a value. The analyser reads what each table hears with from it.',
+    says: '`STATE_KEYS` says every key of a definition the contract has and what it holds as the contract types it, where a step is handed its scope, and every option of each kind of entry in the group its type puts it in: run in a step, with where it is handed its scope, a function of the state’s data, run outside any step, or a value. The analyser reads what each table hears with from it.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.builders-read',
-    says: 'A builder is read written as an arrow that is its table, or for `write` and `run` its call, as an arrow with a body, as a method and as a function, wherever each value it returns is a table written out, or for `write` and `run` a call, and what is read of it is what is read of the arrow that is its table. What it returns in more than one place is each read, and an entry written the same way in two of them is listed once. A builder that names its own `this` or `super`, is async or a generator, or returns anything else is not read, and that is said where it is.',
+    says: 'A builder is read written as an arrow that is its table, or for `write` and `run` its call, as an arrow with a body, as a method and as a function, wherever each value it returns is a table written out, or for `write` and `run` a call, and what is read of it is what is read of the arrow that is its table. What it returns in more than one place is each read, and an entry written the same way in two of them is listed once. A `return` no run of it ends at, after what always returns or throws, in a branch not taken, or overridden by a `finally` that returns, makes no move. A builder that names its own `this` or `super`, is async or a generator, returns anything else, can reach the end of its body, or ends at a `return` not settled as written is not read, and that is said where it is.',
     from: GRAPH,
     needs: ANALYSED,
   },

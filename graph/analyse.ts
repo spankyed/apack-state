@@ -83,6 +83,15 @@ const HEARS = Object.fromEntries(
   [...BUILT_KINDS, ...OWN_KINDS].map((kind) => [kind, kind === 'calls' ? CALLS_HEAR : STATE_KEYS[kind].options.steps]),
 ) as Readonly<Record<OwnKind | BuiltKind, Readonly<Record<string, number>>>>
 
+/** How a run of statements can end: at each of `returns`, or, where `falls`, by reaching the statement after them. */
+interface BodyFlow {
+  readonly returns: readonly TS.ReturnStatement[]
+  readonly falls: boolean
+}
+const FALLS: BodyFlow = { returns: [], falls: true }
+/** A branch no run takes. */
+const NOTHING: BodyFlow = { returns: [], falls: false }
+
 interface TimerEntry {
   readonly key: string
   readonly name: string
@@ -1365,10 +1374,11 @@ const analyseState = (
 
   /**
    * The builder a table's key is given, where it is written out there, and what it returns: an arrow's expression, or
-   * what each `return` of a body gives, not counting those of a function inside it. A method is one, and so is a
-   * function. Undefined where the key is given no function written out, where it is async or a generator, which
-   * return no table, where its body returns nothing or a `return` gives nothing, and where it is no arrow and names
-   * its own `this` or `super`: it is called on the definition before that is frozen, and may write any table of it.
+   * what each `return` a run of its body can end at gives (`bodyFlow`), not counting those of a function inside it.
+   * A method is one, and so is a function. Undefined where the key is given no function written out, where it is
+   * async or a generator, which return no table, where a run of its body can reach its end or a `return` that gives
+   * nothing, or where which `return`s it can end at is not settled as written, and where it is no arrow and names its
+   * own `this` or `super`: it is called on the definition before that is frozen, and may write any table of it.
    */
   const builderOf = (
     property: TS.Node,
@@ -1398,15 +1408,107 @@ const analyseState = (
       if (ownThis) return undefined
     }
     if (!ts.isBlock(fn.body)) return { fn, returned: [unwrapTransparentOrFreeze(env, fn.body)] }
-    const returns: TS.ReturnStatement[] = []
-    const visit = (node: TS.Node): void => {
-      if (ts.isFunctionLike(node)) return
-      if (ts.isReturnStatement(node)) returns.push(node)
-      ts.forEachChild(node, visit)
+    const flow = bodyFlow(fn.body)
+    if (!flow || flow.falls || !flow.returns.length || flow.returns.some((each) => !each.expression)) return undefined
+    return { fn, returned: flow.returns.map((each) => unwrapTransparentOrFreeze(env, each.expression)) }
+  }
+
+  /**
+   * How a builder's body can end: the `return`s a run of it can end at, and whether a run can reach its end, which
+   * returns nothing. A statement after one that always returns or throws never runs, and a `finally` that always
+   * returns is what its `try` returns. Undefined where that is not settled by the body as written: a loop or a
+   * `switch` that may leave by a `return` or a `throw`, a loop with no end written, a `catch` that may end other than
+   * by throwing, since whether the `try` throws is not written, a labelled statement, and a call typed `never` other
+   * than as a statement of its own.
+   */
+  const bodyFlow = (body: TS.Block): BodyFlow | undefined => {
+    const neverCalls = new Set<TS.Node>()
+    let undecided = false
+    const scan = (node: TS.Node): void => {
+      if (undecided || ts.isFunctionLike(node)) return
+      if (ts.isCallExpression(node) && checker.getTypeAtLocation(node).flags & ts.TypeFlags.Never) {
+        let site: TS.Node = node
+        while (ts.isParenthesizedExpression(site.parent)) site = site.parent
+        if (ts.isExpressionStatement(site.parent)) neverCalls.add(site.parent)
+        else undecided = true
+      }
+      ts.forEachChild(node, scan)
     }
-    ts.forEachChild(fn.body, visit)
-    if (!returns.length || returns.some((each) => !each.expression)) return undefined
-    return { fn, returned: returns.map((each) => unwrapTransparentOrFreeze(env, each.expression)) }
+    scan(body)
+    if (undecided) return undefined
+    const seq = (statements: readonly TS.Statement[]): BodyFlow | undefined => {
+      const returns: TS.ReturnStatement[] = []
+      for (const statement of statements) {
+        const each = step(statement)
+        if (!each) return undefined
+        returns.push(...each.returns)
+        if (!each.falls) return { returns, falls: false }
+      }
+      return { returns, falls: true }
+    }
+    const join = (a: BodyFlow, b: BodyFlow): BodyFlow => ({
+      returns: [...a.returns, ...b.returns],
+      falls: a.falls || b.falls,
+    })
+    const leaves = (node: TS.Node): boolean => {
+      let found = false
+      const visit = (each: TS.Node): void => {
+        if (found || ts.isFunctionLike(each)) return
+        // A `break` or `continue` that names a label names one inside: a labelled statement around it is not read.
+        if (ts.isReturnStatement(each) || ts.isThrowStatement(each) || neverCalls.has(each)) found = true
+        else ts.forEachChild(each, visit)
+      }
+      visit(node)
+      return found
+    }
+    const step = (statement: TS.Statement): BodyFlow | undefined => {
+      if (ts.isReturnStatement(statement)) return { returns: [statement], falls: false }
+      if (ts.isThrowStatement(statement) || neverCalls.has(statement)) return { returns: [], falls: false }
+      if (ts.isBlock(statement)) return seq(statement.statements)
+      if (ts.isIfStatement(statement)) {
+        const condition = unwrapParens(ts, statement.expression)?.kind
+        const then = condition === ts.SyntaxKind.FalseKeyword ? NOTHING : step(statement.thenStatement)
+        const otherwise =
+          condition === ts.SyntaxKind.TrueKeyword
+            ? NOTHING
+            : statement.elseStatement
+              ? step(statement.elseStatement)
+              : FALLS
+        return then && otherwise ? join(then, otherwise) : undefined
+      }
+      if (ts.isTryStatement(statement)) {
+        const tried = seq(statement.tryBlock.statements)
+        const caught = statement.catchClause && seq(statement.catchClause.block.statements)
+        if (!tried || (statement.catchClause && (!caught || caught.falls || caught.returns.length))) return undefined
+        if (!statement.finallyBlock) return tried
+        const last = seq(statement.finallyBlock.statements)
+        if (!last) return undefined
+        return last.falls ? join(tried, { returns: last.returns, falls: tried.falls }) : last
+      }
+      if (ts.isIterationStatement(statement, false) || ts.isSwitchStatement(statement)) {
+        const forever =
+          (ts.isWhileStatement(statement) || ts.isDoStatement(statement) || ts.isForStatement(statement)) &&
+          (ts.isForStatement(statement)
+            ? !statement.condition || statement.condition.kind === ts.SyntaxKind.TrueKeyword
+            : unwrapParens(ts, statement.expression)?.kind === ts.SyntaxKind.TrueKeyword)
+        return forever || leaves(statement) ? undefined : FALLS
+      }
+      if (
+        ts.isExpressionStatement(statement) ||
+        ts.isVariableStatement(statement) ||
+        ts.isEmptyStatement(statement) ||
+        ts.isDebuggerStatement(statement) ||
+        ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement) ||
+        ts.isTypeAliasDeclaration(statement) ||
+        ts.isInterfaceDeclaration(statement) ||
+        ts.isEnumDeclaration(statement)
+      ) {
+        return FALLS
+      }
+      return undefined
+    }
+    return seq(body.statements)
   }
 
   const readHandlerTable = (

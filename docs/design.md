@@ -610,8 +610,12 @@ What it reads:
   log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
   and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each a builder written as an arrow whose body is the
-  table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose every return is
-  one. What it returns in more than one place is each read, and an entry written the same way in two is listed once.
+  table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose every return a
+  run can end at is one. What it returns in more than one place is each read, and an entry written the same way in two
+  is listed once. A `return` no run ends at is not read: one after a statement that always returns or throws or calls
+  what is typed `never`, one in a branch of `if (true)` or `if (false)` that is not taken, and one in a `try` or a
+  `catch` whose `finally` always returns, which is what is returned instead. So a state only such a `return` would
+  move to is said never to be entered.
   `arms` is a plain table, and an entry with `each: true` is keyed.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a `reload`,
   an `arm` and a `disarm`. Each is an edge that names its target, and whether that is a state of this system or a
@@ -640,7 +644,10 @@ walks definitions itself needs are the analyser's, so it asks for them rather th
   entries of options, the state's own work or the states inside it, which keys a builder may give, and, for each kind
   of entry, which options run in a step (with where each is handed its scope), which are functions of the state's
   data, which run outside a step, and which are values. The analyser reads what each table hears with from it, and
-  `graph-definitions.test.mts` holds it to the contract's `Def` and the entries' types.
+  `graph-definitions.test.mts` holds it to the contract's `Def` and the entries' types: what each key holds, where a
+  step is handed its scope by the parameter typed as one, and each option's group by its type (a function handed a
+  scope runs in a step, one of the state's data first is of the data, any other function runs outside, and the rest
+  are values).
 
 Where a field no longer means what it did:
 
@@ -658,8 +665,12 @@ What it does not read yet, each where it would go:
 
 - **A builder the door may not call as it is written to be read**, which is not read and is said as uncertain: one
   that names its own `this` or `super`, which is called on the definition before it is frozen and may write any table
-  of it; an async one or a generator, which gives the door no table; and one with a return that is not a table
-  written out (a call, for `write` and `run`), a return of nothing, or no return.
+  of it; an async one or a generator, which gives the door no table; one with a return that is not a table written
+  out (a call, for `write` and `run`), a return of nothing, or no return; one a run of which can reach the end of its
+  body, which returns nothing, as the door's type refuses; and one where which `return` a run ends at is not settled as
+  written: a loop or a `switch` that may leave by a `return` or a `throw`, a loop with no end written
+  (`while (true)`), a `catch` that may end other than by throwing, since whether its `try` throws is not written, a
+  labelled statement, and a call typed `never` anywhere but as a statement of its own.
 - **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
   `CALLS_HEAR` and `CALL_HELPERS`, with their `concurrency` and `whenPending`), whose `CALLS_HEAR` becomes an entry of
   `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect`, `entered`, `awaits`, `exit`

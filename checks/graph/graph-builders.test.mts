@@ -6,7 +6,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import type { StateGraph } from '../../graph/index.ts'
 import { run } from './cases.mts'
-import { door, graphsIn, messages } from './graph-helpers.mts'
+import { dead, door, graphsIn, messages, typeErrorsIn } from './graph-helpers.mts'
 
 /** Each builder, by the name of its parameter and what it makes: a table for most, a call for `write` and `run`. */
 const BUILDERS = {
@@ -51,6 +51,18 @@ const FOLLOWED: Record<string, (kind: Kind, param: string, made: string) => stri
     `${kind}(${param}) {\n function own(this: unknown): unknown { return this }\n void own\n return ${made} }`,
   'a method whose returns in functions of its own are not its own': (kind, param, made) =>
     `${kind}(${param}) {\n const other = () => { return 1 }\n void other\n return ${made} }`,
+  'a method that throws on one path before its return': (kind, param, made) =>
+    `${kind}(${param}) {\n if (!early) throw new Error('late')\n return ${made} }`,
+  'a method that calls what never returns on one path before its return': (kind, param, made) =>
+    `${kind}(${param}) {\n if (!early) fail()\n return ${made} }`,
+  'a method with a loop that leaves only at its end': (kind, param, made) =>
+    `${kind}(${param}) {\n for (const each of [early]) {\n const pick = () => { return each }\n if (pick()) continue\n inner: { if (each) break inner }\n if (each) break }\n return ${made} }`,
+  'a method with a function of its own that calls what never returns inside an expression': (kind, param, made) =>
+    `${kind}(${param}) {\n const check = () => { void (early || fail()) }\n void check\n return ${made} }`,
+  'a method whose catch throws again': (kind, param, made) =>
+    `${kind}(${param}) {\n try { return ${made} } catch (error) { throw error } }`,
+  'a method whose finally ends at its end': (kind, param, made) =>
+    `${kind}(${param}) {\n try { return ${made} } finally { void early } }`,
 }
 /** The ways a builder is written that are not read: each may make something no table written out says. */
 const UNFOLLOWED: Record<string, (kind: Kind, param: string, made: string) => string> = {
@@ -66,10 +78,28 @@ const UNFOLLOWED: Record<string, (kind: Kind, param: string, made: string) => st
   'a body with a return of no value': (kind, param, made) =>
     `${kind}: (${param}) => {\n if (early) return\n return ${made} }`,
   'a body with no return': (kind, param, made) => `${kind}: (${param}) => {\n void ${made} }`,
+  'a body that always throws': (kind, param, made) =>
+    `${kind}(${param}) {\n void ${made}\n throw new Error('never made') }`,
+  'a body that can reach its end past its return': (kind, param, made) =>
+    `${kind}(${param}) {\n if (early) return ${made} }`,
+  'a body that can reach its end before its return': (kind, param, made) =>
+    `${kind}(${param}) {\n if (early) {} else return ${made} }`,
+  'a body that returns from a loop': (kind, param, made) =>
+    `${kind}(${param}) {\n for (const each of [early]) if (each) return ${made}\n return ${made} }`,
+  'a body that loops for ever': (kind, param, made) =>
+    `${kind}(${param}) {\n while (true) if (early) break\n return ${made} }`,
+  'a body whose catch returns': (kind, param, made) =>
+    `${kind}(${param}) {\n try { return ${made} } catch { return ${made} } }`,
+  'a body whose catch reaches its end': (kind, param, made) =>
+    `${kind}(${param}) {\n try { if (early) throw new Error('early') } catch { void early }\n return ${made} }`,
+  'a body that leaves a label': (kind, param, made) =>
+    `${kind}(${param}) {\n out: { if (early) break out\n return ${made} }\n return ${made} }`,
+  'a body that calls what never returns inside an expression': (kind, param, made) =>
+    `${kind}(${param}) {\n void (early || fail())\n return ${made} }`,
 }
 
+/** A state whose idle state is given a builder written some way: what it is defined with comes first (`PRELUDE`). */
 const source = (written: string): string => `
-import { answered, stateIn } from '${door}'
 import { child } from './child.ts'
 type Asks = { NOW: { args: {}; answer: number }; LATER: { args: {}; answer: number } }
 type Net = {
@@ -78,6 +108,9 @@ type Net = {
   views: { docs: { all: { args: undefined; rows: string } } }
 }
 const early: boolean = new Date(0).getTime() === 0
+const fail = (): never => {
+  throw new Error('failed')
+}
 type Built = { states: { idle: {}; done: {}; far: {} } }
 export const built = stateIn<Net>()<Built, never, Asks>()({
   initial: 'idle',
@@ -161,6 +194,51 @@ run([
         both.moves.map(({ on, to }) => `${on} → ${to.join(' | ')}`),
         ['lock (acquired) → done | far'],
       )
+    },
+  ],
+  // holds: graph.builders-read
+  [
+    'a return no run of a builder ends at makes no move, and a state only it would enter is never entered',
+    () => {
+      const loaded = (to: string): string => `{ got: load({ work: async () => 1, done: () => ({ at: '${to}' }) }) }`
+      const held = (to: string): string =>
+        `{ lock: hold({ acquire: () => 1, release: () => undefined, acquired: () => ({ at: '${to}' }) }) }`
+      const programs: readonly (readonly [string, string, string])[] = [
+        [
+          `loads(load) {\n try { return ${loaded('done')} }\n finally { return ${loaded('far')} } }`,
+          'got (done) → far',
+          'done',
+        ],
+        [
+          `holds(hold) {\n try { return ${held('done')} }\n finally { return ${held('far')} } }`,
+          'lock (acquired) → far',
+          'done',
+        ],
+        [`loads(load) {\n return ${loaded('done')}\n return ${loaded('far')} }`, 'got (done) → done', 'far'],
+        [
+          `loads(load) {\n if (early) {\n throw new Error('early')\n return ${loaded('far')} }\n return ${loaded('done')} }`,
+          'got (done) → done',
+          'far',
+        ],
+        [
+          `loads(load) {\n if (early) {\n fail()\n return ${loaded('far')} }\n return ${loaded('done')} }`,
+          'got (done) → done',
+          'far',
+        ],
+        [`loads(load) {\n if (false) return ${loaded('far')}\n return ${loaded('done')} }`, 'got (done) → done', 'far'],
+        [`loads(load) {\n if (true) return ${loaded('done')}\n return ${loaded('far')} }`, 'got (done) → done', 'far'],
+      ]
+      for (const [written, moves, never] of programs) {
+        deepStrictEqual(typeErrorsIn(source(written), CHILD), [], written)
+        const graph = graphOf(written)
+        strictEqual(graph.complete, true, `${written}: ${messages(graph).join('; ')}`)
+        deepStrictEqual(
+          graph.moves.map(({ on, to }) => `${on} → ${to.join(' | ')}`),
+          [moves],
+          written,
+        )
+        deepStrictEqual(dead(messages(graph)), [`${never} is never entered`], written)
+      }
     },
   ],
   // holds: graph.builders-read
