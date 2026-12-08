@@ -94,25 +94,31 @@ interface TimerEntry {
 }
 
 // What can happen is one graph. A state that can be the case lets the handlers written in it run; a handler that
-// can run can enter the states it moves to and arm the timers it arms; a timer that can be armed lets its `expired`
-// run. A `Site` is where handlers are written that can run on the same condition, with all they can do. What
-// could not be read is what it may do, not a fact about the whole definition: `anywhere` is a move to a state
-// that is not known, `armsAround` an `arm` that is not known (it reaches the timers its own state and the states
-// around it declare), and `armsWithin` one written in a state inside this one.
+// can run can enter the states it moves to, arm the timers it arms and call the calls it calls; a timer that can be
+// armed lets its `expired` run, and a call that can be called its `args`, `progress` and `done`. A `Site` is where
+// handlers are written that can run on the same condition, with all they can do. What could not be read is what it
+// may do, not a fact about the whole definition: `anywhere` is a move to a state that is not known, `armsAround` an
+// `arm` that is not known (it reaches the timers its own state and the states around it declare), and `armsWithin`
+// one written in a state inside this one; `callsAround` and `callsWithin` are the same of a `call`.
 interface Site {
   /** The state it is written in. */
   readonly state: string
   /** The timer whose `expired` it is: it runs once that is armed, and not otherwise. */
   readonly timer?: string
+  /** The call whose `args`, `progress` and `done` it is: they run once it is called, and not otherwise. */
+  readonly call?: string
   /** The timers one of whose `expired` it is, where which is not known: it runs once any of them is armed. */
   readonly anyOf?: readonly string[]
   readonly moves: Set<string>
   readonly arms: Set<string>
+  readonly calls: Set<string>
   anywhere: boolean
   /** Unreadable sources at this site that may move to any state. */
   readonly anywhereBy: Set<string>
   armsAround: boolean
   armsWithin: boolean
+  callsAround: boolean
+  callsWithin: boolean
 }
 
 const timerKey = (within: string, name: string): string => `${within}\n${name}`
@@ -120,19 +126,23 @@ const timerKey = (within: string, name: string): string => `${within}\n${name}`
 const around = (outer: string, inner: string): boolean => !outer || inner === outer || inner.startsWith(`${outer}.`)
 const stateId = (path: string): string => `state\n${path}`
 const timerId = (key: string): string => `timer\n${key}`
+const callId = (key: string): string => `call\n${key}`
 const isStateId = (id: string): boolean => id.startsWith('state\n')
+const isCallId = (id: string): boolean => id.startsWith('call\n')
 
 const computeReachability = (
   declared: readonly string[],
   declaredTimers: readonly TimerEntry[],
+  declaredCalls: readonly TimerEntry[],
   initialOf: ReadonlyMap<string, readonly string[] | 'any'>,
   sites: ReadonlyMap<string, Site>,
   followAnywhere = true,
-): { liveStates: Set<string>; liveTimers: Set<string>; ran: Set<Site> } => {
+): { liveStates: Set<string>; liveTimers: Set<string>; liveCalls: Set<string>; ran: Set<Site> } => {
   // The least set closed under what can happen, from the state everything is in and what it starts at. A state is
-  // live when it can be the case, and a timer when it can be armed.
+  // live when it can be the case, a timer when it can be armed, and a call when it can be called.
   const liveStates = new Set<string>()
   const liveTimers = new Set<string>()
+  const liveCalls = new Set<string>()
   /** The states entered themselves, whose `initial` has been followed. One live only as a state around another is not among them. */
   const begun = new Set<string>()
   /**
@@ -161,9 +171,11 @@ const computeReachability = (
   const canRun = (at: Site): boolean =>
     at.timer !== undefined
       ? liveTimers.has(at.timer)
-      : at.anyOf
-        ? at.anyOf.some((key) => liveTimers.has(key))
-        : liveStates.has(at.state)
+      : at.call !== undefined
+        ? liveCalls.has(at.call)
+        : at.anyOf
+          ? at.anyOf.some((key) => liveTimers.has(key))
+          : liveStates.has(at.state)
   const ran = new Set<Site>()
   enter('')
   for (let more = true; more;) {
@@ -178,28 +190,39 @@ const computeReachability = (
         if ((at.armsAround && around(timer.within, at.state)) || (at.armsWithin && around(at.state, timer.within)))
           liveTimers.add(timer.key)
       }
+      for (const key of at.calls) liveCalls.add(key)
+      for (const call of declaredCalls) {
+        if ((at.callsAround && around(call.within, at.state)) || (at.callsWithin && around(at.state, call.within)))
+          liveCalls.add(call.key)
+      }
     }
   }
-  return { liveStates, liveTimers, ran }
+  return { liveStates, liveTimers, liveCalls, ran }
 }
 
 const computeDeadCauses = (
   declared: readonly string[],
   declaredTimers: readonly TimerEntry[],
+  declaredCalls: readonly TimerEntry[],
   byTimerKey: ReadonlyMap<string, TimerEntry>,
+  byCallKey: ReadonlyMap<string, TimerEntry>,
   liveStates: ReadonlySet<string>,
   liveTimers: ReadonlySet<string>,
+  liveCalls: ReadonlySet<string>,
   sites: ReadonlyMap<string, Site>,
   stateNodes: ReadonlyMap<string, TS.Node>,
   timerNodes: ReadonlyMap<string, TS.Node>,
+  callNodes: ReadonlyMap<string, TS.Node>,
 ): Array<{ readonly message: string; readonly node: TS.Node | undefined }> => {
   // What is dead is said by its cause. One dead thing leads to another where it is read to: a state to the states
-  // inside it and the timers it declares, a handler's state to what the handler enters and arms, a timer to what its
-  // `expired` does. What may be, unread, leads nowhere here: it is not known to. A cause is a dead thing nothing dead
-  // leads to but what it leads to itself, and the first of those declared speaks for them.
+  // inside it and the timers and calls it declares, a handler's state to what the handler enters, arms and calls, a
+  // timer to what its `expired` does, and a call to what its `args`, `progress` and `done` do. What may be, unread,
+  // leads nowhere here: it is not known to. A cause is a dead thing nothing dead leads to but what it leads to itself,
+  // and the first of those declared speaks for them.
   const dead = [
     ...declared.filter((name) => !liveStates.has(name)).map(stateId),
     ...declaredTimers.filter((timer) => !liveTimers.has(timer.key)).map((timer) => timerId(timer.key)),
+    ...declaredCalls.filter((call) => !liveCalls.has(call.key)).map((call) => callId(call.key)),
   ]
   const order = new Map(dead.map((id, index) => [id, index]))
   const leadsTo = new Map<string, Set<string>>(dead.map((id) => [id, new Set()]))
@@ -211,9 +234,12 @@ const computeDeadCauses = (
   }
   for (const name of declared) lead(stateId(name.slice(0, Math.max(0, name.lastIndexOf('.')))), stateId(name))
   for (const timer of declaredTimers) lead(stateId(timer.within), timerId(timer.key))
+  for (const call of declaredCalls) lead(stateId(call.within), callId(call.key))
   for (const at of sites.values()) {
-    const from = at.timer !== undefined ? timerId(at.timer) : stateId(at.state)
+    const from =
+      at.timer !== undefined ? timerId(at.timer) : at.call !== undefined ? callId(at.call) : stateId(at.state)
     for (const key of at.arms) lead(from, timerId(key))
+    for (const key of at.calls) lead(from, callId(key))
     // A move enters the states around its target that the handler is not already in.
     for (const target of at.moves) {
       for (const name of declared) if (around(name, target) && !around(name, at.state)) lead(from, stateId(name))
@@ -239,42 +265,49 @@ const computeDeadCauses = (
         (reached.get(id)!.has(other) && order.get(other)! > order.get(id)!),
     ),
   )
+  const entryOf = (id: string): TimerEntry => {
+    const key = id.slice(id.indexOf('\n') + 1)
+    return (isCallId(id) ? byCallKey : byTimerKey).get(key)!
+  }
   const said = (id: string): string => {
-    const name = id.slice(id.indexOf('\n') + 1)
-    if (isStateId(id)) return name
-    const timer = byTimerKey.get(name)!
-    return where(timer.within, timer.name)
+    if (isStateId(id)) return id.slice(id.indexOf('\n') + 1)
+    const entry = entryOf(id)
+    return where(entry.within, entry.name)
   }
   const spoken = new Set<string>(causes)
   const caused: Array<{ readonly message: string; readonly node: TS.Node | undefined }> = []
   for (const cause of causes) {
     const by = [...ledBy.get(cause)!]
-    const fromTimers = by.filter((id) => !isStateId(id) && id !== cause).map(said)
+    const fromTimers = by.filter((id) => !isStateId(id) && !isCallId(id) && id !== cause).map(said)
+    const fromCalls = by.filter((id) => isCallId(id) && id !== cause).map(said)
     const except: string[] = []
     let subject: string
     if (isStateId(cause)) {
       const fromStates = by.filter(isStateId).map(said)
       if (fromStates.length) except.push(`from ${fromStates.join(', ')}`)
       if (fromTimers.length) except.push(`by the expiry of ${fromTimers.join(', ')}`)
+      if (fromCalls.length) except.push(`by the result of ${fromCalls.join(', ')}`)
       subject = `${said(cause)} is never entered`
     } else {
-      if (by.includes(cause)) except.push('its own expiry')
+      if (by.includes(cause)) except.push(isCallId(cause) ? 'its own result' : 'its own expiry')
       if (fromTimers.length) except.push(`the expiry of ${fromTimers.join(', ')}`)
-      subject = `nothing arms ${said(cause)}`
+      if (fromCalls.length) except.push(`the result of ${fromCalls.join(', ')}`)
+      subject = `nothing ${isCallId(cause) ? 'calls' : 'arms'} ${said(cause)}`
     }
     const after = dead.filter((id) => !spoken.has(id) && reached.get(cause)!.has(id))
     for (const id of after) spoken.add(id)
-    // A timer declared in a state never entered is said by that state: nothing in it happens at all.
-    const unarmed = after
-      .filter((id) => !isStateId(id) && liveStates.has(byTimerKey.get(id.slice(id.indexOf('\n') + 1))!.within))
-      .map(said)
+    // A timer or a call declared in a state never entered is said by that state: nothing in it happens at all.
+    const inLive = (id: string): boolean => !isStateId(id) && liveStates.has(entryOf(id).within)
+    const unarmed = after.filter((id) => inLive(id) && !isCallId(id)).map(said)
+    const uncalled = after.filter((id) => inLive(id) && isCallId(id)).map(said)
     const unentered = after.filter(isStateId).map(said)
     const so = [
       unarmed.length ? `nothing arms ${unarmed.join(', ')}` : '',
+      uncalled.length ? `nothing calls ${uncalled.join(', ')}` : '',
       unentered.length ? `nothing enters ${unentered.join(', ')}` : '',
     ].filter(Boolean)
     const name = cause.slice(cause.indexOf('\n') + 1)
-    const node = isStateId(cause) ? stateNodes.get(name) : timerNodes.get(name)
+    const node = isStateId(cause) ? stateNodes.get(name) : isCallId(cause) ? callNodes.get(name) : timerNodes.get(name)
     caused.push({
       message: `${subject}${except.length ? ` except ${except.join(' and ')}` : ''}${so.length ? `, so ${so.join('; ')}` : ''}`,
       node,
@@ -393,7 +426,10 @@ const analyseState = (
   const takes = new Set<string>()
   const follows: string[] = []
   const loads: string[] = []
-  const calls: string[] = []
+  /** Each call's line, with the call it is of: one nothing can call is not listed. */
+  const callLines: Array<{ readonly key: string; readonly line: string }> = []
+  /** The call each edge a call makes is of, which makes it once it is called. */
+  const edgeCalls = new Map<GraphEdge, string>()
   const arms: Array<StateGraph['arms'][number]> = []
   /** The timer each entry of `arms` is of, in the same order. */
   const armKeys: string[] = []
@@ -450,6 +486,7 @@ const analyseState = (
   const nudges = createNudgeCollector(env)
   const stateNodes = new Map<string, TS.Node>()
   const timerNodes = new Map<string, TS.Node>()
+  const callNodes = new Map<string, TS.Node>()
 
   const declared: string[] = []
   const childrenOf = new Map<string, Set<string>>()
@@ -460,6 +497,18 @@ const analyseState = (
   const byTimerKey = new Map<string, TimerEntry>()
   const hasTimerAround = (path: string): boolean => declaredTimers.some((t) => around(t.within, path))
   const hasTimerWithin = (path: string): boolean => declaredTimers.some((t) => around(path, t.within))
+  const declaredCalls: TimerEntry[] = []
+  const byCallKey = new Map<string, TimerEntry>()
+  const hasCallAround = (path: string): boolean => declaredCalls.some((c) => around(c.within, path))
+  const hasCallWithin = (path: string): boolean => declaredCalls.some((c) => around(path, c.within))
+  /** A call declared in `within`, in the place of its state among the states the shape declares. */
+  const declareCall = (within: string, name: string): void => {
+    const entry: TimerEntry = { key: timerKey(within, name), name, within }
+    if (byCallKey.has(entry.key)) return
+    const later = declaredCalls.findIndex((call) => declared.indexOf(call.within) > declared.indexOf(within))
+    declaredCalls.splice(later < 0 ? declaredCalls.length : later, 0, entry)
+    byCallKey.set(entry.key, entry)
+  }
 
   /** The entries a table builder's type says it gives. */
   const entriesOf = (builder: TS.Type): string[] =>
@@ -489,8 +538,9 @@ const analyseState = (
   const startsDeclared: Array<{ readonly name: string; readonly within: string }> = []
   const eachStarts = new Set<string>()
   /**
-   * The timers and the states started that the definition declares, by its type: what its `arms` table, or what its
-   * `arms` builder returns, names, and what its `starts` builder returns, in each state its `states` holds.
+   * The timers, the calls and the states started that the definition declares, by its type: what its `arms` table, or
+   * what its `arms` builder returns, names, what its `calls` builder returns, and what its `starts` builder returns, in
+   * each state its `states` holds.
    */
   const surveyDef = (of: TS.Type, within: string, depth = 1): void => {
     const armed = of.getProperty('arms')
@@ -506,6 +556,10 @@ const analyseState = (
         byTimerKey.set(entry.key, entry)
       }
     }
+    const called = of.getProperty('calls')
+    if (called)
+      for (const builder of real(env, typeOf(env, called)))
+        for (const name of entriesOf(builder)) declareCall(within, name)
     const started = of.getProperty('starts')
     if (started) {
       for (const builder of real(env, typeOf(env, started)))
@@ -522,10 +576,11 @@ const analyseState = (
   }
   surveyDef(def, '')
 
-  const resolveTimer = (fromPath: string, name: string): string | undefined => {
+  /** The timer, or the call, of a name a handler of `fromPath` gives: declared there or in a state around it. */
+  const resolveIn = (declares: ReadonlyMap<string, TimerEntry>, fromPath: string, name: string): string | undefined => {
     for (let at = fromPath; ;) {
       const key = timerKey(at, name)
-      if (byTimerKey.has(key)) return key
+      if (declares.has(key)) return key
       if (!at) return undefined
       const cut = at.lastIndexOf('.')
       at = cut >= 0 ? at.slice(0, cut) : ''
@@ -533,17 +588,20 @@ const analyseState = (
   }
 
   const sites = new Map<string, Site>()
-  const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'anyOf'>): Site => {
+  const siteAt = (key: string, made: Pick<Site, 'state' | 'timer' | 'call' | 'anyOf'>): Site => {
     let found = sites.get(key)
     if (!found) {
       found = {
         ...made,
         moves: new Set(),
         arms: new Set(),
+        calls: new Set(),
         anywhere: false,
         anywhereBy: new Set(),
         armsAround: false,
         armsWithin: false,
+        callsAround: false,
+        callsWithin: false,
       }
       sites.set(key, found)
     }
@@ -553,6 +611,9 @@ const analyseState = (
   const handlersIn = (path: string): Site => siteAt(`in\n${path}`, { state: path })
   const expiredOf = (key: string): Site =>
     siteAt(`expired\n${key}`, { state: key.slice(0, key.indexOf('\n')), timer: key })
+  /** Where a call's `args`, `progress` and `done` run: once it is called, and not otherwise. */
+  const calledOf = (key: string): Site =>
+    siteAt(`called\n${key}`, { state: key.slice(0, key.indexOf('\n')), call: key })
   /**
    * What is written among a state's timers and is the entry of none that is known. It is the `expired` of one of
    * them, so it runs once one is armed; where the state declares none, it is held to run while the state is the case.
@@ -574,6 +635,8 @@ const analyseState = (
     markAnywhere(all, by)
     all.armsAround = true
     all.armsWithin = true
+    all.callsAround = true
+    all.callsWithin = true
   }
   const hideTable = (path: string, by?: string): void => {
     hidden(path, by)
@@ -583,19 +646,31 @@ const analyseState = (
   const unreadHandler = (at: Site, by = siteLabel(at)): void => {
     markAnywhere(at, by)
     at.armsAround = true
+    at.callsAround = true
   }
   const siteLabel = (at: Site): string => {
     if (at.timer !== undefined) {
       const timer = byTimerKey.get(at.timer)
       return timer ? where(timer.within, `${timer.name} (expired)`) : at.state || 'this state'
     }
+    if (at.call !== undefined) {
+      const call = byCallKey.get(at.call)!
+      return where(call.within, `${call.name} (called)`)
+    }
     if (at.anyOf) return where(at.state, 'arms')
     return at.state || 'this state'
   }
-  const unreadArms: Array<{ readonly at: Site; readonly message: string; readonly node: TS.Node }> = []
-  const noteUnreadArms = (at: Site, label: string, node: TS.Node): void => {
-    at.armsAround = true
-    unreadArms.push({ at, message: `could not statically read which timers ${label} arms`, node })
+  /** What could not be read of which timers, which calls or both a handler reaches, which is said where it has any. */
+  const unreadUses: Array<{
+    readonly at: Site
+    readonly label: string
+    readonly node: TS.Node
+    readonly of: 'timers' | 'calls' | 'both'
+  }> = []
+  const noteUnreadArms = (at: Site, label: string, node: TS.Node, of: 'timers' | 'calls' | 'both' = 'both'): void => {
+    if (of !== 'calls') at.armsAround = true
+    if (of !== 'timers') at.callsAround = true
+    unreadUses.push({ at, label, node, of })
   }
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
   const initialOf = new Map<string, readonly string[] | 'any'>()
@@ -641,11 +716,12 @@ const analyseState = (
     const up = walkUpParens(inner)
     const upParent = up.parent as TS.Node | undefined
     const p = inner.parent as TS.Node | undefined
+    const escaped = verbOf(inner, scopeCtx)
     if (
-      verbOf(inner, scopeCtx) === 'arm' &&
+      (escaped === 'arm' || escaped === 'call') &&
       !(upParent && ts.isCallExpression(upParent) && upParent.expression === up)
     ) {
-      noteUnreadArms(at, siteLabel(at), inner)
+      noteUnreadArms(at, siteLabel(at), inner, escaped === 'arm' ? 'timers' : 'calls')
     } else if (ts.isBindingElement(inner) && p && ts.isObjectBindingPattern(p) && isScopeNode(p, scopeCtx)) {
       const dynamicComputed =
         inner.propertyName &&
@@ -1026,21 +1102,23 @@ const analyseState = (
             ...atNode(inner),
           })
         }
-        if (verb === 'arm') {
-          // The timer is what the value given is, read where it is written, as an `initial` given as a value is.
+        if (verb === 'arm' || verb === 'call') {
+          // The timer or the call is what the value given is, read where it is written, as an `initial` given as a
+          // value is.
           readValueNames(target, {
             env,
             cache: spreadCache,
             library: spreadCache.library,
             strict: Boolean(options?.strict),
             path: at.state,
-            what: 'arm',
+            what: verb,
             addInitial: (name) => {
-              const targetKey = resolveTimer(at.state, name)
-              if (targetKey) at.arms.add(targetKey)
+              const targetKey = resolveIn(verb === 'arm' ? byTimerKey : byCallKey, at.state, name)
+              if (targetKey) (verb === 'arm' ? at.arms : at.calls).add(targetKey)
             },
             markAny: (reason, node) => {
-              at.armsAround = true
+              if (verb === 'arm') at.armsAround = true
+              else at.callsAround = true
               noteUncertain(reason, node)
             },
           })
@@ -1335,6 +1413,7 @@ const analyseState = (
     } else if (isInlineFn(ts, value)) return value
     else if (isNothing(value)) return undefined
     at.armsAround = true
+    at.callsAround = true
     const symbol = !value
       ? undefined
       : ts.isShorthandPropertyAssignment(written)
@@ -1913,7 +1992,7 @@ const analyseState = (
         doneEntry?.entry.kind === 'prop' && !doneEntry.overwrittenByUnread
           ? readHandledRefusals(doneEntry.entry.node)
           : undefined
-      edges.push({
+      const edge: GraphEdge = {
         kind: name === 'follows' ? 'follow' : name === 'loads' ? 'load' : 'call',
         ...(edgeTarget !== undefined ? { target: edgeTarget } : {}),
         ...(name !== 'follows' ? { targetKind: askedKind } : {}),
@@ -1921,12 +2000,17 @@ const analyseState = (
         fromState: path,
         ...(handledRefusals !== undefined ? { handledRefusals } : {}),
         ...atNode(call),
-      })
+      }
+      edges.push(edge)
+      if (name === 'calls') edgeCalls.set(edge, timerKey(path, entryName))
     }
     // An entry a builder returns in more than one place is listed once for each way it is written.
-    const listed = name === 'follows' ? follows : name === 'loads' ? loads : name === 'calls' ? calls : undefined
+    const listed = name === 'follows' ? follows : name === 'loads' ? loads : undefined
     const line = `${entryName}${path ? ` in ${path}` : ''}: ${detail}`
     if (listed && !listed.includes(line)) listed.push(line)
+    const key = timerKey(path, entryName)
+    if (name === 'calls' && !callLines.some((each) => each.key === key && each.line === line))
+      callLines.push({ key, line })
     const alreadyPlaced = placed.some(
       (each) => each.path === path && each.kind === name && each.name === entryName && each.detail === detail,
     )
@@ -1972,8 +2056,15 @@ const analyseState = (
       return
     }
     const entryName = entry.name ? propName(env, entry.name) : undefined
+    const proto = isNonComputedProtoProp(env, entry)
+    // What a call declares runs once it is called: its `args` as it is, and its `progress` and `done` after.
+    if (name === 'calls' && entryName !== undefined && !proto) {
+      declareCall(path, entryName)
+      callNodes.set(timerKey(path, entryName), entry.name!)
+    }
+    const at = name === 'calls' && entryName !== undefined && !proto ? calledOf(timerKey(path, entryName)) : here
     if (
-      isNonComputedProtoProp(env, entry) ||
+      proto ||
       !ts.isPropertyAssignment(entry) ||
       !ts.isCallExpression(entry.initializer) ||
       entryName === undefined ||
@@ -1984,13 +2075,13 @@ const analyseState = (
         entry,
       )
       if (entryName !== undefined) {
-        unreadHandler(here, where(path, `${name}.${entryName}`))
+        unreadHandler(at, where(path, `${name}.${entryName}`))
         for (const heard of Object.keys(HEARS[name])) handlerAt(path, `${entryName} (${heard})`, name).unknown = true
       } else unreadEntries()
-      scan(entry, here)
+      scan(entry, at)
       return
     }
-    readDeclaration(entry.initializer, name, entryName, path, here, entry)
+    readDeclaration(entry.initializer, name, entryName, path, at, entry)
   }
 
   /**
@@ -2038,7 +2129,6 @@ const analyseState = (
         const madeBy =
           call &&
           ts.isCallExpression(call) &&
-          call.arguments.length <= 1 &&
           !call.arguments.some((arg) => ts.isSpreadElement(arg)) &&
           madeByHelper(env, call.expression, built!.fn, 'arms', spreadCache)
             ? helperOf(call.expression)
@@ -2229,8 +2319,11 @@ const analyseState = (
     )
     hidden('')
   }
-  for (const entry of unreadArms) {
-    if (hasTimerAround(entry.at.state)) noteUncertain(entry.message, entry.node)
+  for (const { at, label, node, of } of unreadUses) {
+    if (of !== 'calls' && hasTimerAround(at.state))
+      noteUncertain(`could not statically read which timers ${label} arms`, node)
+    if (of !== 'timers' && hasCallAround(at.state))
+      noteUncertain(`could not statically read which calls ${label} calls`, node)
   }
   for (const typed of typedMoves) {
     if (readWhole.get(typed.key)) continue
@@ -2260,20 +2353,37 @@ const analyseState = (
       if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, 'arms').unknown = true
   }
 
-  const { liveStates, liveTimers } = computeReachability(declared, declaredTimers, initialOf, sites)
+  const { liveStates, liveTimers, liveCalls } = computeReachability(
+    declared,
+    declaredTimers,
+    declaredCalls,
+    initialOf,
+    sites,
+  )
   const caused = computeDeadCauses(
     declared,
     declaredTimers,
+    declaredCalls,
     byTimerKey,
+    byCallKey,
     liveStates,
     liveTimers,
+    liveCalls,
     sites,
     stateNodes,
     timerNodes,
+    callNodes,
   )
   const collectHeldBack = (): Array<{ readonly message: string; readonly node: TS.Node | undefined }> => {
     if (!inlineDef) return []
-    const { liveStates: knownLiveStates, ran } = computeReachability(declared, declaredTimers, initialOf, sites, false)
+    const { liveStates: knownLiveStates, ran } = computeReachability(
+      declared,
+      declaredTimers,
+      declaredCalls,
+      initialOf,
+      sites,
+      false,
+    )
     const suppressed = new Set(declared.filter((name) => liveStates.has(name) && !knownLiveStates.has(name)))
     const by = [...new Set([...ran].flatMap((at) => [...at.anywhereBy]))].join(', ')
     return [...suppressed]
@@ -2324,7 +2434,12 @@ const analyseState = (
   }
 
   const hasUnreadSite = [...sites.values()].some(
-    (at) => at.anywhere || (at.armsAround && hasTimerAround(at.state)) || (at.armsWithin && hasTimerWithin(at.state)),
+    (at) =>
+      at.anywhere ||
+      (at.armsAround && hasTimerAround(at.state)) ||
+      (at.armsWithin && hasTimerWithin(at.state)) ||
+      (at.callsAround && hasCallAround(at.state)) ||
+      (at.callsWithin && hasCallWithin(at.state)),
   )
   const hasDynamicInitial = [...initialOf.values()].some((init) => init === 'any')
   const complete = uncertain.size === 0 && !hasUnreadSite && !unknown.length && !hasDynamicInitial
@@ -2345,7 +2460,14 @@ const analyseState = (
     for (const askName of askNames) answerHandlers.push({ name: askName, in: path, reachable })
   }
 
-  const taggedEdges: GraphEdge[] = edges.map((e) => (liveStates.has(e.fromState) ? e : { ...e, reachable: false }))
+  // An edge a call makes is made once the call can be called, and any other once its state can be the case.
+  const taggedEdges: GraphEdge[] = edges.map((e) => {
+    const call = edgeCalls.get(e)
+    return (call === undefined ? liveStates.has(e.fromState) : liveCalls.has(call)) ? e : { ...e, reachable: false }
+  })
+  // A call nothing can call is said by its finding, and is not among what the state calls.
+  const called = callLines.filter((each) => liveCalls.has(each.key)).map((each) => each.line)
+  const placedLive = placed.filter((each) => each.kind !== 'calls' || liveCalls.has(timerKey(each.path, each.name)))
 
   return {
     title,
@@ -2358,7 +2480,7 @@ const analyseState = (
     starts: startsStates,
     follows,
     loads,
-    calls,
+    calls: called,
     arms: armed,
     unreadArms: unreadArmed,
     reaches,
@@ -2377,7 +2499,7 @@ const analyseState = (
       childrenOf,
       initialOf,
       handled,
-      placed,
+      placed: placedLive,
       arms: armed,
       reaches,
       findings: findings.map((entry) => (entry.kind === 'advisory' ? `[advisory] ${entry.message}` : entry.message)),

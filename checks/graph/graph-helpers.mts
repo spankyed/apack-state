@@ -79,7 +79,12 @@ export const graphOf = (source: string): { out: string; err: string; status: num
   written(source, {}, (file) => graph('--tsconfig', tsconfig, file))
 /** What is said of what cannot happen, without the notes of what could not be read and the events nothing takes. */
 export const dead = (found: readonly string[]): string[] =>
-  found.filter((finding) => finding.includes(' is never entered') || finding.startsWith('nothing arms '))
+  found.filter(
+    (finding) =>
+      finding.includes(' is never entered') ||
+      finding.startsWith('nothing arms ') ||
+      finding.startsWith('nothing calls '),
+  )
 
 /**
  * A kernel driven one input at a time, with every output kept: what a run reads where a state went, what it armed and

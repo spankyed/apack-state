@@ -6,7 +6,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { formatGraphs } from '../../graph/index.ts'
+import { formatGraphs, type StateGraph } from '../../graph/index.ts'
 import { graphText } from '../../graph/text.ts'
 import { analyseGraphs, readWithoutEnd } from './analyser.mts'
 import { run } from './cases.mts'
@@ -1024,6 +1024,172 @@ export const into = state<Into, Event>()({
         'gone is never entered',
       ])
       deepStrictEqual(into, ['q is never entered, so nothing enters p, p.c, p.d'])
+    },
+  ],
+  // holds: graph.dead-is-said
+  // holds: graph.reaches
+  [
+    'a call nothing calls is said by its cause, and what only its args, progress and done do is dead with it',
+    () => {
+      const source = `
+type Net = { here: { svc: { events: never; asks: { PING: { args: {}; answer: string } } } }; peers: {}; views: {} }
+const net = stateIn<Net>()
+type Called = {
+  calls: { one: 'single'; per: 'each'; all: 'many'; ping: 'single'; next: 'single' }
+  states: { idle: {}; got: {}; each: {}; many: {}; pinged: {} }
+}
+export const called = net<Called & { progress: number }, { type: 'GO' } | { type: 'STOP' }>()({
+  initial: 'idle',
+  calls: ({ single, each, many }) => ({
+    one: single({ work: async () => 1, done: (_, { call }) => { call('next'); return { at: 'got' } } }),
+    per: each({ work: async () => 1, done: () => ({ at: 'each' }) }),
+    all: many({ work: async () => 1, progress: () => ({ at: 'many' }) }),
+    ping: single('svc', 'PING', { done: () => ({ at: 'pinged' }) }),
+    next: single({ work: async () => 1 }),
+  }),
+  on: {
+    GO: (_, { call }) => { call('one'); call('per', 'k'); call('all'); call('ping') },
+    STOP: (_, { cancel }) => { cancel('one'); cancel('per') },
+  },
+  states: { idle: {}, got: {}, each: {}, many: {}, pinged: {} },
+})
+type Dead = {
+  calls: { never: 'single'; loop: 'single'; first: 'single'; second: 'single'; inDead: 'single'; ping: 'single' }
+  states: { idle: {}; got: {}; dead: {}; pinged: {}; gone: { calls: { inGone: 'single' } } }
+}
+export const dead = net<Dead, { type: 'GO' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({
+    never: single({ work: async () => 1, done: () => ({ at: 'got' }) }),
+    loop: single({ work: async () => 1, done: (_, { call }) => { call('loop') } }),
+    first: single({ work: async () => 1, done: (_, { call }) => { call('second') } }),
+    second: single({ work: async () => 1 }),
+    inDead: single({ work: async () => 1 }),
+    ping: single('svc', 'PING', { done: () => ({ at: 'pinged' }) }),
+  }),
+  states: {
+    idle: {},
+    got: {},
+    dead: { on: { GO: (_, { call }) => { call('inDead') } } },
+    pinged: {},
+    gone: { calls: ({ single }) => ({ inGone: single({ work: async () => 1 }) }) },
+  },
+})
+type Cycles = {
+  arms: { t: 'single'; u: 'single' }
+  calls: { inS: 'single'; c1: 'single'; c2: 'single'; byT: 'single'; armsT: 'single'; byU: 'single' }
+  states: { idle: {}; s: {} }
+}
+export const cycles = state<Cycles, { type: 'GO' }>()({
+  initial: 'idle',
+  arms: ({ single }) => ({
+    t: single({ after: 5, expired: ({ call }) => { call('byT') } }),
+    u: single({ after: 5, expired: ({ call }) => { call('byU') } }),
+  }),
+  calls: ({ single }) => ({
+    inS: single({ work: async () => 1, done: () => ({ at: 's' }) }),
+    c1: single({ work: async () => 1, done: (_, { call }) => { call('c2') } }),
+    c2: single({ work: async () => 1, done: (_, { call }) => { call('c1') } }),
+    byT: single({ work: async () => 1, done: (_, { arm }) => { arm('t') } }),
+    armsT: single({ work: async () => 1 }),
+    byU: single({ work: async () => 1 }),
+  }),
+  states: { idle: {}, s: { on: { GO: (_, { call }) => { call('inS') } } } },
+})
+`
+      const [called, dead, cycles] = graphsIn(source)
+      /** The line of the file read where `text` is first written in the definition of `dead`, past the prelude. */
+      const lineOf = (text: string): number => {
+        const lines = source.split('\n')
+        return (
+          lines.findIndex(
+            (line, i) => i > lines.indexOf("export const dead = net<Dead, { type: 'GO' }>()({") && line.includes(text),
+          ) + 2
+        )
+      }
+      // Each kind of call, and the ask one, called where a run can be: what its done and progress do can happen.
+      deepStrictEqual(called!.calls, [
+        'one: work, single',
+        'per: work, each',
+        'all: work, many',
+        'ping: svc PING, single',
+        'next: work, single',
+      ])
+      deepStrictEqual(
+        called!.moves.map((move) => `${move.on} → ${move.to.join(', ')}`),
+        ['one (done) → got', 'per (done) → each', 'all (progress) → many', 'ping (done) → pinged'],
+      )
+      deepStrictEqual(called!.reaches, [
+        "call 'next'",
+        "call 'one'",
+        "call 'per'",
+        "call 'all'",
+        "call 'ping'",
+        "cancel 'one'",
+        "cancel 'per'",
+      ])
+      deepStrictEqual(
+        called!.edges.map(({ kind, target, name, reachable }) => ({ kind, target, name, reachable })),
+        [{ kind: 'call', target: 'svc', name: 'PING', reachable: undefined }],
+      )
+      deepStrictEqual(called!.findings, [])
+      /** The lines of a graph's text that list a call. */
+      const callsIn = (graph: StateGraph): string[] =>
+        graph.text.split('\n').filter((line) => line.trimStart().startsWith('calls '))
+      deepStrictEqual(callsIn(called!), [
+        '  calls one: work, single',
+        '  calls per: work, each',
+        '  calls all: work, many',
+        '  calls ping: svc PING, single',
+        '  calls next: work, single',
+      ])
+      strictEqual(called!.complete, true)
+      // A call nothing can call is not among what the state calls, and the ask it makes is not made.
+      deepStrictEqual(dead!.calls, [])
+      deepStrictEqual(callsIn(dead!), [])
+      deepStrictEqual(messages(dead!), [
+        'dead is never entered, so nothing calls inDead',
+        'gone is never entered',
+        'nothing calls never, so nothing enters got',
+        'nothing calls loop except its own result',
+        'nothing calls first, so nothing calls second',
+        'nothing calls ping, so nothing enters pinged',
+      ])
+      // Each is said where what it says is declared.
+      deepStrictEqual(
+        dead!.findings.map((finding) => finding.line),
+        ['dead: {', 'gone: {', 'never: single(', 'loop: single(', 'first: single(', 'ping: single('].map(lineOf),
+      )
+      deepStrictEqual(
+        dead!.edges.map(({ kind, name, reachable }) => ({ kind, name, reachable })),
+        [{ kind: 'call', name: 'PING', reachable: false }],
+      )
+      strictEqual(dead!.complete, true)
+      // What leads only to itself through calls, timers and states is said by the first of them declared.
+      deepStrictEqual(messages(cycles!), [
+        's is never entered except by the result of inS, so nothing calls inS',
+        'nothing arms t except the result of byT, so nothing calls byT',
+        'nothing arms u, so nothing calls byU',
+        'nothing calls c1 except the result of c2, so nothing calls c2',
+        'nothing calls armsT',
+      ])
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
+    'a call written where the shape names none, which TypeScript refuses, is read as written',
+    () => {
+      const [untyped] = graphsIn(`
+type Untyped = { states: { idle: {}; got: {} } }
+export const untyped = state<Untyped, { type: 'GO' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({ x: single({ work: async () => 1, done: (): { at: 'got' } => ({ at: 'got' }) }) }),
+  on: { GO: (_, { call }) => { call('x') } },
+  states: { idle: {}, got: {} },
+})`)
+      deepStrictEqual(untyped!.calls, ['x: work, single'])
+      deepStrictEqual(untyped!.moves, [{ from: 'anywhere', on: 'x (done)', to: ['got'] }])
+      deepStrictEqual(untyped!.findings, [])
     },
   ],
   [

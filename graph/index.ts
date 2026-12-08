@@ -73,7 +73,7 @@ export interface GraphEdge {
   readonly name?: string
   /** State path (`''` for root) where this call or declaration appears. */
   readonly fromState: string
-  /** `false` when `fromState` is statically unreachable; omitted or `true` when reachable. */
+  /** `false` when it cannot be made: `fromState` is never entered, or for a call's ask, nothing calls the call. */
   readonly reachable?: boolean
   /** Ask name being answered when this edge is emitted inside an `answers` handler. */
   readonly fromAsk?: string
@@ -139,7 +139,11 @@ export interface StateGraph {
   readonly starts: readonly string[]
   readonly follows: readonly string[]
   readonly loads: readonly string[]
-  /** The `calls` entries it declares: none until the door has `calls`, which is the one place they are read. */
+  /**
+   * The calls it may call whose entry in a `calls` table was read, each as `<name>[ in <state>]: <what>, <how>`: what is
+   * `work`, or whom it asks and the ask, and how is `single`, `each` or `many` with what its options say of it. A call
+   * nothing can call is not among them; its finding says so.
+   */
   readonly calls: readonly string[]
   /**
    * The timers it may arm whose entry in an `arms` table was read, each naming the timer (`name`), the state path that

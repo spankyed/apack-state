@@ -1066,13 +1066,13 @@ export const CLAIMS = [
   },
   {
     id: 'graph.dead-is-said',
-    says: 'A state nothing can enter and a timer nothing arms are each said, once, by what makes them so, and what is dead only because of it is said with it. Where a complete graph says so, the kernel running the program does not enter the state or arm the timer.',
+    says: 'A state nothing can enter, a timer nothing arms and a call nothing calls are each said, once, by what makes them so, and what is dead only because of it is said with it: what a timer’s `expired` does, and what a call’s `args`, `progress` and `done` do, the ask it makes among them. Where a complete graph says a state or a timer is so, the kernel running the program does not enter the state or arm the timer.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.reaches',
-    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, each naming who or what it reaches. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
     from: GRAPH,
     needs: ANALYSED,
   },

@@ -774,11 +774,11 @@ and at rest, and a failure names the order that broke it.
 
 `@apackdev/state/graph` (`graph/`, and the `apack-state-graph` command) reads a definition off its source with the
 TypeScript checker and never runs it. For each definition it says where it starts, every move each of its handlers
-can make and what began it, the timers it declares and who arms them, the children it starts, who it reaches, what is
-dead, and what it could not read. Composed, the graphs of several files say the cycles of asks between systems, an
-event or ask taken only in a state that cannot be entered, a refusal an asker does not handle, and, when asked, a
-system told or asked that is not in the set and an event or ask no state in it sends. apack's pack validators are
-built on it.
+can make and what began it, the timers and calls it declares and who arms and calls them, the children it starts, who
+it reaches, what is dead, and what it could not read. Composed, the graphs of several files say the cycles of asks
+between systems, an event or ask taken only in a state that cannot be entered, a refusal an asker does not handle,
+and, when asked, a system told or asked that is not in the set and an event or ask no state in it sends. apack's pack
+validators are built on it.
 
 It is a layer that sees none of the others: it imports Node and `typescript`, and reads the door only as the types a
 program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7, a peer
@@ -809,11 +809,16 @@ What it reads:
   in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
   armed nowhere else is said never to be armed.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
-  and `holds`, `starts`, `follows`, `loads`, `write` and `run`, each a builder written as an arrow whose body is the
-  table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose every return a
-  run can end at is one. What it returns in more than one place is each read, and an entry written the same way in two
-  is listed once. A `return` no run ends at is not read, as below.
-  `arms` is a plain table, and an entry with `each: true` is keyed.
+  and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
+  whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose
+  every return a run can end at is one. What it returns in more than one place is each read, and an entry written the
+  same way in two is listed once. A `return` no run ends at is not read, as below. An entry of `calls` and of `arms`
+  is read where the helper the builder is handed makes it: `single`, `each` or `many` with its options, or for a call
+  that asks, `single(to, ASK, options)`, whose ask is an edge. An `each` timer is keyed.
+- **What `call` and `arm` name**: a call's `args`, `progress` and `done` run once something that can run calls it,
+  and a timer's `expired` once something arms it, named as the shape names them; `cancel` and `disarm` reach the call
+  or the timer and make nothing run. A call or a timer named by a value that could not be read may be any the state
+  or one around it declares, and one handed on in the scope (`helper({ call })`) any at all, each said as uncertain.
 - **Where a run ends**: every function read where it is written (a handler, an answer and what it awaits, a builder,
   `setup`, `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns) is
   read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return` no
@@ -874,12 +879,13 @@ Where a field no longer means what it did:
 - **`GraphEdge.kind` has no `broadcast`**: a broadcast is a tell of a peer.
 - **`GraphEdge.targetKind` is `'system'` or `'peer'`**, where it was `'system'` or `'surface'`. A peer is resolved
   through the wiring, and `closed` does not say a peer no state is wired as is missing.
-- **`StateGraph.calls` is empty**: the door has no `calls` yet.
+- **`StateGraph.calls` lists only the calls that can be called**, as `arms` lists only the timers that can be armed:
+  a call nothing calls is a finding, said by its cause, and the ask it makes is an edge that cannot be made.
 
 What it no longer reads, because the rewrite has no such form: `broadcast`, surfaces as a kind of their own, a
-`failed` handler, `run` as a method of the definition, async handlers and what they wait on, `every` on a load,
-`sleep` and `outside`. What is not brought across: the inspector (`createInspector`), which caught at run
-time a move a graph did not name, the mutants workflow, and the recorded graphs of examples.
+`failed` handler, `run` as a method of the definition, async handlers and what they wait on, `sleep` and `outside`.
+What is not brought across: the inspector (`createInspector`), which caught at run time a move a graph did not name,
+the mutants workflow, and the recorded graphs of examples.
 
 What it does not read yet, each where it would go:
 
@@ -889,12 +895,12 @@ What it does not read yet, each where it would go:
   out (a call, for `write` and `run`), a return of nothing, or no return; one a run of which can reach the end of its
   body, which returns nothing, as the door's type refuses; and one no run of which returns, because it always throws,
   calls what is typed `never` on every run or loops for ever.
-- **The forms the door has not got**, one place each: `calls` with `single`, `each` and `many` (`readDeclaration`,
-  `CALLS_HEAR` and `CALL_HELPERS`, with their `concurrency` and `whenPending`), whose `CALLS_HEAR` becomes an entry of
-  `STATE_KEYS` when the door has it; keyed timers are read already, by `each`; `effect` and `entered`, each an entry
-  of the switch in `declarations()` and of `STATE_KEYS`; `forward` as an answer that only passes an ask on, a branch
-  of the pass-through nudge (`passThroughSlot`); and the ask form of a load, `load(to, ASK, options)`, which is read
-  already. `read(ref)` reads another running state and reaches nothing.
+- **The forms the door has not got**, one place each: `effect` and `entered`, each an entry of the switch in
+  `declarations()` and of `STATE_KEYS`; `forward` as an answer that only passes an ask on, a branch of the
+  pass-through nudge (`passThroughSlot`); and the ask form of a load, `load(to, ASK, options)`, which is read already.
+  `read(ref)` reads another running state and reaches nothing.
+- **What a load's `every` says and the advisory on a handler that cancels many calls**, which legacy had: `every` is
+  a value and moves nothing, so a load's line does not show it, and a handler may cancel any number of calls unsaid.
 
 apack's two validators run on it from a copy, outside this repository, of `validate-graphs.ts` and
 `validate-machine-handlers.ts`, over fixtures in the rewrite's forms that mirror the validators' own cases:

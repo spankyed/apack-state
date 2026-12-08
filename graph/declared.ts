@@ -1255,7 +1255,7 @@ const readNames = (value: TS.Expression, host: ReadInitialHost): void => {
     host.strict,
     host.library,
     host.cache,
-    host.what === 'arm' ? 'timer names' : 'state names',
+    host.what === 'arm' ? 'timer names' : host.what === 'call' ? 'call names' : 'state names',
   )
   const names = namesOf(r, value, 0)
   if (isUnread(names))

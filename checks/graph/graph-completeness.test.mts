@@ -1096,6 +1096,145 @@ export const armOptsExpired = state<{ arms: { t: 'single' } }, { type: 'GO' }>()
       deepStrictEqual(messages(armOptsExpired!), ['could not statically read arms.t'])
     },
   ],
+  // holds: graph.unread-is-said
+  [
+    'an arms entry no helper the builder is handed makes, or one made from a spread, is not read',
+    () => {
+      const [wrapped, spread] = graphsIn(`
+const wrap = <T,>(made: T): T => made
+type Shape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
+export const wrapped = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: wrap(single({ after: 5, expired: () => ({ at: 'b' }) })) }),
+  on: { GO: (_, { arm }) => { arm('t') } },
+  states: { a: {}, b: {} },
+})
+export const spread = state<Shape, { type: 'GO' }>()({
+  initial: 'a',
+  arms: ({ single }) => ({ t: single(...([{ after: 5, expired: () => ({ at: 'b' as const }) }] as const)) }),
+  on: { GO: (_, { arm }) => { arm('t') } },
+  states: { a: {}, b: {} },
+})`)
+      for (const graph of [wrapped!, spread!]) {
+        deepStrictEqual(graph.arms, [])
+        deepStrictEqual(graph.unreadArms, [{ name: 't', in: '' }])
+        deepStrictEqual(graph.unknown, [{ from: 'anywhere', on: 't (expired)' }])
+        deepStrictEqual(messages(graph), [
+          'could not statically read arms.t',
+          'b may be entered by t (expired), which could not be read',
+        ])
+      }
+    },
+  ],
+  // holds: graph.unread-is-said
+  [
+    'a call that could not be read, or called by a name that could not be, may be called, and what it does may happen',
+    () => {
+      const [byAny, escaped, unreadEntry, unreadTable] = graphsIn(`
+declare const anyName: any
+type Two = { calls: { a: 'single'; b: 'single' }; states: { idle: {}; gotA: {}; gotB: {} } }
+export const byAny = state<Two, { type: 'GO' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1, done: () => ({ at: 'gotA' }) }),
+    b: single({ work: async () => 1, done: () => ({ at: 'gotB' }) }),
+  }),
+  on: { GO: (_, { call }) => { call(anyName, undefined as never) } },
+  states: { idle: {}, gotA: {}, gotB: {} },
+})
+const callFor = (scope: { call: (name: 'a') => void }) => scope.call('a')
+export const escaped = state<Two, { type: 'GO' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({
+    a: single({ work: async () => 1, done: () => ({ at: 'gotA' }) }),
+    b: single({ work: async () => 1, done: () => ({ at: 'gotB' }) }),
+  }),
+  on: { GO: (_, { call }) => { callFor({ call }) } },
+  states: { idle: {}, gotA: {}, gotB: {} },
+})
+const entry = { work: async () => 1, done: () => ({ at: 'gotA' as const }) }
+export const unreadEntry = state<Two, { type: 'GO' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({
+    a: single(entry),
+    b: single({ work: async () => 1, done: () => ({ at: 'gotB' }) }),
+  }),
+  on: { GO: (_, { call }) => { call('a') } },
+  states: { idle: {}, gotA: {}, gotB: {} },
+})
+declare const table: any
+export const unreadTable = state<Two, { type: 'GO' }>()({
+  initial: 'idle',
+  calls: table,
+  on: { GO: (_, { call }) => { call('a') } },
+  states: { idle: {}, gotA: {}, gotB: {} },
+})`)
+      // Called by a name that could not be read, each call it declares may be called.
+      deepStrictEqual(dead(messages(byAny!)), [])
+      deepStrictEqual(messages(byAny!), [
+        'could not statically read call: anyName is any; give it a type that names the call names',
+      ])
+      deepStrictEqual(byAny!.calls, ['a: work, single', 'b: work, single'])
+      strictEqual(byAny!.complete, false)
+      deepStrictEqual(messages(escaped!), ['could not statically read which calls this state calls'])
+      deepStrictEqual(escaped!.calls, ['a: work, single', 'b: work, single'])
+      strictEqual(escaped!.complete, false)
+      // A call whose entry could not be read is not listed; what its done may do is said.
+      deepStrictEqual(unreadEntry!.calls, ['b: work, single'])
+      deepStrictEqual(unreadEntry!.unknown, [
+        { from: 'anywhere', on: 'a (done)' },
+        { from: 'anywhere', on: 'a (progress)' },
+      ])
+      deepStrictEqual(messages(unreadEntry!), [
+        'could not statically read calls.a',
+        'gotA may be entered by calls.a, which could not be read',
+      ])
+      // A table that could not be read may declare any call, each doing anything.
+      deepStrictEqual(messages(unreadTable!), [
+        'could not statically read calls',
+        'gotA may be entered by calls, which could not be read',
+        'gotB may be entered by calls, which could not be read',
+      ])
+    },
+  ],
+  // holds: graph.unread-is-said
+  [
+    'a state that could not be read may call any call declared around it, and states it holds any declared in them',
+    () => {
+      const [hiddenAround, hiddenWithin] = graphsIn(`
+const made: any = {}
+declare const anyParts: any
+type Hidden = { calls: { x: 'single' }; states: { a: {}; p: { initial: 'q'; states: { q: { calls: { y: 'single' } } } } } }
+export const hiddenAround = state<Hidden, never>()({
+  initial: 'a',
+  calls: ({ single }) => ({ x: single({ work: async () => 1 }) }),
+  states: { a: made, p: { initial: 'q', states: made } },
+})
+type Within = { states: { p: { initial: 'q'; states: { q: { calls: { y: 'single' } } } } } }
+export const hiddenWithin = state<Within, never>()({
+  initial: 'p',
+  states: {
+    p: {
+      ...anyParts,
+      initial: 'q',
+      states: { q: { calls: ({ single }) => ({ y: single({ work: async () => 1 }) }) } },
+    },
+  },
+})`)
+      deepStrictEqual(dead(messages(hiddenAround!)), [])
+      deepStrictEqual(messages(hiddenAround!), [
+        'could not statically read a',
+        'could not statically read states in p',
+        'p may be entered by a, which could not be read',
+      ])
+      deepStrictEqual(hiddenAround!.calls, ['x: work, single'])
+      // What is spread into a state may hold the states inside it, with handlers that call what they declare; a type
+      // of `any` spread into it names none of them, so what is written declares each.
+      deepStrictEqual(dead(messages(hiddenWithin!)), [])
+      deepStrictEqual(hiddenWithin!.calls, ['y in p.q: work, single'])
+      strictEqual(hiddenWithin!.complete, false)
+    },
+  ],
   [
     'arms and loads deduplicate dynamic move targets and distinguish computed properties from spreads',
     () => {
