@@ -412,6 +412,20 @@ export const followed = [
   define({
     data,
     follows: (follow) => ({
+      eachUntypedAfter: follow({
+        feature: 'items',
+        view: 'list',
+        each: 'ids',
+        from: untypedFrom,
+        // @ts-expect-error nor is anything given after the key
+        args: (id: string, _after: unknown) => ({ ids: [id] }),
+        updated: () => {},
+      }),
+    }),
+  }),
+  define({
+    data,
+    follows: (follow) => ({
       // @ts-expect-error options whose `from` may be left out have an `args` that may be given no fields
       eachOptionsMaybeFromRead: follow(heldOptionsMaybeFromRead),
     }),

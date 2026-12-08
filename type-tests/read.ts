@@ -269,6 +269,18 @@ export const opaque = [
   },
 ]
 
+// What is declared `unknown` or `any` is read as it was declared: neither is taken to be an object
+declare const loose: Read<{ v: unknown; w: any; p: { x: number } }>
+// holds: data.read-only-through
+export const undeclared = [
+  // @ts-expect-error a field declared unknown may hold null, so it is not taken to be an object
+  () => Object.keys(loose.v),
+  (): number => loose.w,
+  (): string => loose.w.toFixed(2),
+  // @ts-expect-error a plain field beside them stays read-only
+  () => void (loose.p.x = 1),
+]
+
 /** Whether two types are one, rather than each assignable to the other. */
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 

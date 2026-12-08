@@ -24,11 +24,18 @@ type Kept =
   | Error
 
 /**
- * Whether `T` is left as it is: a value of the kinds above, or one that a table of its fields is not, which is a
- * function (a table has no call) and an instance of a class with private members. A class whose members are all
- * public has the type of a table of them, so the compiler cannot tell it from a plain object, and it is typed as one.
+ * Whether `T` is left as it is: `unknown`, and `any`, which `unknown` is assignable to as well, since neither says
+ * what is held and so neither is taken to be an object; a value of the kinds above; or one that a table of its fields
+ * is not, which is a function (a table has no call) and an instance of a class with private members. A class whose members are all public has the type of a
+ * table of them, so the compiler cannot tell it from a plain object, and it is typed as one.
  */
-type Left<T> = T extends Whole | Kept ? true : [{ [K in keyof T]: T[K] }] extends [T] ? false : true
+type Left<T> = unknown extends T
+  ? true
+  : T extends Whole | Kept
+    ? true
+    : [{ [K in keyof T]: T[K] }] extends [T]
+      ? false
+      : true
 
 /**
  * A value as it is read. No field of a plain object or array in it can be assigned, at any depth, and a field that is

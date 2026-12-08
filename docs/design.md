@@ -429,12 +429,13 @@ contract's definition back, having checked it. The shape says the fields of each
   keeps its own type: a `Map`, a `Set`, a `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, a promise and an `Error`,
   which `door/read.ts` names (a map by the set, since the compiler takes a read-only map as a read-only set of its
   entries), and two kinds told apart because a table of their fields is not assignable to them: a function, which a
-  table cannot call, and an instance of a class with private members. Two cases the compiler cannot tell apart, since
-  its types are structural: an instance of a class whose members are all public has the type of a table of them, so
-  `Read` types its fields as frozen though the kernel leaves it alone, and it is still taken wherever the class is;
-  and a plain object whose type has every member of one of the kinds above, an `Error`'s `name` and `message` for
-  one, is typed as that kind and left writable in its type though the kernel freezes it. Legacy's `Read` mapped
-  every object, and lost a class's private members.
+  table cannot call, and an instance of a class with private members. A field declared `unknown` or `any` is read as
+  declared: neither is taken to be an object, since one may hold `null`. Two cases the compiler cannot tell apart,
+  since its types are structural: an instance of a class whose members are all public has the type of a table of
+  them, so `Read` types its fields as frozen though the kernel leaves it alone, and it is still taken wherever the
+  class is; and a plain object whose type has every member of one of the kinds above, an `Error`'s `name` and
+  `message` for one, is typed as that kind and left writable in its type though the kernel freezes it. Legacy's
+  `Read` mapped every object, and lost a class's private members.
 - **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
   `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
   local, so none is called as a method of the table it was declared in.

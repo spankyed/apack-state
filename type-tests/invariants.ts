@@ -1,7 +1,7 @@
 // An invariant reads the value of its run while its state is active: where it is, a path at or inside that state,
 // and the fields of the states on that path, frozen through. Each refusal is under the `@ts-expect-error` that fails
 // the build if it compiles. Nothing here runs.
-import { state } from '../door/index.ts'
+import { state, type Seen } from '../door/index.ts'
 
 type Checkout = {
   data: { items: { price: number }[]; total: number }
@@ -132,4 +132,13 @@ export const typed = [
     },
     states,
   }),
+]
+
+// Where a state is active is a state with none inside it, never one that has states of its own
+type Nested = { data: {}; initial: 'a'; states: { a: { initial: 'b'; states: { b: {} } } } }
+// holds: data.invariant-typed
+export const leaves = [
+  (): Seen<Nested, ''>['at'] => 'a.b',
+  // @ts-expect-error a state with states inside it is never where an active state is
+  (): Seen<Nested, ''>['at'] => 'a',
 ]

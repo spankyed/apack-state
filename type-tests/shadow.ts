@@ -93,6 +93,23 @@ type Three = {
   initial: 'a'
   states: { a: { initial: 'b'; states: { b: { initial: 'c'; states: { c: { data: { error: string } } } } } } }
 }
+// A field declared once, whatever it is named, is no field declared around it
+type Once = { data: { a: number }; initial: 'x'; states: { x: { data: { error: string } } } }
+type OnceIn = {
+  data: { a: number }
+  initial: 'x'
+  states: { x: { initial: 'y'; states: { y: { data: { error: string } } } } }
+}
+// holds: data.field-one-owner
+export const once = [
+  state<Once>()({ data: { a: 0 }, initial: 'x', states: { x: { data: { error: '' } } } }),
+  state<OnceIn>()({
+    data: { a: 0 },
+    initial: 'x',
+    states: { x: { initial: 'y', states: { y: { data: { error: '' } } } } },
+  }),
+]
+
 // The refusal names the field, as what the compiler says of it
 type Shadowing = { data: { error: string }; initial: 'a'; states: { a: { data: { error: string } } } }
 type Why =
