@@ -417,6 +417,12 @@ Settled in it, each a claim in [claims.md](claims.md):
   own step ended, and only what the step leaves in flight is launched, in the order it was called. A step that leaves
   the state of a call it made, by a handler it raised, takes that call back the same way; one launched before is
   aborted.
+- **A step never begins outside what it ends itself.** What holds for a call holds for everything a step begins: the
+  work of an answer whose state a handler the step goes on to run leaves, whether a `prepare` launched it or an
+  `awaits`, the `run` of a state it enters and leaves, a timer it sets and takes back, and what a state it enters and
+  leaves holds. None of it is sent, neither its beginning nor its end, so no work runs, nothing is acquired and no
+  timer is set. An asker whose answer's work it was is answered `abandoned`, and that is no defect, since none of the
+  work ran: a defect is for a state left while work a step before launched is in flight.
 - **A call belongs to the state that declares it.** Leaving that state, or entering it again, takes back what it has
   in flight and drops what waits for a slot, and their `done` never runs. A `cancel` does the same for the call it
   names, in the order the handler wrote it among its calls, and is undone with the handler as a call is.

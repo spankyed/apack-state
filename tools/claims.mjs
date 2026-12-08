@@ -142,6 +142,12 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
+    id: 'step.withdraws-what-it-ends',
+    says: 'A step never begins outside what it ends itself, and so nothing runs for it. Work it launches and then drops, by leaving the state of an answer, a `run` or a call or by a cancel or a restart, is not launched; a timer it sets and then takes back, by leaving its state, setting it again, taking it back or no longer asking for the read it polls, is not set; and what a state it enters and then leaves holds is not acquired. Neither the beginning of any of these nor its end is sent, and nothing is owed for it: an asker whose answer’s work it was is answered `abandoned`, and no `done`, expiry or acquire is ever handled for it.',
+    from: 'review of pull request 220',
+    needs: { ...BEHAVIOUR, real: 5 },
+  },
+  {
     id: 'step.replays-on-conflict',
     says: 'A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed.',
     from: `${RFC} §11.1`,
@@ -412,7 +418,7 @@ export const CLAIMS = [
   // ---- Work ----
   {
     id: 'work.declared',
-    says: 'Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, and what it gives is applied in a step of its own.',
+    says: 'Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, unless that step has also dropped it, and what it gives is applied in a step of its own.',
     from: `${RFC} §2.6 rule 2`,
     needs: BEHAVIOUR,
   },
@@ -500,7 +506,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.prepare-is-a-step',
-    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers; one that answers at once may move as any answerer may.',
+    says: 'An answer’s `prepare` runs in the step its ask arrives in, with all a step may do. What it writes and says is committed with that step, and one that throws or refuses launches no work. One that launches work may not leave the state that answers, and where a handler its step goes on to run leaves it, the work is taken back and never launched, and the asker is answered `abandoned`; one that answers at once may move as any answerer may.',
     from: `${RFC} §2.3`,
     needs: BEHAVIOUR,
   },
@@ -518,7 +524,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.unsettled-exit-is-a-defect',
-    says: 'An answering state left after `prepare` committed and before `done` ran is reported as a defect that names the write, and `done` does not run.',
+    says: 'An answering state left while the work of its answer is in flight, launched by a step before the one that leaves, is reported as a defect that names the answer, and `done` does not run. Work the leaving step launched itself is taken back and never runs, so no `done` is missed and that is no defect.',
     from: `${RFC} §2.1`,
     needs: BEHAVIOUR,
   },
@@ -692,7 +698,7 @@ export const CLAIMS = [
   // ---- What a state holds ----
   {
     id: 'held.declared',
-    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, and released when the state is left.',
+    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, unless that step has also left it, and released when the state is left.',
     from: `${RFC} §11.2, what is left 1`,
     needs: { ...PROTOCOL, exemplar: 2 },
   },
@@ -724,7 +730,7 @@ export const CLAIMS = [
   },
   {
     id: 'timer.taken-back-with-its-handler',
-    says: 'Setting and taking back a timer happen in the order the handler wrote them, and are undone with the handler if it throws.',
+    says: 'Setting and taking back a timer happen in the order the handler wrote them, and are undone with the handler if it throws. A timer a step sets and then takes back is neither set nor taken back.',
     from: `${GUARANTEES}, Cancellation`,
     needs: BEHAVIOUR,
   },

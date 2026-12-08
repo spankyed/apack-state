@@ -208,6 +208,65 @@ for (const [name, kernel] of kernels) {
     equal([late.ok, late.failure?.kind], [false, 'unconfirmed'], 'an ask made of it afterwards ends at once, the same')
   })
 
+  // holds: step.withdraws-what-it-ends
+  test(`${name}: what a step begins and ends itself never runs: no work, no acquire and no timer`, async (t) => {
+    const timers = []
+    const seen = {
+      now: clock.now,
+      after: (ms, run) => {
+        timers.push(ms)
+        const set = setTimeout(run, ms).unref()
+        return () => clearTimeout(set)
+      },
+    }
+    const { sys, defects } = on(t, kernel, { clock: seen })
+    const ran = []
+    const did = (what) => () => void ran.push(what)
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'a',
+        on: { BACK: () => ({ at: 'a' }) },
+        states: {
+          a: {
+            arms: ({ single }) => ({ soon: single({ after: 1, expired: did('expired') }) }),
+            calls: ({ single }) => ({ call: single({ work: did('call') }) }),
+            answers: (answer) => ({
+              ASK: answer('ASK', {
+                prepare: (args, { raise }) => (raise({ type: 'AWAY' }), args),
+                work: did('answer'),
+                done: () => 'done',
+              }),
+            }),
+            on: {
+              GO: (_event, { call, arm, raise }) => (call('call'), arm('soon'), raise({ type: 'AWAY' })),
+              PASS: () => ({ at: 'b' }),
+            },
+            internal: { AWAY: () => ({ at: 'c' }) },
+          },
+          b: {
+            run: (run) => run({ work: did('run') }),
+            holds: (hold) => ({ thing: hold({ acquire: did('acquire'), release: did('release') }) }),
+            setup: ({ raise }) => raise({ type: 'AWAY' }),
+            internal: { AWAY: () => ({ at: 'c' }) },
+          },
+          c: {},
+        },
+      }),
+    )
+    await sys.send(s, { type: 'GO' })
+    await sys.send(s, { type: 'BACK' })
+    const asked = await sys.ask(s, 'ASK', 1).outcome
+    await sys.send(s, { type: 'BACK' })
+    await sys.send(s, { type: 'PASS' })
+    await sys.settled()
+    await sleep(20)
+    equal(sys.read(s)?.at, 'c', 'each step left the state it began things in')
+    equal([asked.ok, asked.failure?.kind], [false, 'abandoned'], 'the asker whose answer’s work was taken back is told')
+    equal([ran, timers], [[], []], 'and no work ran, nothing was acquired or released, and no timer was set')
+    equal(defects, [], 'with no defect')
+  })
+
   // holds: work.signal-aborts-on-close
   test(`${name}: the signal of every kind of work is aborted when its system closes`, async (t) => {
     const { sys, defects } = on(t, kernel)

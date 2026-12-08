@@ -292,6 +292,7 @@ const invariant = (value) => {
 // holds: postpone.handled-in-order
 // holds: postpone.ends-with-the-parent
 // holds: host.invariants-only-observe
+// holds: step.withdraws-what-it-ends
 const tree = define({
   data: { n: 0, first: 'a', plan: null, inv: true, bad: false },
   exit,
@@ -503,6 +504,7 @@ const callArgs = (input, data, key) => {
 // holds: data.names-shared-alike
 // holds: reconcile.loads-take-turns
 // holds: reconcile.loads-poll
+// holds: step.withdraws-what-it-ends
 const caller = define({
   data: { n: 0, plan: null, want: null, bad: false, inv: true },
   initial: 'idle',
