@@ -748,9 +748,9 @@ export const host = (ports: Ports): Host => {
           break
         }
         case 'dropped':
+          // A step is dropped only as the gate closes, and the host shuts as it does, letting go what waits for it
           watch.dropped?.(output.commit, output.why)
           for (const answer of output.answers) end(answer.to, answer.outcome)
-          released(leaving.shift())
           break
         case 'defect':
           safe('defect', () => outside.defect?.({ message: output.message }))

@@ -545,14 +545,23 @@ test('the host keeps nothing for what has ended: the delivery of an answered ask
     saving(true, (update) => (updates.push(new WeakRef(update)), update)),
   )
   let asks = Array.from({ length: 10 }, (_, n) => asked(framed, working, n))
+  const closers = []
+  const listen = () => {
+    const told = () => {}
+    closers.push(new WeakRef(told))
+    framed.onClose(told)
+  }
+  listen()
   await turn()
   equal(await stillHeld(deliveries), 10, 'work still running is done inside its delivery, which is kept for it')
   equal(await stillHeld(updates), 10, 'and what it reported is gathered for a frame that has not come')
+  equal(await stillHeld(closers), 1, 'and whoever is to be told it closed is kept until then')
   framed.close('the test is over')
   await Promise.all(asks)
   asks = []
   equal(await stillHeld(deliveries), 0, 'once the system closes, no delivery is kept')
   equal(await stillHeld(updates), 0, 'nor anything gathered for a frame')
+  equal(await stillHeld(closers), 0, 'nor whoever it told it closed')
   equal(framed.closed(), true)
 })
 

@@ -732,7 +732,7 @@ export const CLAIMS = [
   },
   {
     id: 'host.keeps-nothing-for-what-ended',
-    says: 'The host keeps nothing for what has ended: once an ask is answered and its work has settled, nothing of its delivery is kept, and once the system closes, no delivery and nothing gathered for a frame is, while the system itself is still held.',
+    says: 'The host keeps nothing for what has ended: once an ask is answered and its work has settled, nothing of its delivery is kept, and once the system closes, no delivery, nothing gathered for a frame and no one it told it closed is, while the system itself is still held.',
     from: 'review of the runtime’s delivery and frames',
     needs: PACKAGE,
   },
