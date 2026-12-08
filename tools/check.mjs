@@ -24,6 +24,7 @@ const run = (name, args, passed) => {
 const bin = (name, file, args, passed) => run(name, [path.join('node_modules', file), ...args], passed)
 
 run('workflows', [path.join('tools', 'workflows-check.mjs')])
+run('scripts', [path.join('tools', 'scripts-check.mjs')])
 
 const { problems, held } = await readTree()
 part('claims', problems, `${CLAIMS.length} claims, and every mark in the tree names one it may hold`)
@@ -48,6 +49,9 @@ run('tools', ['--test', 'tools/*.test.mjs'], 'its cases pass')
 
 // The reference against the conformance suite
 run('conformance', ['--test', 'checks/**/*.test.mjs'], 'the reference does what every case says')
+
+// The graph analyser against what it is held to read
+run('graph', ['--test', 'checks/graph/*.test.mts'], 'the analyser reads what every case says')
 
 if (failed.length > 0) {
   console.error(`\n${failed.length} of the checks failed: ${failed.join(', ')}`)

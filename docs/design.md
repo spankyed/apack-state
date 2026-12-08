@@ -37,6 +37,8 @@ must or must not compile through it (`type-tests/`), exemplars (`exemplars/`), w
 the reference, the host (`host/`), the simulated ports (`sim/`), and the models (`models/`), which `checks/models/`
 runs on the two. [What the contract has so far](#what-the-contract-has-so-far) is what the first three cover,
 [the door and the exemplars](#the-door-and-the-exemplars) the next three, and [the models](#the-models) the rest.
+The graph analyser (`graph/`), which `checks/graph/` runs, is a layer that sees none of them:
+[the graph analyser](#the-graph-analyser).
 
 ## The configuration
 
@@ -858,6 +860,181 @@ and at rest, and a failure names the order that broke it.
 - **Every order is run, with no reduction**: nothing in a model is marked as tracked, so the search is the plain one.
   A model is kept small enough for that, and one that ran a single order is refused by its check.
 
+## The graph analyser
+
+`@apackdev/state/graph` (`graph/`, and the `apack-state-graph` command) reads a definition off its source with the
+TypeScript checker and never runs it. For each definition it says where it starts, every move each of its handlers
+can make and what began it, the timers and calls it declares and who arms and calls them, the children it starts, who
+it reaches, what is dead, and what it could not read. Composed, the graphs of several files say the cycles of asks
+between systems, an event or ask taken only in a state that cannot be entered, a refusal an asker does not handle,
+and, when asked, a system told or asked that is not in the set and an event or ask no state in it sends. apack's pack
+validators are built on it.
+
+It is a layer that sees none of the others: it imports Node and `typescript`, and reads the door only as the types a
+program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7, a peer
+dependency, since TypeScript 7 has none. It loads the one beside the files it reads, then the one the working
+directory resolves, then its own, and passes over one with no compiler API; a program handed to it has to be one the
+TypeScript it loaded made.
+
+What it reads:
+
+- **A definition is found by its type**: a `State` of the door, whose brand is declared in the door's library file,
+  whichever call made it, `state`, `stateIn<Net>()`, an alias, a factory or a builder held in a variable.
+- **The shape's states and `initial`**, written out or as a function of data.
+- **Every handler's moves, from what it returns, read by its declared type**: `{ at }`, `answered(answer, next)` and
+  `prepared(input, next)`. A handler of `on` and `internal` is named by its event; an answer's by its ask,
+  `GET (answering)`; and a builder's by the name of its entry and the handler, `slow (progress)`, `slow (done)`,
+  `lock (acquired)`, `lock (failed)`, `docs (updated)`, a timer's `patience (expired)`. These are the names a step's
+  log gives what began it, which `checks/graph/inspect-graph.test.mts` holds against the reference. A handler read
+  where it is written moves only where a run of it returns (below); what its type says it returns, which TypeScript
+  makes of every `return` in it and of a return type annotated wider, is a move only of one not read whole there,
+  read in part or not at all; a helper it calls whose code is followed is read by its code likewise.
+- **What an answer awaits**: an answer, a `prepare` or a `done` that returns `awaits(work, then, failed)` moves where
+  its `then` and its `failed` move, each read as an answer is, another `awaits` included, and named as the answer is,
+  which is how the log names them. `answered(awaits(...), next)` moves to `next` as well. One given by name is read
+  by its code where that is followed, as a helper's is, and otherwise by what its type says it returns. An answer
+  that awaits work whose `then` and `failed` are not written where it is returned (held in a `let`, made by a
+  function the analyser does not follow) is not read, and is said as uncertain. A `forward(to)` moves nowhere.
+- **`setup` and `exit`, and what a handler gives `onExit`**: none moves, and each reaches whom it tells. An `arm`
+  in an `exit` or in what `onExit` is given arms nothing, since the kernel refuses to set a timer there, so a timer
+  armed nowhere else is said never to be armed. A `call` there of what the state left, or a state inside it,
+  declares calls nothing either, since its step leaves that state. A call there of what a state around it declares is
+  called where some move out of the state left stays in the one that declares it, and not where every move out of it
+  leaves that one too; where some may and some may not, it is called and said as uncertain. What could not be read of
+  a call there may be any around it, as in a handler.
+- **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer or a call that a handler, a
+  `setup`, an `exit` or what is given `onExit` arms or calls, and that a state the same step then leaves declares, by
+  a move out of it or into it again, is never set or launched, and what its `expired` or `done` does is not done from
+  there. A step leaves by the handler's own move; by the moves out of the state an `exit` runs as it is left; by what
+  the handler, `setup` or `exit` raises, taken in the same step by a handler that leaves, or that raises what one that
+  leaves takes; and by a state's `entered`, which its `setup` raises once it has run. Only the first two cannot be
+  halted: a move is made whole, its exits with it, while what a step queued is taken only until its budget halts it,
+  and a halted step keeps what it ran (**Limits**, under
+  [What the contract has so far](#what-the-contract-has-so-far)). The budget is the kernel's, set at `create`, and
+  nothing in a definition says it. So where every run leaves by its own move, or by the move that leaves an `exit`'s
+  state, it neither arms nor calls. Where every run leaves by what it queued, whichever state inside the declaring one
+  is the case when that is taken, and no handler on the way throws, it is read as armed or called and said as
+  uncertain, for the budget. Where some run may leave, by any of those or by what the states the step enters and
+  leaves raise, what was raised or postponed before it, or what a state machine it started sends back, which of them
+  arms or calls is not read: it is read as armed or called, and said as uncertain.
+- **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is a handler of the
+  state's own, run once the state is entered, which moves, arms and calls as one does, under the label `entered`, the
+  name the log's event for it is read as. An `effect` runs outside any step: it moves nothing, and what it raises is
+  its state's own. A change that is an edit of a draft, `{ data: (draft) => … }`, alone or beside `at`, is the change
+  it is. A load that asks, `load(to, ASK, { … })`, however often it asks again and however many keys it reads at once,
+  is an ask edge, and its `done` moves as any load's does. What `child` gives is the address of a state this one
+  started, told and forwarded to as one, and a `read` of it is no edge. In a net, a name its `peers` lists is a peer's,
+  told and asked bare as by `{ peer }`. `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
+- **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
+  and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
+  whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose
+  every return a run can end at is one. What it returns in more than one place is each read, and an entry written the
+  same way in two is listed once. A `return` no run ends at is not read, as below. An entry of `calls` and of `arms`
+  is read where the helper the builder is handed makes it: `single`, `each` or `many` with its options, or for a call
+  that asks, `single(to, ASK, options)`, whose ask is an edge. An `each` timer is keyed.
+- **What `call` and `arm` name**: a call's `args`, `progress` and `done` run once something that can run calls it,
+  and a timer's `expired` once something arms it, named as the shape names them; `cancel` and `disarm` reach the call
+  or the timer and make nothing run. A call or a timer named by a value that could not be read may be any the state
+  or one around it declares, and one handed on in the scope (`helper({ call })`) any at all, each said as uncertain.
+- **Where a run ends**: every function read where it is written (a handler, an answer and what it awaits, a builder,
+  `setup`, `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns) is
+  read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return` no
+  run ends at moves nowhere and names no state, so a state only it would move to is said never to be entered, and a
+  statement no run reaches tells and arms nothing; a function declared there is still read, since it is called where it
+  is named. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is
+  typed `never` other than on one branch of a condition or past a `?.`; a branch whose condition is decided the other
+  way; a loop's body whose condition is always falsy, or what follows a loop that never ends but by a `break` and has
+  none (`while (true)`, `for (;;)`, `do … while (1)`); a `catch` around what cannot throw, which is a `try` that
+  evaluates only what is written out (a key computed from a literal included), calls nothing and declares nothing with
+  `using`; a `case` that is neither what the `switch` is on nor fallen into, where what it is on is one literal and so
+  is every label before the one that matches; one whose value an earlier `case` has, which the `switch` never takes and
+  only falling into it enters; every `case` of a `switch` where a label every run works out calls what is typed `never`:
+  the first label, and in a `switch` decided that way each label up to the one that matches, or every label where none
+  does; and a `return` that a `finally` always ending otherwise overrides. A condition is decided by its type as
+  TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a string other than `""`, a
+  bigint other than `0n` or an object type no falsy value is assignable to; always falsy where every member is `false`,
+  `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared with, not the one it is narrowed to,
+  and not at all where it is declared without a value TypeScript checked, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=`
+  from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value
+  written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n: number` reads both.
+  A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
+- **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
+  `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
+  an edge that names its target, and whether that is a state of this system or a
+  peer of it (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a backend, and the backend
+  wired as `<name>` from a window.
+
+**What it says is complete is sound.** A graph that says it is complete names every move the kernel can make of its
+definition, as long as the program's values are what their types say. What it cannot read it says, as an `uncertain`
+finding where it is, and the graph is then not complete; what that hides is what it could do from where it is. Two
+checks hold it to the reference: `inspect-graph.test.mts` runs states that move for every reason a state can and
+sets each move beside the graph, and `graph-oracle.test.mts` writes programs from seeds, reads each strictly and runs
+it, settling the work of each call it launches, and fails where a complete graph of a program that does not lie misses
+where the kernel went, a timer it armed or a call it launched, or where any graph says the kernel never does what it
+did. A value whose type is wrong at run time is outside it, and nothing catches it where it runs.
+
+The API is the one apack calls: `analyseGraphs`, `composeGraphs`, `formatGraphs`, `runGraphCli`, and the types
+`StateGraph`, `GraphFinding`, `GraphEdge`, `SystemGraph`, `GraphOptions` and `ComposeOptions`. Two answers a tool that
+walks definitions itself needs are the analyser's, so it asks for them rather than keeping copies:
+
+- **`findStateDefinitions(files, { tsconfig | program })`** lists the definitions in each file, each with where it is
+  (where its graph's `location` is), the call that makes it, a node of the program read, and the directive that skips
+  it where one does. They are the definitions `analyseGraphs` reads and skips: a call is one by what it makes, the
+  door's `State`, and by what it calls, the door's `state` or `stateIn` or a function a declaration file says takes a
+  definition. What it is handed does not decide it. The door's mark that says a type is a `State` is the door's
+  private key, and nothing outside the analyser reads it.
+- **`STATE_KEYS`** says what each key of a definition holds, as the door reads it: a value, a step, handlers by name,
+  entries of options, the state's own work or the states inside it, which keys a builder may give, and, for each kind
+  of entry, which options run in a step (with where each is handed its scope), which are functions of the state's
+  data, which run outside a step, and which are values. The analyser reads what each table hears with from it, and
+  `graph-definitions.test.mts` holds it to the contract's `Def` and the entries' types: what each key holds, where a
+  step is handed its scope by the parameter typed as one, and each option's group by its type (a function handed a
+  scope runs in a step, one of the state's data first is of the data, any other function runs outside, and the rest
+  are values).
+
+Where a field no longer means what it did:
+
+- **`GraphEdge.kind` has no `broadcast`**: a broadcast is a tell of a peer.
+- **`GraphEdge.targetKind` is `'system'` or `'peer'`**, where it was `'system'` or `'surface'`. A peer is resolved
+  through the wiring, and `closed` does not say a peer no state is wired as is missing.
+- **`StateGraph.calls` lists only the calls that can be called**, as `arms` lists only the timers that can be armed:
+  a call nothing calls is a finding, said by its cause, and the ask it makes is an edge that cannot be made.
+
+What it no longer reads, because the rewrite has no such form: `broadcast`, surfaces as a kind of their own, a
+`failed` handler, `run` as a method of the definition, async handlers and what they wait on, `sleep` and `outside`.
+What is not brought across: the inspector (`createInspector`), which caught at run time a move a graph did not name,
+the mutants workflow, and the recorded graphs of examples.
+
+What it does not read yet, each where it would go:
+
+- **A builder the door may not call as it is written to be read**, which is not read and is said as uncertain: one
+  that names its own `this` or `super`, which is called on the definition before it is frozen and may write any table
+  of it; an async one or a generator, which gives the door no table; one with a return that is not a table written
+  out (a call, for `write` and `run`), a return of nothing, or no return; one a run of which can reach the end of its
+  body, which returns nothing, as the door's type refuses; and one no run of which returns, because it always throws,
+  calls what is typed `never` on every run or loops for ever.
+- **The forms the door has not got**, one place each: `effect` and `entered`, each an entry of the switch in
+  `declarations()` and of `STATE_KEYS`; `forward` as an answer that only passes an ask on, a branch of the
+  pass-through nudge (`passThroughSlot`); and the ask form of a load, `load(to, ASK, options)`, which is read already.
+  `read(ref)` reads another running state and reaches nothing.
+- **What a load's `every` says and the advisory on a handler that cancels many calls**, which legacy had: `every` is
+  a value and moves nothing, so a load's line does not show it, and a handler may cancel any number of calls unsaid.
+
+apack's two validators run on it from a copy, outside this repository, of `validate-graphs.ts` and
+`validate-machine-handlers.ts`, over fixtures in the rewrite's forms that mirror the validators' own cases:
+
+- **`validate-graphs.ts`** relies on `analyseGraphs` with `tsconfig` and `onSkipped`, a graph's `title`, `location`,
+  `events`, `startedChildren` and findings with their file, line and column, and `composeGraphs` wired by feature id
+  and `surface:<id>`. All of it holds.
+- **`validate-machine-handlers.ts` finds no machine** as it is. Its `stateTypeDeclFile` looks for a type named `State`
+  with the properties `def` and `_`, which the rewrite's `State` does not have, and its walk knows legacy's keys:
+  `holds` and `write` are not walked, `run` is taken as a handler, an `answers` builder is scanned whole, work
+  included, and `prepare` and `acquired` are not handlers it knows. Copied as it is, 18 of the 21 cases pass.
+- **With the validator asking the analyser**, all 21 pass: it takes its definitions from `findStateDefinitions` over
+  the program it builds, in place of its own test for a `State`, and walks each by `STATE_KEYS`, holding to the
+  handler rules each option `STATE_KEYS` says runs in a step or is a function of the state's data, and nothing it says
+  runs outside one. Its message still names `scope.broadcast`, which the rewrite has not got; no case reads it.
+
 ## Open
 
 Decided by nobody yet. The exemplars are where each is settled: an exemplar that is awkward to write is a finding
@@ -1053,5 +1230,5 @@ evidence until somebody decides it is built:
 - a state that holds the launches under its parent while it is active (section 11.3);
 - a paused schedule that owes one run for each trigger (section 11.4).
 
-What is brought across from `legacy` and not rewritten, the graph analyser, the inspector, the Vue binding and the
-testing kit, brings its own claims when it arrives.
+What is brought across from `legacy` and not rewritten, the inspector, the Vue binding and the testing kit, brings its
+own claims when it arrives.

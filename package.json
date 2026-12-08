@@ -8,6 +8,9 @@
     "type": "git",
     "url": "git+https://github.com/spankyed/apack-state.git"
   },
+  "bin": {
+    "apack-state-graph": "./bin/apack-state-graph.mjs"
+  },
   "files": [
     "dist/contract/**/*.js",
     "dist/door/**/*.js",
@@ -21,6 +24,9 @@
     "dist/runtime/**/*.d.ts",
     "dist/core/**/*.d.ts",
     "dist/package/**/*.d.ts",
+    "dist/graph/**/*.js",
+    "dist/graph/**/*.d.ts",
+    "bin/apack-state-graph.mjs",
     "README.md",
     "LICENSE"
   ],
@@ -37,6 +43,10 @@
     "./testing": {
       "types": "./dist/package/testing.d.ts",
       "import": "./dist/package/testing.js"
+    },
+    "./graph": {
+      "types": "./dist/graph/index.d.ts",
+      "import": "./dist/graph/index.js"
     }
   },
   "scripts": {
@@ -46,27 +56,34 @@
     "gate": "node tools/gate.mjs",
     "claims:check": "node tools/claims-doc.mjs --check",
     "claims:update": "node tools/claims-doc.mjs --write",
-    "typecheck": "tsc -b",
+    "typecheck": "node node_modules/typescript/bin/tsc -b",
     "conformance": "node --test 'checks/**/*.test.mjs'",
+    "graph": "node --test 'checks/graph/*.test.mts'",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "oxlint --deny-warnings",
-    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -b"
+    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node node_modules/typescript/bin/tsc -b"
   },
   "devDependencies": {
     "@apackdev/orderings": "https://github.com/spankyed/apack-orderings/releases/download/pkg-65dda86e8e69679dd420ed32d8c3b5df171cbe2c/apackdev-orderings-0.1.0.tgz",
+    "@types/node": "24.10.1",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "typescript": "7.0.2",
+    "typescript-5.7": "npm:typescript@5.7.3",
     "typescript-6": "npm:typescript@6.0.3",
     "vue": "3.5.13",
     "vue-tsc": "3.4.1"
   },
   "peerDependencies": {
+    "typescript": ">=5.7.0 <7",
     "vue": "^3.5.0"
   },
   "peerDependenciesMeta": {
     "vue": {
+      "optional": true
+    },
+    "typescript": {
       "optional": true
     }
   },

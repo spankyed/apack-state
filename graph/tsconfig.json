@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../dist/graph",
+    "types": ["node"],
+    "paths": {
+      "typescript": ["../node_modules/typescript-6/lib/typescript.d.ts"]
+    }
+  },
+  "include": ["*.ts"],
+  "references": []
+}

@@ -19,8 +19,8 @@ kernel was begun in a clean room, from the claims and the contract alone, and th
 what matters is that it is right and held by evidence, not where an idea came from.
 
 What `legacy` says of itself (`docs/guarantees.md`, `docs/api.md`, `docs/rfcs/`) is rewritten here as claims and
-never copied. What is brought across from `legacy` and not rewritten (the graph analyser, the inspector, the Vue
-binding, the testing kit, the type tests) arrives in a commit of its own that names the `legacy` commit it came from.
+never copied. What is brought across from `legacy` and not rewritten (the inspector, the Vue binding, the testing
+kit, the type tests) arrives in a commit of its own that names the `legacy` commit it came from.
 
 ## Who writes what
 

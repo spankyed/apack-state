@@ -43,6 +43,10 @@ export const KINDS = {
     dir: 'checks/differential',
   },
   real: { is: 'The runtime on a real store, clock or transport', dir: 'checks/real' },
+  graph: {
+    is: 'The graph analyser reading a definition without running it, set beside the reference running it where that says more',
+    dir: 'checks/graph',
+  },
   package: { is: 'What a program imports, used as a program uses it', dir: 'checks/package' },
 }
 
@@ -70,6 +74,7 @@ export const FAMILIES = {
   pause: 'Pausing',
   schedule: 'Schedules',
   door: 'The door',
+  graph: 'The graph analyser',
   package: 'What a program imports',
 }
 
@@ -81,6 +86,8 @@ const TYPES = { types: 2 }
 // What only a host can do: queue an input, call back, reach another system. A kernel is a function and has none of
 // these, so no case of the suite could hold it: it is held on the simulated host and then on the real one.
 const HOSTED = { differential: 4, real: 5 }
+// What the graph analyser says of a program it reads: a case of its own checks, by the time apack moves onto it.
+const ANALYSED = { graph: 6 }
 // What a program imports and what it is checked by: its behaviour run as a program runs it, and its types compiled.
 const PACKAGE = { package: 5 }
 const PACKAGE_TYPES = { types: 5 }
@@ -90,6 +97,7 @@ const PAPER = 'paper'
 const RFC = 'settled-writes RFC'
 const GUARANTEES = 'legacy guarantees'
 const API = 'legacy docs/api.md'
+const GRAPH = 'docs/design.md, The graph analyser'
 const LEGACY_TYPES = 'legacy type-tests'
 
 export const CLAIMS = [
@@ -1080,6 +1088,92 @@ export const CLAIMS = [
     says: 'The package gives the types a program reads a state by: `ShapeOf`, `EventsOf` and `AsksOf`, each exactly what the state declares, `AnyState`, `StateContract`, `Read`, `HandleOf`, `ChildOf` and `BoundTo`.',
     from: 'apack’s imports from the root entry',
     needs: TYPES,
+  },
+
+  // ---- The graph analyser ----
+  {
+    id: 'graph.found-by-type',
+    says: 'A definition is found by its type, the `State` the door’s `state` and `stateIn` give, however the call that makes it is written: through an alias, a factory or a builder held in a variable. A call is not found by its name.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.definitions-found',
+    says: 'The definitions `findStateDefinitions` lists in a file are those `analyseGraphs` reads a graph of, each where that graph is, and those it skips, each with the directive that skips it, in the order they are written. A call is one by what it makes and what it calls, whatever it is handed, and each is a call of the program it was found in.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.keys-said',
+    says: '`STATE_KEYS` says every key of a definition the contract has and what it holds as the contract types it, where a step is handed its scope, and every option of each kind of entry in the group its type puts it in: run in a step, with where it is handed its scope, a function of the state’s data, run outside any step, or a value. It says each key the door takes that the contract has not, `entered` and `effect`, as the door types it: a step, or what runs outside any step, with where each is handed its scope. The analyser reads what each table hears with from it.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.builders-read',
+    says: 'A builder is read written as an arrow that is its table, or for `write` and `run` its call, as an arrow with a body, as a method and as a function, wherever each value it returns is a table written out, or for `write` and `run` a call, and what is read of it is what is read of the arrow that is its table. What it returns in more than one place is each read, and an entry written the same way in two of them is listed once. A `return` no run of it ends at is not read, as `graph.runs-read` says. A builder that names its own `this` or `super`, is async or a generator, returns anything else, can reach the end of its body, or never returns, by looping for ever or always throwing, is not read, and that is said where it is.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.runs-read',
+    says: 'A function read where it is written, a handler, an answer and what it awaits, a builder, a `setup`, an `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.complete-names-every-move',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.unread-is-said',
+    says: 'What the analyser cannot read it says it could not, as a finding where it is, and the graph is then not complete. What that hides is what it could do from where it is, and nothing else.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.dead-is-said',
+    says: 'A state nothing can enter, a timer nothing arms and a call nothing calls are each said, once, by what makes them so, and what is dead only because of it is said with it: what a timer’s `expired` does, and what a call’s `args`, `progress` and `done` do, the ask it makes among them. A timer or a call that a step arms or calls and then takes back, by leaving the state that declares it, is not armed or called by it (`step.withdraws-what-it-ends`): an exit’s and what is given `onExit` where the state they run as it is left is that state, is inside it, or is left only by moves that leave it too; and a handler’s where every run leaves it by its own move. A move is made whole, its exits with it; what a step queued is taken only until its budget halts it, so a timer or a call that only what is queued takes back is armed or called, and said as uncertain. Where a complete graph says so, the kernel running the program does not enter the state, arm the timer or launch the call’s work.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.reaches',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. An `effect` moves nothing, and what it raises is its state’s own. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.ask-cycles',
+    says: 'Composed, a cycle of asks between systems is a defect that names each ask in it, from the first in order of their names, and is said where that ask is written, however the cycle is come into. Asks that meet without a cycle are not one, and nor is a cycle through a state that cannot be entered.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.peers-resolve',
+    says: 'Composed, a tell to a peer, by `{ peer }` or by a name its net’s `peers` lists, reaches the state of that name on the other side: from a backend the window state wired as `surface:<name>`, and from a window the backend wired as `<name>`. A peer that no state is wired as is not said to be missing.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.typescript-range',
+    says: 'The analyser reads with the compiler API of a TypeScript from 5.7 up to 7: it passes over one that has none, refuses, naming what it found, where none it can use resolves, and refuses a program made by a TypeScript other than the one it loaded.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.exits',
+    says: 'The command fails under `--check` only for a defect, and under `--strict` for a defect, what is uncertain, a graph that is not complete, a definition skipped and a file with none. An advisory fails neither.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.skipped-is-said',
+    says: 'A definition that a `@ts-expect-error` over it or over one of its fields leaves unchecked is not read, and is said to be skipped, to `onSkipped` and on the command’s standard error. One inside a handler’s body or in prose skips nothing.',
+    from: GRAPH,
+    needs: ANALYSED,
   },
 
   // ---- What a program imports ----
