@@ -236,6 +236,7 @@ export const path: readonly Case[] = [
         'an internal handler that is no function': define({ internal: { X: 1 as never } }),
         'a timer with no expired': define({ arms: { t: { after: 1 } as never } }),
         'a setup that is no function': define({ setup: 1 as never }),
+        'an exit that is no function': define({ initial: 'a', states: { a: { exit: 1 as never } } }),
         'a state inside with one of these': define({ initial: 'a', states: { a: { run: {} as never } } }),
       }
       const b = bench(kernel)

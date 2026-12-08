@@ -59,6 +59,7 @@ export const STATE_KEYS = {
   initial: { holds: 'value or of data' },
   states: { holds: 'states' },
   setup: { holds: 'step', scope: 0 },
+  exit: { holds: 'step', scope: 0 },
   on: { holds: 'handlers', scope: 1 },
   internal: { holds: 'handlers', scope: 1 },
   answers: {

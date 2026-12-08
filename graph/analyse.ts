@@ -2131,10 +2131,11 @@ const analyseState = (
         readHandlerTable(made, here, path, name, property)
         continue
       }
-      if (name === 'setup') {
-        // A `setup` returns nothing: it moves nowhere, and what it does is told, raised, armed or started.
-        const setupFn = unreadBy(property, here, false, where(path, 'setup'))
-        if (setupFn) nudges.inspectHandler(setupFn.body!, property, path, 'setup')
+      if (name === 'setup' || name === 'exit') {
+        // A `setup` and an `exit` return nothing the kernel reads: each moves nowhere, and what it does is told,
+        // raised, armed or started.
+        const stepFn = unreadBy(property, here, false, where(path, name))
+        if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
         scanHandler(property, here, 0)
         continue
       }

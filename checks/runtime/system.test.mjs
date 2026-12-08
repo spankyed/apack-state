@@ -213,7 +213,7 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: an ask through a port is told its progress and how it ended, once, with the step that caused it`, async (t) => {
     const logs = []
-    const { sys, defects } = make(t, kernel, { log: (step, from) => void logs.push([step.number, from]) })
+    const { sys, defects } = make(t, kernel, { log: (step, from) => void logs.push([step.number, from, step]) })
     let release
     sys.start(
       'jobs',
@@ -255,6 +255,11 @@ for (const [name, kernel] of kernels) {
       logs.find(([, from]) => from !== undefined)?.[1],
       tie,
       'the step that took the ask is logged with what caused it',
+    )
+    equal(
+      logs.find(([, from]) => from !== undefined)?.[2].handled[0]?.origin,
+      tie,
+      'and the entry of the handler that took it carries that tie as its origin',
     )
 
     const now = []
@@ -307,6 +312,11 @@ for (const [name, kernel] of kernels) {
       logs.filter(([, from]) => from !== undefined).length,
       2,
       'tied where it says what caused it, and not where not',
+    )
+    equal(
+      logs.filter(([, from]) => from !== undefined).at(-1)?.[2].handled[0]?.origin,
+      tie,
+      'and the entry of the handler that took what it was told carries the tie as its origin',
     )
     equal([defects, told], [[], []], 'with no defect')
   })
