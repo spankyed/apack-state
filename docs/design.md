@@ -202,7 +202,9 @@ What a system adds for a program, each held by a claim:
   function**: `peer` and `attach` alike call its members as its methods, so a port written as a class is one, and
   `Port`'s members declare no `this`.
 - **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
-  for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
+  for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it. A handle
+  made from text, `{ ref }` or `at(text)`, is no owned handle, so `stop` compiles with it; at run time a stop of a
+  state another started is a defect that stops nothing, on both kernels.
 - **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran
   what waited on a commit entered the kernel inside the step, so apack queued such sends and flushed them on a
   microtask. Here a send made while a step runs waits its turn: the host takes it after that step and before the
@@ -636,14 +638,22 @@ contract's definition back, having checked it. The shape says the fields of each
   work asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape
   says nothing, it takes any event, since an address does not carry its definition.
 - **Where a child is meant, text is refused; where an address is meant, text may be one.** The boundary, exactly:
-  in a definition a child is always what `child` gave, and text is never put in its place nor taken for it, so text
-  assigned to what holds a child, and a child given where text is typed, do not compile. Outside a net text is an
-  address held to nothing, which is how a definition writes its own system's addresses and other states where the
-  contract takes text (`tell('s/kid', …)`, a system's `tell(handle, …)`); a program that means a child's address as
-  text reads it, `child('kid').started`, and is then held to nothing, as any text is. In a net text is a name. At run
-  time the door adds no refusal: text is handed to the kernel as it is, which takes it as the address it spells and
-  holds it as it holds any address nothing is known of: a tell to one nothing runs at is ignored and traced, and an
-  ask of it is `unavailable`. On a program's side a child is the handle `sys.child` and a window's `child` give.
+  - In a definition, what holds a child holds only what `child` gave. Text assigned to it, and a child given where
+    text is typed, do not compile.
+  - Outside a net, a definition's `tell`, `read`, `forward` and work's `ask` take any text as an address held to
+    nothing. That is how a definition writes its own system's addresses and other states' (`tell('s/kid', …)`, a
+    system's `tell(handle, …)`). Text that spells a child's address is taken too, and reaches that child, held to
+    nothing: what it is told is not held to the child's events, and reading it gives any value. A program that means
+    a child's address as text writes `child('kid').started`.
+  - In a net, text is a name of the net, and nothing else.
+  - At run time the door adds no refusal. Text is handed to the kernel as it is, which takes it as the address it
+    spells. A tell to an address nothing runs at is ignored and traced, and an ask of one is `unavailable`.
+  - On a program's side, `sys.child` and a window's `child` give a child's handle typed by the shape that started
+    it, and `sys.at(address(…), of)` one typed by the definition `of` names, which `stop` does not compile with.
+    Text reaches a child there too, by two routes, each typed by the caller: a handle is any `{ ref }`, its brand
+    being optional, so `{ ref: 'p/kid' }` is a handle of whatever type it is given; and `sys.at(text, of)` is typed
+    by the `of` named with it, and by no state without one. Sent to, read or asked through either, the child is
+    reached on both kernels; neither is refused by `stop`'s types, and a stop of one is a defect that stops nothing.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a

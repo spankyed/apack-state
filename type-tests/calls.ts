@@ -1771,3 +1771,73 @@ export const workedOutRefused = [
     }),
   }),
 ]
+
+// Two peers that each answer GO, given args of their own: a `{ peer }` whose name may be either is a target for each
+type GoA = { GO: { args: { a: string }; answer: 'a'; refuses: 'busy' }; ONLY_A: { args: {}; answer: null } }
+type GoB = { GO: { args: { b: number }; answer: 'b'; refuses: 'gone' }; ONLY_B: { args: {}; answer: null } }
+type GoNet = {
+  here: { sa: { events: never; asks: GoA }; sb: { events: never; asks: GoB } }
+  peers: { pa: { events: never; asks: GoA }; pb: { events: never; asks: GoB } }
+  views: {}
+}
+type Going = {
+  data: { which: 'pa' | 'pb'; name: 'sa' | 'sb' }
+  calls: { go: 'single'; named: 'single'; first: 'single'; second: 'single' }
+}
+const going = stateIn<GoNet>({ peers: { pa: true, pb: true } })<Going>()
+
+// holds: door.call-to-worked-out
+export const peerOfSeveral = [
+  going({
+    data: { which: 'pa', name: 'sa' },
+    calls: ({ single }) => ({
+      // Given a value each peer takes, it ends as either ends it, answered or refused
+      go: single((from) => ({ peer: from.data.which }), 'GO', {
+        args: () => ({ a: 'x', b: 1 }),
+        done: (ended) => {
+          const sure: Same<Extract<typeof ended, { ok: true }>['value'], 'a' | 'b'> = true
+          void sure
+          if (!ended.ok) void (ended.failure.kind === 'busy' || ended.failure.kind === 'gone')
+        },
+      }),
+      named: single((from) => from.data.name, 'GO', { args: () => ({ a: 'x', b: 1 }), done: () => {} }),
+      first: single((from) => from.data.name, 'GO', { args: () => ({ a: 'y', b: 2 }), done: () => {} }),
+      second: single((from) => ({ peer: from.data.which }), 'GO', { args: () => ({ a: 'y', b: 2 }), done: () => {} }),
+    }),
+  }),
+]
+
+// holds: door.call-to-worked-out
+export const peerOfSeveralRefused = [
+  going({
+    data: { which: 'pa', name: 'sa' },
+    calls: ({ single }) => ({
+      // @ts-expect-error each peer the name may be is given what it takes: `pb` takes no `{ a }` without `b`
+      go: single((from) => ({ peer: from.data.which }), 'GO', { args: () => ({ a: 'x' }), done: () => {} }),
+      // @ts-expect-error as each state of the net a name may be is
+      named: single((from) => from.data.name, 'GO', { args: () => ({ a: 'x' }), done: () => {} }),
+      // @ts-expect-error whichever of them the other is: `sa` takes no `{ b }` without `a`
+      first: single((from) => from.data.name, 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+      // @ts-expect-error nor does `pa`
+      second: single((from) => ({ peer: from.data.which }), 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+    }),
+  }),
+  going({
+    data: { which: 'pa', name: 'sa' },
+    calls: ({ single }) => ({
+      // @ts-expect-error an ask is one each of them answers: `pb` answers no ONLY_A
+      go: single((from) => ({ peer: from.data.which }), 'ONLY_A', { done: () => {} }),
+      // @ts-expect-error nor `pa` ONLY_B
+      named: single((from) => ({ peer: from.data.which }), 'ONLY_B', { done: () => {} }),
+      // @ts-expect-error nor `sb` ONLY_A, of the names
+      first: single((from) => from.data.name, 'ONLY_A', { done: () => {} }),
+      // @ts-expect-error nor `sa` ONLY_B, even with args that never return, which every args type takes
+      second: single((from) => from.data.name, 'ONLY_B', {
+        args: () => {
+          throw new Error('no')
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]

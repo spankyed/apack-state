@@ -1676,4 +1676,24 @@ for (const [name, kernel] of kernels) {
     await sys.settled()
     equal(sys.read(many).data.n, 1)
   })
+
+  test(`${name}: text a program writes for a state another started reaches it, and stopping it stops nothing`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const kid = state()({ data: { n: 0 }, on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) } })
+    sys.start('p', state()({ starts: (start) => ({ kid: start({ state: kid }) }) }))
+    await sys.settled()
+    // By a `{ ref }` and by `at` of text, as the boundary in design.md says a program may
+    sys.send({ ref: 'p/kid' }, { type: 'INC' })
+    sys.send(sys.at('p/kid'), { type: 'INC' })
+    sys.send({ ref: 'p/kid' }, { type: 'ANYTHING' })
+    await sys.settled()
+    equal(sys.read({ ref: 'p/kid' }).data.n, 2)
+    equal(sys.read(sys.at('p/kid')).data.n, 2)
+    const before = defects.length
+    equal(await sys.stop({ ref: 'p/kid' }), [])
+    equal(await sys.stop(sys.at('p/kid')), [])
+    await sys.settled()
+    equal(sys.read({ ref: 'p/kid' }).data.n, 2, 'still running')
+    equal(defects.length - before, 2, `each stop a defect: ${defects.slice(before).join('; ')}`)
+  })
 }

@@ -1384,14 +1384,28 @@ type Reachable<N extends Net, T> = [N] extends [never]
     ? unknown
     : never
 
+/**
+ * Each target `to` may give, on its own: a `{ peer }` whose name may be any of several is one target for each of
+ * them, since each of those peers answers as the net says of it, and none answers for the others.
+ */
+type Targets<T> = T extends { readonly peer: infer K } ? PeerOfEach<K> : T
+/** A `{ peer }` for each name `K` may be. */
+type PeerOfEach<K> = K extends unknown ? { readonly peer: K } : never
 /** The names of the asks every target `to` may give answers: one none of them answers is refused. */
-type AskedOfAll<N extends Net, T> = Inside<Meet<T extends unknown ? [keyof AsksAt<N, T> & string] : never>> & string
+type AskedOfAll<N extends Net, T> = Inside<Meet<T extends unknown ? Held<keyof AsksAt<N, T> & string> : never>> & string
 /** What a call's ask is given, where `to` may give any of several targets: a value each of them takes. */
 type ArgsOfAll<N extends Net, T, Q extends string> = Inside<
-  Meet<T extends unknown ? [Shaped<AsksAt<N, T>[Q & keyof AsksAt<N, T>]>['args']] : never>
+  Meet<T extends unknown ? Held<Shaped<AsksAt<N, T>[Q & keyof AsksAt<N, T>]>['args']> : never>
 >
-/** What a list of one holds, where the lists of each of a union are met: what each of them holds, at once. */
-type Inside<L> = L extends readonly [infer X] ? X : never
+/**
+ * A value held whole, so that meeting what each of a union holds meets the values, and not the members of any one of
+ * them: met, `Held<A> & Held<B>` holds `A & B`.
+ */
+interface Held<V> {
+  readonly held: V
+}
+/** What is held, where what each of a union holds is met: what each of them holds, at once. */
+type Inside<L> = L extends Held<unknown> ? L['held'] : never
 /** How the ask ends, where `to` may give any of several targets: as any of them ends it. */
 type EndedOfAll<N extends Net, T, Q extends string> = T extends unknown
   ? AnsweredBy<AsksAt<N, T>, Q & keyof AsksAt<N, T>>
@@ -1421,7 +1435,7 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
     call: OwnCall<R, H, E, I, Kind, In, CallHanded<In>, Out, P> & { readonly args?: undefined },
   ): Called<Kind, In>
   // An ask of whom a function of what the call is made from gives, held to every target it may give
-  <T, Q extends AskedOfAll<NetOf<R>, T>, In = Nothing>(
+  <T, Q extends AskedOfAll<NetOf<R>, Targets<T>>, In = Nothing>(
     to: (this: void, from: CallFrom<R, H, Kind, In>) => T & Reachable<NetOf<R>, T>,
     name: Q,
     call: AskCall<
@@ -1431,9 +1445,9 @@ type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Ki
       I,
       Kind,
       In,
-      ArgsOfAll<NetOf<R>, T, Q>,
-      EndedOfAll<NetOf<R>, T, Q>,
-      ProgressOfAll<NetOf<R>, T, Q>
+      ArgsOfAll<NetOf<R>, Targets<T>, Q>,
+      EndedOfAll<NetOf<R>, Targets<T>, Q>,
+      ProgressOfAll<NetOf<R>, Targets<T>, Q>
     >,
   ): Called<Kind, In>
 } & ([NetOf<R>] extends [never]
