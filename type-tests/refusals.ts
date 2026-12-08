@@ -5,6 +5,15 @@ import { isRefusal } from '../package/index.ts'
 declare const caught: Error
 declare const either: Error | string
 declare const one: TypeError | RangeError
+declare const thrown: unknown
+
+// What is a refusal is one, with a kind to read, whatever it was typed as before
+// holds: answer.refusals-typed
+export const narrowed = (): string => {
+  if (isRefusal(caught)) return caught.kind
+  if (isRefusal(thrown)) return `${thrown.kind}: ${thrown.message}`
+  return ''
+}
 
 // What is not a refusal is left as it was: an error stays one, and a union keeps every part
 // holds: answer.refusals-typed

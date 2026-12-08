@@ -100,6 +100,42 @@ export const reported = [
   }),
 ]
 
+// The handler of what a write or a run reports takes what its state declares
+type Saving = { data: { bytes: number }; progress: number }
+// holds: work.progress-typed
+export const ownReported = [
+  state<Saving>()({
+    data: { bytes: 0 },
+    write: (write) =>
+      write({
+        work: (_input, { progress }) => (progress(1), 1),
+        progress: (update, { data }) => ({ data: { bytes: data.bytes + update } }),
+        done: () => {},
+      }),
+  }),
+  state<Saving>()({
+    data: { bytes: 0 },
+    run: (run) =>
+      run({
+        work: () => 1,
+        // @ts-expect-error and no other type
+        progress: (update: string) => void update,
+      }),
+  }),
+  state<Saving>()({
+    data: { bytes: 0 },
+    run: (run) =>
+      run({
+        work: () => 1,
+        progress: (update) => {
+          // @ts-expect-error so what it is given is no text
+          const text: string = update
+          void text
+        },
+      }),
+  }),
+]
+
 // A load for each key hands its handler of what it reports the key, and one with no key hands none
 // holds: work.progress-typed
 export const keyed = [

@@ -17,7 +17,7 @@ export const invariants = [
     data: { n: 0 },
     invariants: {
       // @ts-expect-error an invariant is given what was committed, and no scope to act in
-      scoped: (_value: { readonly at: string }, _scope: object) => true,
+      scoped: (_value: { readonly at: string }, _scope: unknown) => true,
     },
   }),
   counted({

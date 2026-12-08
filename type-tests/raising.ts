@@ -38,6 +38,82 @@ export const apart = [
   }),
 ]
 
+// Every other step raises the same: the handler of what it raised, an answer, a timer, and the handlers of a view's
+// rows and a read's outcome. What a hold reports to its state is one of them too.
+type Get = { GET: { args: {}; answer: number } }
+const answering = state<List, ListEvent, Get, Tick>()
+
+// holds: handler.events-apart
+export const everywhere = [
+  answering({
+    data,
+    internal: { TICK: (_event, { raise }) => void raise({ type: 'REFRESH' }) },
+    answers: { GET: (_args, { raise }) => (raise({ type: 'TICK' }), 1) },
+    arms: { t: { after: 1, expired: ({ raise }) => void raise({ type: 'TICK' }) } },
+    follows: (follow) => ({
+      rows: follow({ feature: 'f', view: 'v', updated: (_rows, { raise }) => void raise({ type: 'TICK' }) }),
+    }),
+    loads: (load) => ({ read: load({ work: () => 1, done: (_outcome, { raise }) => void raise({ type: 'TICK' }) }) }),
+    holds: (hold) => ({
+      socket: hold({ acquire: (_input, { report }) => (report({ type: 'TICK' }), 1), release: () => undefined }),
+    }),
+  }),
+  answering({
+    data,
+    internal: {
+      TICK: (_event, { raise }) => {
+        // @ts-expect-error what the handler of a raised event raises is held the same
+        raise({ type: 'TOCK' })
+      },
+    },
+    answers: {
+      GET: (_args, { raise }) => {
+        // @ts-expect-error and what an answer raises
+        raise({ type: 'TOCK' })
+        return 1
+      },
+    },
+    arms: {
+      t: {
+        after: 1,
+        expired: ({ raise }) => {
+          // @ts-expect-error and what a timer raises
+          raise({ type: 'TOCK' })
+        },
+      },
+    },
+    follows: (follow) => ({
+      rows: follow({
+        feature: 'f',
+        view: 'v',
+        updated: (_rows, { raise }) => {
+          // @ts-expect-error and what the handler of a view's rows raises
+          raise({ type: 'TOCK' })
+        },
+      }),
+    }),
+    loads: (load) => ({
+      read: load({
+        work: () => 1,
+        done: (_outcome, { raise }) => {
+          // @ts-expect-error and what the handler of a read's outcome raises
+          raise({ type: 'TOCK' })
+        },
+      }),
+    }),
+    holds: (hold) => ({
+      socket: hold({
+        acquire: (_input, { report }) => {
+          // @ts-expect-error and what a hold reports
+          report({ type: 'TOCK' })
+          return 1
+        },
+        release: () => undefined,
+      }),
+    }),
+  }),
+]
+
 // What a state does as it is entered raises, tells and reads as a handler does
 type Net = {
   here: { logs: { events: { type: 'LINE'; line: string } } }

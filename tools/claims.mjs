@@ -181,7 +181,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.events-apart',
-    says: 'A state takes under `on` only the events others may send it, and under `internal` only the ones it raises for itself. `raise` takes either and nothing else, wherever it is given, and a system’s `send` takes none of what a state only raises. Any other does not compile.',
+    says: 'A state takes under `on` only the events others may send it, and under `internal` only the ones it raises for itself. `raise` takes either and nothing else, wherever it is given, and so does what a hold reports to its state; and a system’s `send` takes none of what a state only raises. Any other does not compile.',
     from: `${LEGACY_TYPES}/internal.ts; ${LEGACY_TYPES}/setup-and-stop.ts`,
     needs: TYPES,
   },
@@ -327,7 +327,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.progress-typed',
-    says: 'What work reports is of the type its state or its ask declares, or that its own scope or the handler of what it reports is written with. Work that has none of these reports nothing, and has no value to hand on in its place. The handler of what a load for each key reports is given that key, and one with no key is given none.',
+    says: 'What work reports is of the type its state or its ask declares, or that its own scope or the handler of what it reports is written with, and the handler of what a write or a run reports takes what its state declares. Work that has none of these reports nothing, and has no value to hand on in its place. The handler of what a load for each key reports is given that key, and one with no key is given none.',
     from: `${LEGACY_TYPES}/own-work.ts; ${LEGACY_TYPES}/answers.ts`,
     needs: TYPES,
   },
@@ -421,7 +421,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.typed',
-    says: 'What an answer gives is checked against what its ask declares, given at once or by the `done` of its work, alone or through `answered`. `answered` is given an answer, and what it gives says the answer and the change beside it; an answer of another type, an error that is no refusal, a refusal of a kind the ask does not declare and a change of the wrong type do not compile. A refusal is kept through `answered` from a handler, `prepare` or `done`, with a change beside it or without. An answer by work is answered under its own name, and its `done` is given the ask’s arguments as declared.',
+    says: 'What an answer gives is checked against what its ask declares, given at once or by the `done` of its work, alone or through `answered`. `answered` is given an answer, and what it gives says the answer and the change beside it; an answer of another type, an error that is no refusal, a refusal of a kind the ask does not declare and a change of the wrong type do not compile. A refusal is kept through `answered` from a handler, `prepare` or `done`, with a change beside it or without. An answer by work is answered under its own name, and a handler of the ask and the `done` of its work are given the ask’s arguments as declared.',
     from: `${LEGACY_TYPES}/answers.ts`,
     needs: TYPES,
   },
@@ -669,7 +669,7 @@ export const CLAIMS = [
   },
   {
     id: 'handle.typed',
-    says: 'A handle carries what its state is written against. A system starts it with the fields its shape marks as given, every one and of its type, and with nothing where it marks none; sends it only the events it takes; asks it only what it answers, with the arguments declared, and is told the declared answer; and reads it as its shape says, so that a field of one state is read once the reader knows, by `at` or `within`, that it is in that state or one inside it.',
+    says: 'A handle carries what its state is written against. A system starts it with the fields its shape marks as given, every one and of its type, and with nothing where it marks none; sends it only the events it takes; asks it only what it answers, with the arguments declared, and is told the declared answer and the declared progress; and reads it as its shape says, so that a field of one state is read once the reader knows, by `at` or `within`, that it is in that state or one inside it.',
     from: `${LEGACY_TYPES}/starts.ts; ${LEGACY_TYPES}/internal.ts; ${LEGACY_TYPES}/within.ts`,
     needs: TYPES,
   },

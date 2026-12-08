@@ -76,6 +76,30 @@ export const each = [
   }),
   board({
     data,
+    // @ts-expect-error nor a list of anything but text
+    starts: (start) => ({ kid: start({ each: (data) => [data.page], state: quiet }) }),
+  }),
+  board({
+    data,
+    // @ts-expect-error nor nothing
+    starts: (start) => ({ kid: start({ each: () => undefined, state: quiet }) }),
+  }),
+  board({
+    data,
+    loads: (load) => ({
+      // @ts-expect-error a read's `each` gives a list of text too
+      read: load({ each: (data) => [data.page], work: () => 1, done: () => {} }),
+    }),
+  }),
+  board({
+    data,
+    loads: (load) => ({
+      // @ts-expect-error and a list, never nothing
+      read: load({ each: () => undefined, work: () => 1, done: () => {} }),
+    }),
+  }),
+  board({
+    data,
     follows: (follow) => ({
       // @ts-expect-error for a view
       rows: follow({ each: (data) => data.title, feature: 'f', view: 'v', updated: () => {} }),
@@ -280,6 +304,17 @@ export const reloading = [
       each: load({ each: (data) => data.keys, work: () => 1, done: () => {} }),
     }),
     states: { on: { on: { RELOAD: (_event, { reload }) => void reload('read') } } },
+  }),
+  state<Reloads>()({
+    data: { keys: [] },
+    initial: 'on',
+    write: (write) =>
+      write({
+        work: () => 1,
+        progress: (_update, { reload }) => void reload('read'),
+        done: (_outcome, { reload }) => void reload('read'),
+      }),
+    states: { on: {} },
   }),
   state<Reloads, Reload>()({
     data: { keys: [] },

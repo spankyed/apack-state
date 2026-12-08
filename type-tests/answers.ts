@@ -256,4 +256,22 @@ export const kept = [
     // @ts-expect-error an error that is no refusal is not handed to `answered`
     answers: { DISABLE: () => answered(new Error('plain')) },
   }),
+  pack({
+    data: { n: 0 },
+    // @ts-expect-error nor given alone
+    answers: { DISABLE: () => new Error('plain') },
+  }),
+]
+
+// A handler of an ask is given the arguments the ask declares
+// holds: answer.typed
+export const argued = [
+  pack({ data: { n: 0 }, answers: { DISABLE: ({ id }) => ({ id }) } }),
+  pack({
+    data: { n: 0 },
+    answers: {
+      // @ts-expect-error and no field it does not declare
+      DISABLE: (args) => ({ id: args.name }),
+    },
+  }),
 ]

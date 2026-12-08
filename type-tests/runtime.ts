@@ -55,6 +55,8 @@ const got: Promise<Ended<A['GET']>> = sys.ask(handle, 'GET', { by: 1 }).outcome
 export const asking = [
   got,
   sys.ask(handle, 'SAVE', { text: '' }, (updates) => updates.map((update) => update.done satisfies number)),
+  // @ts-expect-error what it reports is what the ask declares
+  sys.ask(handle, 'SAVE', { text: '' }, (updates) => updates.map((update) => update.gone)),
   // @ts-expect-error an ask the state does not answer
   sys.ask(handle, 'DROP', {}),
   // @ts-expect-error an ask with the arguments of another

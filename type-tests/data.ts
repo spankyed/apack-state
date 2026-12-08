@@ -26,6 +26,23 @@ export const notAssigned = (): number => {
   return shown.data.count
 }
 
+// And so is what is read from a state with states inside it, whichever it is in
+type Staged = { data: { n: number }; states: { a: {}; b: { data: { m: number } } } }
+const staged = sys.read(
+  sys.start('staged', state<Staged>()({ data: { n: 0 }, initial: 'a', states: { a: {}, b: { data: { m: 0 } } } })),
+)
+
+// holds: data.not-assigned
+export const notAssignedInside = (): number => {
+  if (staged === undefined) return 0
+  // @ts-expect-error a field of the state at the top
+  staged.data.n = 1
+  if (staged.at !== 'b') return staged.data.n
+  // @ts-expect-error nor one of the state inside it
+  staged.data.m = 1
+  return staged.data.m
+}
+
 // What is read is handed on as its declared type: a helper typed for the shape takes it, and a string marked as a kind
 // of id is still that string
 type BookId = string & { readonly book: true }

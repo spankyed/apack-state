@@ -50,6 +50,21 @@ export const workedOut = [
   }),
 ]
 
+// A shape that says it starts in one of several says nothing a function could rely on: it still gives one of them
+type Either = { initial: 'a' | 'b'; states: { a: {}; b: {} } }
+declare const some: boolean
+
+// holds: data.initial-names-a-state
+export const eitherOne = [
+  state<Either>()({ initial: 'b', states: { a: {}, b: {} } }),
+  state<Either>()({ initial: () => (some ? 'a' : 'b'), states: { a: {}, b: {} } }),
+  state<Either>()({
+    // @ts-expect-error and no other text
+    initial: () => 'zzz',
+    states: { a: {}, b: {} },
+  }),
+]
+
 // holds: data.not-assigned
 export const notWritten = [
   state<Feed>()({
