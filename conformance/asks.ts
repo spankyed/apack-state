@@ -363,6 +363,7 @@ export const asks: readonly Case[] = [
     name: 'an answer whose state its own step leaves launches no work, is no defect, and its asker is told',
     run: (kernel) => {
       const ran: string[] = []
+      const given: unknown[] = []
       const work = (): void => {}
       const away = { AWAY: () => ({ at: 'b' }) }
       const state = define({
@@ -378,7 +379,11 @@ export const asks: readonly Case[] = [
               },
               AWAITS: (_args, { raise }) => (raise({ type: 'AWAY' }), awaits(work)),
               THEN: () =>
-                awaits(work, (_value, { raise }) => (raise({ type: 'AWAY' }), awaits(work, () => ran.push('then')))),
+                awaits(work, (value, { raise }) => {
+                  given.push(value)
+                  raise({ type: 'AWAY' })
+                  return awaits(work, () => ran.push('then'))
+                }),
             },
             internal: away,
           },
@@ -398,11 +403,12 @@ export const asks: readonly Case[] = [
         b.event('s', 'BACK')
       }
       const first = only(b.ask('s', 'THEN', 'asker'), 'launch').work
-      const out = b.settle(first)
+      const out = b.settle(first, { ok: true, value: 'first' })
+      equal(given, ['first'], 'the work launched a step before ran and settled, and its then, which left, was given it')
       equal(
         [of(out, 'launch').length, of(out, 'abort').length, of(out, 'defect'), answersTo(out, 'asker').map(kindOf)],
         [0, 0, [], ['abandoned']],
-        'what an answer awaits next, in a step that leaves its state, is taken back the same',
+        'what that then awaits next is taken back, so nothing of the answer is left in flight and that is no defect',
       )
       ok(kernel.idle(b.config), 'and is owed nothing')
       equal(ran, [], 'no done or then of any of it runs')

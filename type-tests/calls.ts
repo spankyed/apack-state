@@ -882,6 +882,74 @@ export const timersBuilt = [
   }),
 ]
 
+// ---- Names typed any ----
+
+type AnyNamed = {
+  data: { ids: string[] }
+  arms: { once: 'single'; keyed: 'each' }
+  calls: { one: 'single'; keyedCall: 'each' }
+  loads: { read: 'single'; keyedRead: 'each' }
+}
+declare const anyName: any
+// holds: timer.named-by-shape
+// holds: call.named-by-shape
+// holds: reconcile.reload-named-by-shape
+export const namedByAny = state<AnyNamed, { type: 'GO' }>()({
+  data: { ids: [] },
+  arms: ({ single, each }) => ({
+    once: single({ after: 1, expired: () => {} }),
+    keyed: each({ after: 1, expired: () => {} }),
+  }),
+  calls: ({ single, each }) => ({ one: single({ work: () => {} }), keyedCall: each({ work: () => {} }) }),
+  loads: (load) => ({
+    read: load({ work: () => 1, done: () => {} }),
+    keyedRead: load({ each: 'ids', work: () => 1, done: () => {} }),
+  }),
+  on: {
+    GO: (_event, { arm, disarm, call, cancel, reload }) => {
+      // A name typed any may be any name, so it takes what any of them takes: a timer's how long, or a key first
+      arm(anyName)
+      arm(anyName, 5)
+      arm(anyName, 'k')
+      arm(anyName, 'k', 5)
+      disarm(anyName)
+      disarm(anyName, 'k')
+      // and a call's input, or a key first
+      call(anyName)
+      call(anyName, { n: 1 })
+      call(anyName, 'k')
+      call(anyName, 'k', { n: 1 })
+      cancel(anyName)
+      cancel(anyName, 'k')
+      reload(anyName)
+      reload(anyName, 'k')
+      // @ts-expect-error but how long is a number
+      arm(anyName, 'k', 'soon')
+      // @ts-expect-error and a timer is given nothing more
+      arm(anyName, 'k', 5, 6)
+      // @ts-expect-error nor a call
+      call(anyName, 'k', 1, 2)
+      // @ts-expect-error and a key is text
+      arm(anyName, 5, 6)
+      // @ts-expect-error how long is a number without a key too
+      arm(anyName, true)
+      // @ts-expect-error and a call's key is text
+      call(anyName, 5, { n: 1 })
+      // A name the shape declares still takes only what it takes
+      arm('keyed', 'k', 5)
+      call('keyedCall', 'k')
+      // @ts-expect-error a timer that is one takes no key
+      arm('once', 'k')
+      // @ts-expect-error and one for each key needs one
+      arm('keyed')
+      // @ts-expect-error a call for each key needs its key
+      call('keyedCall')
+      // @ts-expect-error and one that is one takes no input
+      call('one', 'k')
+    },
+  },
+})
+
 // ---- Reads launched again ----
 
 type Loading = {

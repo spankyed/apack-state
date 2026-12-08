@@ -405,6 +405,13 @@ type ArmRest<C> = [C] extends [never]
           ? [ms: number]
           : never
 
+/**
+ * What a name typed `any` takes beside the rest the door gives `any`, which is the rest of one for each key: a timer's
+ * key and then how long, or a call's key alone. `Rest` is the other forms, so a name typed `any` takes what any name
+ * takes. A declared name takes nothing from this; `K` is `string` only where it is `any`, being one of the shape's names.
+ */
+type AnyName<K, Rest> = string extends K ? Rest : never
+
 /** What taking back or launching again is given after a name: a key or none where every name is one for each key. */
 type KeyOrNone<C, Each> = [C] extends [never] ? [] : [C] extends [Each] ? [key?: string] : []
 
@@ -416,7 +423,7 @@ interface ByName<R, H extends string> {
    */
   readonly call: <K extends keyof DeclaredAt<R, 'calls', H> & string>(
     name: K,
-    ...rest: CallRest<DeclaredAt<R, 'calls', H>[K]>
+    ...rest: AnyName<K, [input?: unknown] | [key: string, input: unknown]> | CallRest<DeclaredAt<R, 'calls', H>[K]>
   ) => void
   /** Takes a call back, once the handler has returned: for an `each` the key named, or every key where none is. */
   readonly cancel: <K extends keyof DeclaredAt<R, 'calls', H> & string>(
@@ -429,7 +436,7 @@ interface ByName<R, H extends string> {
    */
   readonly arm: <K extends keyof DeclaredAt<R, 'arms', H> & string>(
     name: K,
-    ...rest: ArmRest<DeclaredAt<R, 'arms', H>[K]>
+    ...rest: AnyName<K, [ms?: number]> | ArmRest<DeclaredAt<R, 'arms', H>[K]>
   ) => void
   /** Takes a timer back: for an `each` the key named, or every key where none is. */
   readonly disarm: <K extends keyof DeclaredAt<R, 'arms', H> & string>(

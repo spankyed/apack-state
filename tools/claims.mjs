@@ -143,7 +143,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.withdraws-what-it-ends',
-    says: 'A step never begins outside what it ends itself, and so nothing runs for it. Work it launches and then drops, by leaving the state of an answer, a `run` or a call or by a cancel or a restart, is not launched; a timer it sets and then takes back, by leaving its state, setting it again, taking it back or no longer asking for the read it polls, is not set; and what a state it enters and then leaves holds is not acquired. Neither the beginning of any of these nor its end is sent, and nothing is owed for it: an asker whose answer’s work it was is answered `abandoned`, and no `done`, expiry or acquire is ever handled for it.',
+    says: 'A step never begins outside what it ends itself, and so nothing runs for it. Work it launches and then drops, by leaving the state of an answer, a `run` or a call or by a cancel or a restart, is not launched; a timer it sets and then takes back, by leaving its state, setting it again, taking it back or no longer asking for the read it polls, is not set; and what a state it enters and then leaves holds is not acquired. Neither the beginning of any of these nor its end is sent, and nothing is owed for it: an asker whose answer’s work it was is answered `abandoned`, which is no defect, since nothing of the answer is left in flight, and no `done`, expiry or acquire is ever handled for it.',
     from: 'review of pull request 220',
     needs: { ...BEHAVIOUR, real: 5 },
   },
@@ -524,7 +524,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.unsettled-exit-is-a-defect',
-    says: 'An answering state left while the work of its answer is in flight, launched by a step before the one that leaves, is reported as a defect that names the answer, and `done` does not run. Work the leaving step launched itself is taken back and never runs, so no `done` is missed and that is no defect.',
+    says: 'An answering state left while the work of its answer is in flight, launched by a step before the one that leaves, is reported as a defect that names the answer, and `done` does not run. Work the leaving step launched itself is taken back and never runs, and a leaving that leaves nothing of the answer in flight is no defect: work that ran before has settled, and its `then` may be what left.',
     from: `${RFC} §2.1`,
     needs: BEHAVIOUR,
   },
@@ -666,7 +666,7 @@ export const CLAIMS = [
   },
   {
     id: 'reconcile.reload-named-by-shape',
-    says: 'A handler launches again only a read its shape names on its state or one above it: one that is one with no key, and one for each key with a key or none. A name that may be either takes no key, a read whose shape does not name it is not launched again, and a read is built as the shape names it, with `concurrency` only on one for each key and `every` as a number or `{ ms, first }`.',
+    says: 'A handler launches again only a read its shape names on its state or one above it: one that is one with no key, and one for each key with a key or none. A name that may be either takes no key, a read whose shape does not name it is not launched again, and a read is built as the shape names it, with `concurrency` only on one for each key and `every` as a number or `{ ms, first }`. A name typed `any` is launched again with a key or none.',
     from: 'legacy type-tests, loads.ts',
     needs: TYPES,
   },
@@ -749,7 +749,7 @@ export const CLAIMS = [
   },
   {
     id: 'timer.named-by-shape',
-    says: 'A handler sets only a timer its shape names on its state or one above it: one for each key with its key first, and with how long only where its shape says each setting says, which it then must; and takes one back with a key only where it is one for each key. What expires is given the key and a scope that sets timers.',
+    says: 'A handler sets only a timer its shape names on its state or one above it: one for each key with its key first, and with how long only where its shape says each setting says, which it then must; and takes one back with a key only where it is one for each key. A name typed `any` is set with how long or none, or with a key and then how long or none, and taken back with a key or none. What expires is given the key and a scope that sets timers.',
     from: 'legacy type-tests, arms.ts',
     needs: TYPES,
   },
@@ -799,7 +799,7 @@ export const CLAIMS = [
   },
   {
     id: 'call.named-by-shape',
-    says: 'A handler calls only a call its shape names on its state or one above it, with what its shape says it is called with and nothing else: for one for each key its key first, then its input where the shape names one. It takes one back with a key only where it is one for each key.',
+    says: 'A handler calls only a call its shape names on its state or one above it, with what its shape says it is called with and nothing else: for one for each key its key first, then its input where the shape names one. It takes one back with a key only where it is one for each key. A name typed `any` is called with an input or none, or with a key and then an input or none, and taken back with a key or none.',
     from: 'legacy type-tests, calls.ts',
     needs: TYPES,
   },
