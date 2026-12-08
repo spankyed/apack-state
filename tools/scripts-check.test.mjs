@@ -30,7 +30,7 @@ test('this repository installs more than one package declaring tsc, and its scri
   deepStrictEqual(scriptsProblems(ROOT).problems, [])
 })
 
-test('a script that calls tsc through node_modules/.bin, however it is written, is refused with the fix', () => {
+test('a script that runs tsc through node_modules/.bin, however it is written or wrapped, is refused with the fix', () => {
   for (const script of [
     'tsc -b',
     'npx tsc -b',
@@ -42,20 +42,68 @@ test('a script that calls tsc through node_modules/.bin, however it is written, 
     'NODE_OPTIONS=--x tsc -b',
     'oxfmt . && tsc -b',
     'node -e "1" ; tsserver',
+    'cross-env NODE_OPTIONS=x tsc -b',
+    'env FOO=1 tsc -b',
+    'time tsc -b',
+    'nice tsc -b',
+    'sh -c "tsc -b"',
+    "bash -c 'tsc -b'",
+    'concurrently "tsc -b --watch" "node x"',
+    'node --stack-size 2000 node_modules/.bin/tsc -b',
+    'node -r ./hook.cjs node_modules/.bin/tsc',
+    '"tsc" -b',
+    "'tsc' -b",
+    '!tsc',
+    'if true; then tsc -b; fi',
+    'node x.js\ntsc -b',
+    'echo `tsc -v`',
+    'echo $(tsc -v)',
+    'oxlint || tsc',
+    'oxlint | tsc',
+    'X=tsc',
+    'oxlint;tsc',
+    'oxlint&&tsc',
+    'tsc&',
+    'oxlint||tsc',
+    'oxlint|tsc',
+    '(tsc)',
+    'echo $(tsc)',
+    '`tsc`',
+    'tsc>out',
+    'tsc<in',
   ]) {
     const problems = found(script)
     deepStrictEqual(problems.length, 1, `${script}: ${problems.join('; ')}`)
-    ok(problems[0].includes('package.json scripts.typecheck calls'), problems[0])
+    ok(problems[0].includes('package.json scripts.typecheck runs'), problems[0])
     ok(problems[0].includes('node node_modules/typescript/bin/tsc'), problems[0])
   }
 })
 
-test('a script that calls each command by its package, or one only one package declares, is not', () => {
+test('a script that calls each command by its package, or names one only within a longer word, is not', () => {
   for (const script of [
     'node node_modules/typescript/bin/tsc -b',
     'node node_modules/typescript-6/bin/tsc -b',
+    './node_modules/typescript/bin/tsc -b',
+    'node node_modules/@scope/tool/bin/tsc',
     'oxlint --deny-warnings',
     'node --test checks/graph/*.test.mts',
+    'node x.js --project tsconfig.json',
+    'node x.js --tsc-foo',
+    'node tools/tsc.mjs',
   ])
     deepStrictEqual(found(script), [], script)
+})
+
+test('only packages at the top of node_modules, which npm links into its .bin, make a command ambiguous', () => {
+  const lock = {
+    packages: {
+      '': { name: 'x' },
+      'node_modules/typescript': { bin: { tsc: 'bin/tsc' } },
+      'node_modules/tool/node_modules/typescript': { bin: { tsc: 'bin/tsc' } },
+      'node_modules/oxlint': { bin: { oxlint: 'bin/oxlint' } },
+    },
+  }
+  deepStrictEqual([...ambiguousBins(lock)], [])
+  const another = { ...lock.packages, 'node_modules/typescript-6': { bin: { tsc: 'bin/tsc' } } }
+  deepStrictEqual([...ambiguousBins({ packages: another })], [['tsc', ['typescript', 'typescript-6']]])
 })

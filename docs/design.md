@@ -762,25 +762,24 @@ What it reads:
   `arms` is a plain table, and an entry with `each: true` is keyed.
 - **Where a run ends**: every function read where it is written (a handler, an answer and what it awaits, a builder,
   `setup`, `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns) is
-  read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return`
-  no run ends at moves nowhere and names no state, so a state only it would move to is said never to be entered, and
-  a statement no run reaches tells and arms nothing; a function declared there is still read, since it is called where
-  it is named. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is
+  read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return` no
+  run ends at moves nowhere and names no state, so a state only it would move to is said never to be entered, and a
+  statement no run reaches tells and arms nothing; a function declared there is still read, since it is called where it
+  is named. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is
   typed `never` other than on one branch of a condition or past a `?.`; a branch whose condition is decided the other
   way; a loop's body whose condition is always falsy, or what follows a loop that never ends but by a `break` and has
   none (`while (true)`, `for (;;)`, `do … while (1)`); a `catch` around what cannot throw, which is a `try` that
-  evaluates only what is written out, calls nothing and declares nothing with `using`; a `case` that is neither what
-  the `switch` is on nor fallen into, where both are one literal, and one whose value an earlier `case` has, which the
-  `switch` never takes and only falling into it enters; and a `return` that a `finally` always ending otherwise
-  overrides. A condition is
-  decided by its type as TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a
-  string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to; always falsy
-  where every member is `false`, `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared
-  with, not the one it is narrowed to, and not at all where it is declared without a value TypeScript checked, and
-  `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold
-  `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch, so
-  `if (n)` with `const n: number` reads both. A value made by `?:`, `||`, `&&` or `??` is read on each side, as a
-  value is.
+  evaluates only what is written out (a key computed from a literal included), calls nothing and declares nothing with
+  `using`; a `case` that is neither what the `switch` is on nor fallen into, where what it is on is one literal and so
+  is every label before the one that matches; one whose value an earlier `case` has, which the `switch` never takes and
+  only falling into it enters; and a `return` that a `finally` always ending otherwise overrides. A condition is decided
+  by its type as TypeScript gives it: always truthy where every member is `true`, a number other than `0`, a string
+  other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to; always falsy where every
+  member is `false`, `0`, `""`, `0n`, `null` or `undefined`. A name is read by the type it is declared with, not the one
+  it is narrowed to, and not at all where it is declared without a value TypeScript checked, and `!`, `&&`, `||`, `??`,
+  `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`,
+  so only a value written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n:
+  number` reads both. A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
   an edge that names its target, and whether that is a state of this system or a

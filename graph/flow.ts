@@ -338,7 +338,8 @@ const cannotThrow = (env: GraphEnv, node: TS.Node | undefined): boolean => {
   if (ts.isObjectLiteralExpression(node))
     return node.properties.every(
       (each) =>
-        !(each.name && ts.isComputedPropertyName(each.name)) &&
+        // A key computed from a value written out is that value made a string, which cannot throw.
+        !(each.name && ts.isComputedPropertyName(each.name) && !isLiteral(env, each.name.expression)) &&
         (ts.isPropertyAssignment(each)
           ? cannotThrow(env, each.initializer)
           : ts.isMethodDeclaration(each) || ts.isGetAccessorDeclaration(each) || ts.isSetAccessorDeclaration(each)),
@@ -521,10 +522,14 @@ const readBody = (env: GraphEnv, body: TS.Block, unreached: WeakSet<TS.Node>): B
         return NOTHING
       }
       const clauses = statement.caseBlock.clauses
-      // Where what is switched on and every case are each one literal, a case is entered only where it is that one.
+      // Where what is switched on is one literal, a case is entered only where it is that one. Labels are compared in
+      // order until one matches, so that holds where every label before the one that matches, or every label where none
+      // does, is one literal too.
       const on = literalKey(env, statement.expression)
       const labels = clauses.map((clause) => (ts.isCaseClause(clause) ? literalKey(env, clause.expression) : 'default'))
-      const decided = on !== undefined && !labels.includes(undefined) ? labels : undefined
+      const match = on === undefined ? -1 : labels.indexOf(on)
+      const decided =
+        on !== undefined && !labels.slice(0, match < 0 ? undefined : match).includes(undefined) ? labels : undefined
       const matched = decided?.some((key) => key === on) ?? false
       // The first `case` whose value is what is switched on takes it, so one whose value an earlier `case` has is never
       // switched to, decided or not: it is entered only by falling into it.

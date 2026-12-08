@@ -159,6 +159,16 @@ run([
           'c',
         ],
         [`try { const o = 1\nreturn { at: 'b' } } catch { return { at: 'c' } }`, 'b', 'c'],
+        [
+          `try { const o = { ['k']: 1, [0]: 2, [\`t\`]: 3 }\nreturn { at: 'b' } } catch { return { at: 'c' } }`,
+          'b',
+          'c',
+        ],
+        [
+          `const k = 'x' as const\nswitch (k) {\ncase 'x': return { at: 'b' }\ncase key(): return { at: 'c' } }\nreturn { at: 'c' }`,
+          'b',
+          'c',
+        ],
         [`if (str ? void 0 : no) return { at: 'c' }\nreturn { at: 'b' }`, 'b', 'c'],
         [`for (const k in {}) { void k\nreturn { at: 'c' } }\nreturn { at: 'b' }`, 'b', 'c'],
         [`if (pick()) return { at: 'b' }\ndo {} while (fail())\nreturn { at: 'c' }`, 'b', 'c'],
@@ -221,6 +231,8 @@ run([
         `switch (kx) {\ncase 'x':\ncase 'x': return { at: 'b' }\ndefault: return { at: 'c' } }`,
         `switch (n) {\ncase n + 1: return { at: 'b' }\ncase n: return { at: 'c' } }\nreturn { at: 'b' }`,
         `x: y: z: do { if (pick()) continue x\nreturn { at: 'b' } } while (false)\nreturn { at: 'c' }`,
+        `try { const o = { [key()]: 1 }\nreturn { at: 'b' } } catch { return { at: 'c' } }`,
+        `const k = 'x' as const\nswitch (k) {\ncase key(): return { at: 'b' } }\nreturn { at: 'c' }`,
         `if (early) { try { fail() } finally { return { at: 'b' } } }\nreturn { at: 'c' }`,
       ]) {
         const graph = await ranHandler(handled(body))

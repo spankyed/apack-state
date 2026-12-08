@@ -2,8 +2,8 @@
 // `node_modules/.bin`, and which one depends on the install: `typescript`, `typescript-6` (which `vue-tsc` runs on)
 // and `typescript-5.7` each declare `tsc`, so `tsc -b` in a script, `npx tsc`, or `node_modules/.bin/tsc` may run
 // another TypeScript than the one `typescript` names. Which commands are declared twice is read from
-// `package-lock.json`, which says what every installed package declares. It fails naming each script that calls one,
-// and the package to call it through instead.
+// `package-lock.json`, which says what every installed package declares. It fails naming each script with a word that
+// is one, anywhere in it, and the package to call it through instead.
 //
 //   node tools/scripts-check.mjs
 //   node tools/scripts-check.mjs <directory>   (a copy of the repository, to see it fail)
@@ -22,33 +22,27 @@ export const ambiguousBins = (lock) => {
   return new Map([...declared].filter(([, packages]) => packages.length > 1))
 }
 
-/** What runs a command it is given: npx, `npm exec`, `npm x` and the shell's `exec`, each before its own options. */
-const RUNNERS = [['npx'], ['pnpx'], ['npm', 'exec'], ['npm', 'x'], ['exec']]
+/**
+ * What separates the shell's words: whitespace and newlines, quotes, backquotes, `;`, `&`, `|`, `!`, `=`,
+ * parentheses (`$(` included) and redirections. A word read this way is what a script may run, however it is run: first in its
+ * command, after `env`, `time`, `npx` or `sh -c "…"`, quoted, as an option's value, or as an argument another tool
+ * runs (`concurrently "tsc -b"`).
+ */
+const SHELL_WORDS = /[\s'"`;&|!=()<>]+/
 
-/** Each command a script runs that resolves through `node_modules/.bin` to one of `ambiguous`. */
-export const ambiguousCalls = (script, ambiguous) => {
-  const found = []
-  // A command starts at the start, and after `&&`, `||`, `;`, `|`, `(`, a backquote or `$(`.
-  for (const command of script.split(/&&|\|\||[;|()`]|\$\(/)) {
-    let words = command.trim().split(/\s+/).filter(Boolean)
-    while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words = words.slice(1)
-    for (const runner of RUNNERS) {
-      if (runner.every((word, i) => words[i] === word)) {
-        words = words.slice(runner.length)
-        while (words.length && words[0].startsWith('-')) words = words.slice(1)
-        break
-      }
-    }
-    if (!words.length) continue
-    // `node node_modules/.bin/tsc` runs the link npm made, as `node_modules/.bin/tsc` does.
-    const called = words[0] === 'node' ? words.find((word, i) => i > 0 && !word.startsWith('-')) : words[0]
-    if (!called) continue
-    const through = called.includes('/') ? called.split('/').at(-2) === '.bin' : words[0] !== 'node'
-    const bin = called.split('/').at(-1)
-    if (through && ambiguous.has(bin)) found.push(bin)
-  }
-  return found
-}
+/** How a command is called by the package that declares it: `node_modules/<package>/bin/<command>`. */
+const BY_PACKAGE = /^(?:\.\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/bin\/[^/]+$/
+
+/**
+ * Each word of a script that is one of `ambiguous`, or a path to one other than by its package. This reads no shell
+ * grammar, so it also refuses a command only named, as in `echo tsc`, which errs the way that keeps a script from
+ * running another TypeScript than it names.
+ */
+export const ambiguousCalls = (script, ambiguous) =>
+  script
+    .split(SHELL_WORDS)
+    .filter((word) => ambiguous.has(word.split('/').at(-1)) && !BY_PACKAGE.test(word))
+    .map((word) => word.split('/').at(-1))
 
 /** What is wrong with the scripts of the manifest in `root`, read against its lockfile. */
 export const scriptsProblems = (root) => {
@@ -62,7 +56,7 @@ export const scriptsProblems = (root) => {
     for (const bin of ambiguousCalls(script, ambiguous)) {
       const packages = ambiguous.get(bin)
       problems.push(
-        `package.json scripts.${name} calls \`${bin}\` through node_modules/.bin, which ${packages.join(', ')} each ` +
+        `package.json scripts.${name} runs \`${bin}\` through node_modules/.bin, which ${packages.join(', ')} each ` +
           `declare, so which one runs depends on the install: call it by its package, ` +
           `\`node node_modules/<package>/bin/${bin}\` (for TypeScript, \`node node_modules/typescript/bin/tsc\`)`,
       )
