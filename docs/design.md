@@ -717,19 +717,75 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   rather than work that ended with an ask that ended. `progress` is handed what the answer reports, which the
   contract's work `ask` takes as a fourth argument and the host forwards from the answering work while the asker is
   live. Every form that asks takes one rule for leaving its arguments out, a load that asks, work's `ask`, a call
-  that asks, a follow and a program's `sys.ask` alike: they may be left out where `{}` is a value of them, as of an
-  object whose every field may be left out, or where they are `undefined` or `void` and nothing else, and are
-  written everywhere else. Left out, the asker hands `{}`: the door where a load's or a call's `args` is no function
-  or its `ask` was given no argument, the kernel where a follow's `args` is none, and the package where `sys.ask` was
-  given none. A declaration's `args` written `undefined` is no function, as one left out is, and its ask is made with
-  `{}`, where `undefined` written as what work's `ask` or `sys.ask` asks with is a value, and is handed on as it was
-  written, on both kernels and across a net. Every form reads a declaration's `args` by its value, through one test
-  (`noArgs`, the contract's), so none can read the key where another reads the value. `undefined` is written only
-  where the arguments take it, and `void` among them is written as `undefined`. So what an answer is handed is a
-  value of its arguments, but for one: arguments that are `undefined` or `void` alone are handed `{}` where they were
-  left out, as `legacy` handed them, since nothing at run time knows the type an answer declared. A union of either
-  with anything else, an object or text, is written, since `{}` is a value of neither. A read's own work asks
+  that asks, a follow and a program's `sys.ask` alike: they may be left out where `{}` is a value of them, as of
+  none declared, of `{}` and of an object whose every field may be left out, and are written everywhere else. Left
+  out, the asker hands `{}`: the door where a load's or a call's `args` is no function or its `ask` was given no
+  argument, the kernel where a follow's `args` is none, and the package where `sys.ask` was given none. A
+  declaration's `args` written `undefined` is no function, as one left out is, and its ask is made with `{}`, where
+  `undefined` written as what work's `ask` or `sys.ask` asks with is a value, and is handed on as it was written, on
+  both kernels and across a net. Every form reads a declaration's `args` by its value, through one test (`noArgs`,
+  the contract's), so none can read the key where another reads the value. `undefined` is written only where the
+  arguments take it, and `void` among them is written as `undefined`, since a place that takes `void` may be left out
+  where it stands last (`Written`): a union of either with anything else, an object or text, is written, since `{}`
+  is a value of neither. So what an answer is handed is always a value of its arguments. A read's own work asks
   nothing, and is given nothing, as is the work of a call of the state's own called with nothing.
+- **An ask or a view that takes nothing declares no `args`**, and that is the one way to say it. What its answer is
+  handed is `{}`, typed `{}` (`ArgsOf`), the value every asker hands where `args` is left out, which a kernel hands
+  without knowing the type, and an answer to it reads no field of it, there being none. Arguments of `undefined` or
+  `void` alone, or of both, are refused wherever they are declared, with the fix as the refusal: a definition's own
+  asks, the asks of each state its shape says it starts, and the asks of each state and peer of its net and its views
+  are a field the definition is held to and has not, named for the fix and holding each ask or view that declares them
+  (`ArgsDeclared`); a contract's are a sentence of `Matches`; and where the type of what is asked was declared outside a
+  definition, a `Handle` or a `Started`, the ask's name is refused where it is asked (`DeclaredArgs`). `legacy` took
+  them, and handed `{}` where they were left out, which is no value of them: since nothing at run time knows the type an
+  answer declared, the only form under which no value disagrees with its type is the one that declares nothing. `never`
+  and `any` are not refused, and arguments of `never` are never left out.
+  An ask or a view whose shape is a union is each of its members, and one member that declares them refuses the whole,
+  beside members that declare something (`UndeclaredAsk`); a union whose every member declares arguments, or none, is
+  declared. What a state starts is read as far as it goes (`UndeclaredStarted`): what its shape says it starts, and,
+  where its shape says nothing of it, what its definition's `starts` built, wherever in it (`DefinedStarts`); then
+  what each of those starts in turn, as its shape says, however deep, a shape that starts its own kind being read
+  once. A definition is refused for any of them, and a program's `start` and `startFor` for any its shape reaches. A
+  definition generic over its asks or its net is held to none of this while they are not known: the refusal is a
+  branch the compiler does not take while the names hang on a type parameter (`HeldToFix`), and it is made where they
+  are known, where what the definition made is started, where its asks are named, where a shape says it starts it, and
+  in `Matches`. A net is refused where it is named, by each definition held to it and by `system<N>()`, and a system
+  held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the net is named by the type
+  argument alone, the options may be left out, and a bound on `N` that named it would be one `N` is circular in. What
+  `state` and `stateIn` make carries the names it is refused for, under the same field, as a record of them, and
+  `never` where there are none (`State`'s `R`, written by `ArgsRefused` and read by `NamesIn`). It is one mechanism,
+  not a table of starts beside it: an entry `starts` built carries what its state is refused for (`BuiltStart`), and
+  what the definition built is read with it (`DefinedStarts`), so a parent is refused for what a child it was given
+  was made with, however its shape names the child. A table of starts would say what was built; only the names make a
+  refused state disagree with `AnyState` and with any state written by hand, whose `R` is `never`. So widening hides
+  nothing. Taken as a state refused for nothing, as any state, as one written by hand, in a table of them or by a
+  parameter of one, it is refused and the names are given. apack's registry of pack systems is that table
+  (`PackSystemLogic`, a `Record` of `AnyState`). That holds in a function generic over the state's asks, shape, net or
+  what it starts: there what it is refused for is a record whose names are not yet read, and a record is not `never`,
+  so the state is refused until they are known; returned as made, it compiles. A made `R` has two forms, `never` and a
+  record of names that are text, read with `undefined` beside them where an optional property takes it (without
+  `exactOptionalPropertyTypes`), and a state whose `R` is any other type a made `R` is assignable to says nothing of
+  what it is refused for: `unknown` or `any`, which is how a type says any state at all, `{}`, `object`, or a record
+  whose names may be absent or are not text. A refused state taken as one is not refused there; it is refused wherever
+  it is started instead, by `start`, by `startFor` and as an entry `starts` built, naming the fix (`Untold`), and a
+  shape cannot name it, so no parent starts it. What is read is written under one name, `ArgsRefused`, so a function
+  that returns one still emits its declarations. That leaves these limits, each named where it is met.
+  - A function generic over a net is held to nothing, as any generic definition is, so made with one it refuses
+    nothing itself.
+  - A state made in a function generic over its asks, shape, net or what it starts, and started there, is never
+    refused, at the function or at its call. A function that takes the state as a parameter whose `R` is `never`, as
+    apack's test support does, refuses a made state where it is called. The hand-written state such a parameter still
+    takes is the next limit.
+  - A state written by hand, a declared type or a cast, carries no names, since no value made it. It is refused
+    where it is started, and nowhere it is widened.
+  - A `starts` whose builder is typed `any` builds what carries nothing, as `any` checks nothing.
+  - A factory typed without `system`'s `this`, a binding or a parameter, makes a system of such a net unrefused,
+    since `this` is compared only where the target declares one. Each of its members but `port` is refused where
+    it is used, called on the system or taken from it, so its first use is. Its `port` is not held: it is the
+    system as another reaches it, untyped by design, its `ask` taking arguments `unknown`, which are always written.
+    And a system is covariant in its net, so it is taken as a system of any net its own is assignable to, `Net` and
+    no net among them; where that net declares no such arguments, as those two do not, none of its members declares
+    them, and none is refused.
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each

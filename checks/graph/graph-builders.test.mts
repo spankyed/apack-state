@@ -125,7 +125,7 @@ type Asks = { NOW: { args: {}; answer: number }; LATER: { args: {}; answer: numb
 type Net = {
   here: { svc: { events: never; asks: Asks } }
   peers: {}
-  views: { docs: { all: { args: undefined; rows: string } } }
+  views: { docs: { all: { rows: string } } }
 }
 const early: boolean = new Date(0).getTime() === 0
 const yes = true as const

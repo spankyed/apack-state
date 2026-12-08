@@ -5,10 +5,15 @@ import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit, Value } fr
 import {
   peersOf,
   type AllStarts,
+  type ArgsDeclared,
+  type NetArgsDeclared,
+  type ArgsOf,
   type AskEnded,
   type Asks,
   type AskShape,
+  type DeclaredArgs,
   type Each,
+  type MayLeaveOut,
   type Net,
   type PeerAt,
   type PeersOf,
@@ -17,7 +22,6 @@ import {
   type Shown,
   type StartKey,
   type State,
-  type TakesNothing,
   type Written,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
@@ -205,31 +209,39 @@ export interface Options {
 
 /** What a program's `ask` is given after the name: what it asks with, left out where the ask takes nothing, and how. */
 type AskedBy<Q extends AskShape> = [
-  args: NoInfer<Read<Written<Q['args']>>>,
+  args: NoInfer<Read<Written<ArgsOf<Q>>>>,
   progress?: (updates: readonly Q['progress'][]) => void,
   how?: Delivering,
 ] extends infer Given extends unknown[]
-  ? TakesNothing<Q['args']> extends true
+  ? MayLeaveOut<Q> extends true
     ? [] | Given
     : Given
   : never
 
 /**
  * A running set of states. Held to a net `N`, its peers are the ones `N` declares, each told what `N` says it takes;
- * held to none, a peer is any name told any event. A system held to a net is a system, for whatever takes one.
+ * held to none, a peer is any name told any event. A system held to a net is a system, for whatever takes one. Held to
+ * a net that declares arguments of `undefined` or `void` alone, each member is refused where it is used, with the fix,
+ * as what its `this` must be: so a system made by a factory typed without `system`'s `this` is refused at first use.
  */
 export interface System<N extends Net = never> {
-  /** Starts a state at an address. `owner` is whose it is, which a drain waits by. */
-  readonly start: <S extends Shape, E extends AnyEvent, A extends Asks>(
+  /**
+   * Starts a state at an address. `owner` is whose it is, which a drain waits by. A state whose asks, or those of a
+   * state its shape starts, declare arguments of `undefined` or `void` alone, as one a generic definition was made
+   * into, is refused here, with the fix.
+   */
+  readonly start: <S extends Shape, E extends AnyEvent, A extends Asks, R = never>(
+    this: NetArgsDeclared<N>,
     ref: string,
-    state: State<S, E, A>,
+    state: State<S, E, A, R> & ArgsDeclared<S, A, never, {}, R>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /** As `start`, for an owner a drain names. */
-  readonly startFor: <S extends Shape, E extends AnyEvent, A extends Asks>(
+  readonly startFor: <S extends Shape, E extends AnyEvent, A extends Asks, R = never>(
+    this: NetArgsDeclared<N>,
     owner: string,
     ref: string,
-    state: State<S, E, A>,
+    state: State<S, E, A, R> & ArgsDeclared<S, A, never, {}, R>,
     ...given: Giving<S>
   ) => Handle<S, E, A>
   /**
@@ -237,6 +249,7 @@ export interface System<N extends Net = never> {
    * where it is one of many. It is typed by what the starter's shape says it starts.
    */
   readonly child: <S extends Shape, E extends AnyEvent, A extends Asks, K extends StartedName<S>>(
+    this: NetArgsDeclared<N>,
     of: Handle<S, E, A>,
     name: K,
     ...key: ChildKey<S, K>
@@ -246,37 +259,56 @@ export interface System<N extends Net = never> {
    * is a state another started, and the handle is that starter's.
    */
   readonly at: {
-    <S extends Shape, E extends AnyEvent, A extends Asks>(ref: ChildAddress, of?: State<S, E, A>): Owned<S, E, A>
-    <S extends Shape, E extends AnyEvent, A extends Asks>(ref: string, of?: State<S, E, A>): Handle<S, E, A>
+    <S extends Shape, E extends AnyEvent, A extends Asks>(
+      this: NetArgsDeclared<N>,
+      ref: ChildAddress,
+      of?: State<S, E, A>,
+    ): Owned<S, E, A>
+    <S extends Shape, E extends AnyEvent, A extends Asks>(
+      this: NetArgsDeclared<N>,
+      ref: string,
+      of?: State<S, E, A>,
+    ): Handle<S, E, A>
   }
   /**
    * Stops one state an input started, or all of them. It settles, with what was given up, once all is given back. A
    * state another started is not taken: it is its starter's to stop.
    */
-  readonly stop: (of?: Handle<Shape, never> & { readonly [OWNED]?: never }) => Promise<readonly string[]>
+  readonly stop: (
+    this: NetArgsDeclared<N>,
+    of?: Handle<Shape, never> & { readonly [OWNED]?: never },
+  ) => Promise<readonly string[]>
   /** Stops every state of an owner, and settles once all they had is given back. */
-  readonly drain: (owner: string) => Promise<readonly string[]>
+  readonly drain: (this: NetArgsDeclared<N>, owner: string) => Promise<readonly string[]>
   /**
    * Sends a state an event. It settles once the step the event began has left, so what is read then is what that
    * step left or later; or once it is taken where it began no step; or once the system has closed. What is sent may
    * be what was read from a state, as it is.
    */
-  readonly send: <E extends AnyEvent>(to: Handle<Shape, E>, event: NoInfer<Read<E>>) => Promise<void>
+  readonly send: <E extends AnyEvent>(
+    this: NetArgsDeclared<N>,
+    to: Handle<Shape, E>,
+    event: NoInfer<Read<E>>,
+  ) => Promise<void>
   /**
    * Asks a state. `how` says what it is delivered as, and the step of another system that caused it. Its arguments
-   * may be left out where the ask takes nothing, as in every form that asks, and are then `{}`.
+   * may be left out where the ask takes nothing, as in every form that asks, and are then `{}`. An ask whose
+   * arguments are declared `undefined` or `void` alone is refused by its name: one that takes nothing declares none.
    */
   readonly ask: <A extends Asks, Q extends keyof A & string>(
+    this: NetArgsDeclared<N>,
     of: Handle<Shape, never, A>,
-    name: Q,
+    name: Q & DeclaredArgs<A[Q]>,
     ...given: AskedBy<A[Q]>
   ) => Asking<A[Q]>
   /** What a reader sees: the state as of the last step that left, or nothing where none runs there. */
-  readonly read: <S extends Shape>(of: Handle<S, never>) => Shown<S> | undefined
+  readonly read: <S extends Shape>(this: NetArgsDeclared<N>, of: Handle<S, never>) => Shown<S> | undefined
   /** Every running state, as of the last step that left. */
-  readonly snapshot: () => Readonly<Record<string, { readonly at: string; readonly data: Data }>>
+  readonly snapshot: (
+    this: NetArgsDeclared<N>,
+  ) => Readonly<Record<string, { readonly at: string; readonly data: Data }>>
   /** Told the addresses that changed, each time a step that changed any leaves. It gives a way to stop. */
-  readonly subscribe: (changed: (refs: readonly string[]) => void) => () => void
+  readonly subscribe: (this: NetArgsDeclared<N>, changed: (refs: readonly string[]) => void) => () => void
   /** This system, as another reaches it. */
   readonly port: Port
   /**
@@ -284,21 +316,21 @@ export interface System<N extends Net = never> {
    * work asks of a peer is asked of the first that is joined. One joined twice is told once, and is parted when
    * each join has been taken back, which each can be once.
    */
-  readonly attach: (port: Port) => () => void
+  readonly attach: (this: NetArgsDeclared<N>, port: Port) => () => void
   /**
    * Names a peer: one the net declares, told what the net says it takes. A name is one peer's: a second is refused.
    * It gives a way to take the name back.
    */
-  peer<K extends PeerName<N>>(name: K, peer: Peer<PeerEvent<N, K>>): () => void
+  peer<K extends PeerName<N>>(this: NetArgsDeclared<N>, name: K, peer: Peer<PeerEvent<N, K>>): () => void
   /** Whether nothing is under way and no step is held back. */
-  readonly idle: () => boolean
+  readonly idle: (this: NetArgsDeclared<N>) => boolean
   /** Settles once nothing is in flight, nothing is held back and nothing outside is still to land. */
-  readonly settled: () => Promise<void>
+  readonly settled: (this: NetArgsDeclared<N>) => Promise<void>
   /** Stops the system: what is durable leaves, the rest is dropped, and everything outside is given back. */
-  readonly close: (why?: string) => void
-  readonly closed: () => boolean
+  readonly close: (this: NetArgsDeclared<N>, why?: string) => void
+  readonly closed: (this: NetArgsDeclared<N>) => boolean
   /** Told once, with why, when the system stops, or at once where it has. It gives a way to stop being told. */
-  readonly onClose: (told: (this: void, why: string) => void) => () => void
+  readonly onClose: (this: NetArgsDeclared<N>, told: (this: void, why: string) => void) => () => void
 }
 
 /**
