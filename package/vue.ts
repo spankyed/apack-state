@@ -21,7 +21,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import type { AnyEvent } from '../contract/index.ts'
-import type { Asks, Shape, State } from '../door/index.ts'
+import type { Asks, Read, Shape, State } from '../door/index.ts'
 import { address, type Handle, type Shown, type System } from '../runtime/index.ts'
 
 const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
@@ -37,7 +37,8 @@ export type Child = <S extends Shape = Shape, E extends AnyEvent = AnyEvent, A e
 export interface Bound<V, E extends AnyEvent> {
   /** Where it is and the fields there, as of the last step that left. It changes when a step that changed it leaves. */
   readonly state: ComputedRef<V>
-  readonly send: (event: E) => void
+  /** What is sent may be what was read from a state, as it is. */
+  readonly send: (event: Read<E>) => void
   readonly child: Child
 }
 

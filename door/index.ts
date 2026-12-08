@@ -8,7 +8,6 @@ import {
   answered as answeredPlain,
   define,
   type Def,
-  type Data,
   type given,
   type Peer,
   type Prepared,
@@ -19,6 +18,21 @@ import {
   type WorkFailure,
   type WorkScope,
 } from '../contract/index.ts'
+import {
+  standing,
+  type ArgsGiven,
+  type StartGiven,
+  type Asking,
+  type KeyOf,
+  type KeysField,
+  type Nameable,
+  type Unwritten,
+} from './from.ts'
+import type { Givable, Read } from './read.ts'
+import type { Refused, Unshadowed } from './shadow.ts'
+
+export type { Read } from './read.ts'
+export type { Refused } from './shadow.ts'
 
 // ---- What a definition is written against ----
 
@@ -116,8 +130,11 @@ type Single<K> = [K] extends [Meet<K>] ? K : never
 type Tell<N extends Net> = [N] extends [never]
   ? (to: string | Peer, event: AnyEvent) => void
   : {
-      <K extends keyof N['here'] & string>(to: Single<K>, event: N['here'][K]['events']): void
-      <K extends keyof N['peers'] & string>(to: { readonly peer: Single<K> }, event: N['peers'][K]['events']): void
+      <K extends keyof N['here'] & string>(to: Single<K>, event: Read<N['here'][K]['events']>): void
+      <K extends keyof N['peers'] & string>(
+        to: { readonly peer: Single<K> },
+        event: Read<N['peers'][K]['events']>,
+      ): void
       /** A state this one started takes what its definition says, which its address does not carry. */
       (to: Started, event: AnyEvent): void
     }
@@ -180,12 +197,12 @@ type Ask<N extends Net> = [N] extends [never]
       <K extends keyof N['here'] & string, Q extends keyof AsksOf<N, K> & string>(
         to: Single<K>,
         name: Q,
-        args: Shaped<AsksOf<N, K>[Q]>['args'],
+        args: Read<Shaped<AsksOf<N, K>[Q]>['args']>,
       ): PromiseLike<AskEnded<Shaped<AsksOf<N, K>[Q]>>>
       <K extends keyof N['peers'] & string, Q extends keyof AsksOfPeer<N, K> & string>(
         to: { readonly peer: Single<K> },
         name: Q,
-        args: Shaped<AsksOfPeer<N, K>[Q]>['args'],
+        args: Read<Shaped<AsksOfPeer<N, K>[Q]>['args']>,
       ): PromiseLike<AskEnded<Shaped<AsksOfPeer<N, K>[Q]>>>
       /**
        * A state this one started answers what its definition says, which its address does not carry: its answer is
@@ -248,7 +265,7 @@ export interface Unsaid {
 }
 
 /** What each state under `S` must be given to be the one entered, as one of a union. */
-type EachBelow<T> = { [K in keyof T]: Flat<Given<T[K]> & GivenBelow<T[K]>> }[keyof T]
+type EachBelow<T> = { [K in keyof T]: Given<T[K]> & GivenBelow<T[K]> }[keyof T]
 
 /** The fields every state under `S` is given, where they are all given the same, and what cannot be given where not. */
 type Agreed<U> = [U] extends [Meet<U>] ? Meet<U> : Unsaid
@@ -279,8 +296,6 @@ type Needed<S, P extends string, H extends string> = Entered<S, P, H> & GivenBel
 /** What the own work of the state `S` reports. */
 type Reports<S> = S extends { readonly progress: infer P } ? P : never
 
-type Flat<T> = { readonly [K in keyof T]: T[K] }
-
 type Plain = null | undefined | void | string | number | boolean | bigint | symbol
 /** What a field named `then` may hold in a value a step gives: anything but a function, which `await` would call. */
 type NotCalled = Plain | (object & { readonly call?: never; readonly apply?: never; readonly bind?: never })
@@ -298,13 +313,16 @@ export type Settled<T> = 0 extends 1 & T
       ? T
       : T & { readonly then?: NotCalled }
 
-/** The change a handler of the state at `H` may return. */
+/**
+ * The change a handler of the state at `H` may return. A field may be given what was read from data as it is, since
+ * a change is a new value and not a write into the old one.
+ */
 export type Next<R, H extends string> =
-  | { readonly at?: undefined; readonly data: Partial<Flat<DataAt<R, H>>> }
+  | { readonly at?: undefined; readonly data: Partial<Givable<DataAt<R, H>>> }
   | {
       [P in Paths<R>]: keyof Needed<R, P, H> extends never
-        ? { readonly at: P; readonly data?: Partial<Flat<DataAt<R, P>>> }
-        : { readonly at: P; readonly data: Flat<Needed<R, P, H>> & Partial<Flat<DataAt<R, P>>> }
+        ? { readonly at: P; readonly data?: Partial<Givable<DataAt<R, P>>> }
+        : { readonly at: P; readonly data: Givable<Needed<R, P, H>> & Partial<Givable<DataAt<R, P>>> }
     }[Paths<R>]
 
 // ---- What is called, set and read again by name ----
@@ -422,6 +440,9 @@ type ArmedTable<S> = {
     : boolean
 }
 
+/** `T` with its fields read one by one, as an editor shows them. */
+type Flat<T> = { readonly [K in keyof T]: T[K] }
+
 /** Every state's, `S`'s and those under it. */
 type AllPending<S> =
   | PendingTable<S>
@@ -444,27 +465,29 @@ export type InFlight<S> = (keyof Meet<AllPending<S>> extends never
 export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEvent> extends ByName<R, H> {
   readonly ref: string
   readonly at: string
-  readonly data: Flat<DataAt<R, H>>
+  /** The fields of the states on its path, frozen through: nothing of them is written, at any depth. */
+  readonly data: Read<DataAt<R, H>>
   readonly now: Time
   /** Queues an event for this state, handled in this step once the handler has returned. */
-  readonly raise: (event: E | I) => void
+  readonly raise: (event: Read<E | I>) => void
   readonly tell: Tell<NetOf<R>>
   /** Hands the state that started this one an event: one its shape says it reports. */
-  readonly report: (event: Reported<R>) => void
+  readonly report: (event: Read<Reported<R>>) => void
   /** The address of a state declared under `starts` on this state or one above it. */
   readonly child: (name: string, key?: string) => [NetOf<R>] extends [never] ? string : Started
 }
 
-/** The scope of a handler of something declared under `follows` or `loads`: its key, where it has an `each`. */
+/**
+ * The scope of a handler of something declared under `follows` or `loads`: its key, where it has an `each`. One
+ * declared once has no key to read.
+ */
 export type Keyed<
   R,
   H extends string,
   E extends AnyEvent,
   I extends AnyEvent,
   Key extends string | undefined = string | undefined,
-> = Scope<R, H, E, I> & {
-  readonly key: Key
-}
+> = Scope<R, H, E, I> & ([Key] extends [undefined] ? {} : { readonly key: Key })
 
 /** What a state of the shape `S` reports to the state that started it. */
 type Reported<S> = S extends { readonly reports: infer P extends AnyEvent } ? P : never
@@ -499,25 +522,36 @@ export type Outcome<Out> =
   | { readonly ok: true; readonly value: Out }
   | { readonly ok: false; readonly failure: WorkFailure }
 
-type Ends<R, H extends string, Q extends AskShape> =
-  | Settled<Q['answer']>
-  | Refusal
-  | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
+/** An ask's answer as a step gives it: what it declares, or that as it was read from data. */
+type Answer<Q extends AskShape> = Settled<Q['answer'] | Read<Q['answer']>>
 
-/** What work is given beside its input: a signal, a way to report `P`, and a way to ask a state of its system. */
-export interface WorkGiven<P, N extends Net = never> {
+type Ends<R, H extends string, Q extends AskShape> =
+  | Answer<Q>
+  | Refusal
+  | AnsweredWith<Answer<Q> | Refusal, Next<R, H> | undefined>
+
+/**
+ * What work is given beside its input: a signal, a way to ask a state of its system, and a way to report `P` where
+ * it has a type of progress. Where it has none, `progress` is nothing to call, and work is called without one.
+ */
+export type WorkGiven<P, N extends Net = never> = {
   readonly signal: Dropped
-  readonly progress: (update: P) => void
   readonly ask: Ask<N>
   /** Work written for one net is work of that net: what it may ask is not what another's may. */
   readonly [NET]?: (net: N) => N
-}
+} & ([P] extends [never]
+  ? { readonly progress?: undefined }
+  : {
+      /** What it reports may be what it read from data, as it is. */
+      readonly progress: (update: P | Read<P>) => void
+    })
 
 /**
  * Work: a value in and a value out. It is given a signal, a way to report progress and a way to ask, and nothing of
  * its state. Work that is given no type of progress can report none.
  */
 export type Work<In, Out, P = never, N extends Net = never> = (
+  this: void,
   input: In,
   scope: WorkGiven<P, N>,
 ) => Out | PromiseLike<Out>
@@ -531,23 +565,45 @@ export interface Built<Kind extends string> {
   readonly [BUILT]: Kind
 }
 
+declare const FOR: unique symbol
+/**
+ * An entry a builder made for one state, carrying what it was typed against: the root's shape, the state's path, its
+ * events and the ask. An entry made for one state is no entry of another, whose data and scope its steps were not
+ * written for.
+ */
+export interface BuiltFor<Kind extends string, Against> extends Built<Kind> {
+  readonly [FOR]: (against: Against) => Against
+}
+
 interface Phases<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, In, Out> {
   /** A step: it may refuse, answer at once, or say what the work is given and change its state. */
   readonly prepare?: (
+    this: void,
     args: Q['args'],
     scope: AnswerScope<R, H, E, I, Q>,
   ) =>
     | Settled<In>
     | PreparedWith<In, Next<R, H> | undefined>
-    | AnsweredWith<Settled<Q['answer']> | Refusal, Next<R, H> | undefined>
+    | AnsweredWith<Answer<Q> | Refusal, Next<R, H> | undefined>
   /** What it reports is for whoever asked, and is what the ask says its progress is. */
   readonly work: Work<In, Out, Q extends { readonly progress: infer P } ? P : never, NetOf<R>>
   /** A step of its own, run while the answering state is active. */
   readonly done: (
+    this: void,
     outcome: Outcome<Out>,
     scope: AnswerScope<R, H, E, I, Q> & { readonly args: Q['args'] },
   ) => Ends<R, H, Q>
 }
+
+/** A two-phase answer the builder made, for the state at `H` under `R` alone. */
+type TwoPhase<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  A extends Asks,
+  I extends AnyEvent,
+  K extends keyof A & string,
+> = BuiltFor<`answer ${K}`, readonly [R, H, E, I, A[K]]>
 
 type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = <
   K extends keyof A & string,
@@ -556,27 +612,41 @@ type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I ex
 >(
   name: K,
   phases: Phases<R, H, E, I, A[K], In, Out>,
-) => Built<`answer ${K}`>
+) => TwoPhase<R, H, E, A, I, K>
 
+type Answerer<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape> = (
+  this: void,
+  args: Q['args'],
+  scope: AnswerScope<R, H, E, I, Q>,
+) => Ends<R, H, Q>
+
+/** Answers written as they are: each a step, and none what a builder made, which is had only through the builder. */
 type AnswerTable<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = {
-  readonly [K in keyof A & string]?:
-    | ((args: A[K]['args'], scope: AnswerScope<R, H, E, I, A[K]>) => Ends<R, H, A[K]>)
-    | Built<`answer ${K}`>
+  readonly [K in keyof A & string]?: Answerer<R, H, E, I, A[K]>
 }
 
-type Step<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (scope: Scope<R, H, E, I>) => Next<R, H> | void
+/** Answers written through the builder: a step, or a two-phase answer it made for this state. */
+type BuiltAnswers<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = {
+  readonly [K in keyof A & string]?: Answerer<R, H, E, I, A[K]> | TwoPhase<R, H, E, A, I, K>
+}
+
+type Step<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (
+  this: void,
+  scope: Scope<R, H, E, I>,
+) => Next<R, H> | void
 
 type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = <In = undefined, Held = unknown>(hold: {
   /** A part of a step: what it makes of the data is what acquiring is given. */
-  readonly args?: (data: Flat<DataAt<R, H>>) => Settled<In>
+  readonly args?: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
   /** Work, given also a way for what it holds to report an event to its state. */
   readonly acquire: (
+    this: void,
     input: In,
-    scope: { readonly signal: Dropped; readonly report: (event: E | I) => void },
+    scope: { readonly signal: Dropped; readonly report: (event: Read<E | I>) => void },
   ) => Held | PromiseLike<Held>
-  readonly release: (held: Held) => unknown
+  readonly release: (this: void, held: Held) => unknown
   readonly acquired?: Step<R, H, E, I>
-  readonly failed?: (failure: WorkFailure, scope: Scope<R, H, E, I>) => Next<R, H> | void
+  readonly failed?: (this: void, failure: WorkFailure, scope: Scope<R, H, E, I>) => Next<R, H> | void
 }) => Built<'hold'>
 
 type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run'> = <
@@ -585,37 +655,18 @@ type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kin
 >(
   own: {
     /** A part of a step: what it makes of the data is what the work is given. */
-    readonly args?: (data: Flat<DataAt<R, H>>) => Settled<In>
+    readonly args?: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
     /** What it reports is what the shape of its state says its work's progress is. */
     readonly work: Work<In, Out, Reports<At<R, H>>, NetOf<R>>
     /** A step for each update the work reports, in the order it reported them and before its `done`. */
-    readonly progress?: (update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
+    readonly progress?: (this: void, update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
   } & (Kind extends 'write'
-    ? { readonly done: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
-    : { readonly done?: (outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }),
+    ? { readonly done: (this: void, outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
+    : { readonly done?: (this: void, outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }),
 ) => Built<Kind>
 
 /** What an `args` gives: what is asked for, or `null`, `undefined` or `false` to ask for nothing under that key. */
 type Asked<T> = Settled<T> | null | undefined | false
-
-/** What `starts`, `follows` and `loads` share: the fields of this state or one above it that they are asked from. */
-interface From<R, H extends string> {
-  /** Without it, it is asked once, when the state is entered. */
-  readonly from?: readonly (keyof DataAt<R, H> & string)[]
-}
-
-/** The keys an `each` gives: a list of text, there when it returns. */
-type Keys = readonly string[] & { readonly then?: NotCalled }
-
-/** Declared once for each key its `each` gives, and handed that key. */
-interface Each<R, H extends string> extends From<R, H> {
-  readonly each: (data: Flat<DataAt<R, H>>) => Keys
-}
-
-/** Declared once, with no key. */
-interface Once<R, H extends string> extends From<R, H> {
-  readonly each?: undefined
-}
 
 /** What must be given to start a state of the shape `S`: its own given fields, and those of the states it enters. */
 type Entering<S> = Given<S> & GivenBelow<S>
@@ -638,136 +689,142 @@ type Only<T, W> = T extends null | undefined | false
  * event of its own, so its shape may report only what this state raises.
  */
 type Start<
-  R,
-  H extends string,
   I extends AnyEvent,
   CS extends Shape,
   CE extends AnyEvent,
   CA extends Asks,
-  Key,
+  Given extends unknown[],
   Gives,
 > = {
   readonly state: [Reported<CS>] extends [I] ? State<CS, CE, CA> : never
 } & (keyof Entering<CS> extends never
-  ? { readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Gives & Only<Gives, None> }
-  : { readonly args: (data: Flat<DataAt<R, H>>, key: Key) => Gives & Only<Gives, Entering<CS>> })
+  ? { readonly args?: (this: void, ...given: Given) => Gives & Only<Gives, None> }
+  : { readonly args: (this: void, ...given: Given) => Gives & Only<Gives, Entering<CS>> })
 
+/**
+ * Each of `starts`, `follows` and `loads` takes, after its own, the fields given outright as `K`, the field it is
+ * declared for each key of as `Many`, and what its `from` was written as.
+ */
 interface StartBuilder<R, H extends string, I extends AnyEvent> {
-  <CS extends Shape, CE extends AnyEvent, CA extends Asks, Gives extends Asked<Flat<Entering<CS>>>>(
-    start: Each<R, H> & Start<R, H, I, CS, CE, CA, string, Gives>,
-  ): Built<'start'>
-  <CS extends Shape, CE extends AnyEvent, CA extends Asks, Gives extends Asked<Flat<Entering<CS>>>>(
-    start: Once<R, H> & Start<R, H, I, CS, CE, CA, undefined, Gives>,
+  <
+    CS extends Shape,
+    CE extends AnyEvent,
+    CA extends Asks,
+    Gives extends Asked<Givable<Entering<CS>>>,
+    K extends keyof DataAt<R, H> & string = never,
+    Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+  >(
+    start: Asking<From, Many> & Start<I, CS, CE, CA, StartGiven<DataAt<R, H>, Many>, Gives>,
   ): Built<'start'>
 }
 
-interface Follow<
-  R,
-  H extends string,
-  E extends AnyEvent,
-  I extends AnyEvent,
-  Key extends string | undefined,
-  Args,
-  Rows,
-> {
-  readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Asked<Args>
+interface Follow<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, Args, Rows> {
+  readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args>
   readonly feature: string
   readonly view: string
   /** A step for the rows the runtime has, each time it has them. */
-  readonly updated: (rows: Rows, scope: Keyed<R, H, E, I, Key>) => Next<R, H> | void
+  readonly updated: (this: void, rows: Rows, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
 }
 
 interface FollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
-  <Args = undefined, Rows = unknown>(follow: Each<R, H> & Follow<R, H, E, I, string, Args, Rows>): Built<'follow'>
-  <Args = undefined, Rows = unknown>(follow: Once<R, H> & Follow<R, H, E, I, undefined, Args, Rows>): Built<'follow'>
+  <
+    Args = undefined,
+    Rows = unknown,
+    K extends keyof DataAt<R, H> & string = never,
+    Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+  >(
+    follow: Asking<From, Many> & Follow<R, H, E, I, From, Many, Args, Rows>,
+  ): Built<'follow'>
 }
 
-interface Load<
-  R,
-  H extends string,
-  E extends AnyEvent,
-  I extends AnyEvent,
-  Key extends string | undefined,
-  In,
-  Out,
-  P,
-> {
-  readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Asked<In>
+interface Load<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, In, Out, P> {
+  readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<In>
   readonly work: Work<In, Out, P, NetOf<R>>
-  readonly done: (outcome: Outcome<Out>, scope: Keyed<R, H, E, I, Key>) => Next<R, H> | void
-  readonly progress?: (update: P, scope: Keyed<R, H, E, I, Key>) => Next<R, H> | void
+  readonly done: (this: void, outcome: Outcome<Out>, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
+  readonly progress?: (this: void, update: P, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
 }
 
 /** A view the net names: what it is given and the rows it has are the net's to say. */
-type NetFollow<R, H extends string, E extends AnyEvent, I extends AnyEvent, Key extends string | undefined, F, W, V> = {
+type NetFollow<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, F, W, V> = {
   readonly feature: F
   readonly view: W
   /** A step for the rows the runtime has, each time it has them. */
   readonly updated: (
+    this: void,
     rows: V extends { readonly rows: infer Rows } ? Rows : never,
-    scope: Keyed<R, H, E, I, Key>,
+    scope: Keyed<R, H, E, I, KeyOf<Many>>,
   ) => Next<R, H> | void
 } & (V extends { readonly args: infer Args }
   ? undefined extends Args
-    ? { readonly args?: (data: Flat<DataAt<R, H>>, key: Key) => Asked<Args> }
-    : { readonly args: (data: Flat<DataAt<R, H>>, key: Key) => Asked<Args> }
+    ? { readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args | Read<Args>> }
+    : { readonly args: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args | Read<Args>> }
   : never)
 
 interface NetFollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, V extends Net['views']> {
-  <F extends keyof V & string, W extends keyof V[F] & string>(
-    follow: Each<R, H> & NetFollow<R, H, E, I, string, F, W, V[F][W]>,
-  ): Built<'follow'>
-  <F extends keyof V & string, W extends keyof V[F] & string>(
-    follow: Once<R, H> & NetFollow<R, H, E, I, undefined, F, W, V[F][W]>,
+  <
+    F extends keyof V & string,
+    W extends keyof V[F] & string,
+    K extends keyof DataAt<R, H> & string = never,
+    Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+  >(
+    follow: Asking<From, Many> & NetFollow<R, H, E, I, From, Many, F, W, V[F][W]>,
   ): Built<'follow'>
 }
 
 /** How often a read is asked again: every `ms`, and whether it waits that long before its first read too. */
 export type Every = number | { readonly ms: number; readonly first?: 'immediately' | 'after' }
 
+/** How often a read is asked again, and for one for each key how many keys may be read at once. */
+type Pace<Many> = {
+  readonly every?: Every | undefined
+} & ([Many] extends [string]
+  ? {
+      /** How many keys may be read at once. The rest wait for a slot, in the order asked. */
+      readonly concurrency?: number | undefined
+    }
+  : {
+      /** One read is one at a time: only a read for each key has a number of them to hold to. */
+      readonly concurrency?: undefined
+    })
+
 interface LoadBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
-  <In = undefined, Out = unknown, P = never>(
-    load: Each<R, H> &
-      Load<R, H, E, I, string, In, Out, P> & {
-        /** How many keys may be read at once. The rest wait for a slot, in the order asked. */
-        readonly concurrency?: number | undefined
-        readonly every?: Every | undefined
-      },
-  ): Built<'load each'>
-  <In = undefined, Out = unknown, P = never>(
-    load: Once<R, H> &
-      Load<R, H, E, I, undefined, In, Out, P> & {
-        /** One read is one at a time: only a read for each key has a number of them to hold to. */
-        readonly concurrency?: undefined
-        readonly every?: Every | undefined
-      },
-  ): Built<'load single'>
+  <
+    In = undefined,
+    Out = unknown,
+    P = never,
+    K extends keyof DataAt<R, H> & string = never,
+    Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+  >(
+    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P> & Pace<Many>,
+  ): Built<[Many] extends [string] ? 'load each' : 'load single'>
 }
 
 // ---- Calls ----
 
-/** What a step hands on, read as given: a value it cannot change. */
-type Frozen<T> = T extends (...given: never[]) => unknown ? T : T extends object ? Readonly<T> : T
-
 /** The scope of a call's handlers: its key, for an `each`, and what it was called with, where it is called with any. */
 export type CallScope<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In> = Scope<R, H, E, I> &
   (Kind extends 'each' ? { readonly key: string } : unknown) &
-  ([In] extends [Nothing] ? unknown : { readonly input: Frozen<In> })
+  ([In] extends [Nothing] ? unknown : { readonly input: Read<In> })
 
 /**
  * A call's `args`, a part of the step that calls it: given its key first for an `each`, then what it was called with
  * where it is called with something, then the data as the step's change left it.
  */
 type CallArgs<R, H extends string, Kind, In, Args> = (
+  this: void,
   ...given: [
     ...(Kind extends 'each' ? [key: string] : []),
-    ...([In] extends [Nothing] ? [] : [input: Frozen<In>]),
-    data: Flat<DataAt<R, H>>,
+    ...([In] extends [Nothing] ? [] : [input: Read<In>]),
+    data: Read<DataAt<R, H>>,
   ]
 ) => Settled<Args>
 
 /** What a call with no `args` hands its work: what it was called with, or nothing. */
-type Handed<In> = [In] extends [Nothing] ? undefined : Frozen<In>
+type Handed<In> = [In] extends [Nothing] ? undefined : Read<In>
 
 /** What calling one already in flight does, and how many may run at once, as each kind takes them. */
 type Policy<Kind> = Kind extends 'single'
@@ -779,9 +836,9 @@ type Policy<Kind> = Kind extends 'single'
 type OwnCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In, Args, Out, P> = Policy<Kind> & {
   readonly work: Work<Args, Out, P, NetOf<R>>
   /** A step for each update the work reports, in the order reported and before its `done`. */
-  readonly progress?: (update: P, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+  readonly progress?: (this: void, update: P, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
   /** A step once the work has settled, while the state is active. Without it, work that fails is a defect. */
-  readonly done?: (outcome: Outcome<Out>, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+  readonly done?: (this: void, outcome: Outcome<Out>, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
 }
 
 /**
@@ -795,17 +852,17 @@ type Passes<Kind, In, Args> = [In] extends [Nothing]
   : Kind extends 'each'
     ? false
     : [In] extends [object]
-      ? [Frozen<In>] extends [Args]
+      ? [Read<In>] extends [Args | Read<Args>]
         ? true
         : false
       : false
 
 type AskCall<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind, In, Args, Ended> = Policy<Kind> &
   (Passes<Kind, In, Args> extends true
-    ? { readonly args?: CallArgs<R, H, Kind, In, Args> }
-    : { readonly args: CallArgs<R, H, Kind, In, Args> }) & {
+    ? { readonly args?: CallArgs<R, H, Kind, In, Args | Read<Args>> }
+    : { readonly args: CallArgs<R, H, Kind, In, Args | Read<Args>> }) & {
     /** A step once the ask has ended, while the state is active: given its answer, or why there is none. */
-    readonly done: (outcome: Ended, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
+    readonly done: (this: void, outcome: Ended, scope: CallScope<R, H, E, I, Kind, In>) => Next<R, H> | void
   }
 
 /** How an ask of a state whose definition the net does not carry ends: with an answer, or a failure of any kind. */
@@ -821,11 +878,9 @@ export interface Called<Kind extends string, In> extends Built<`call ${Kind}`> {
  * ask of a state its net names, whose `done` is given how the ask ended.
  */
 type CallBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends string> = {
-  <In = Nothing, Args = unknown, Out = unknown, P = never>(
-    call: OwnCall<R, H, E, I, Kind, In, Args, Out, P> & { readonly args: CallArgs<R, H, Kind, In, Args> },
-  ): Called<Kind, In>
-  <In = Nothing, Out = unknown, P = never>(
-    call: OwnCall<R, H, E, I, Kind, In, Handed<In>, Out, P> & { readonly args?: undefined },
+  // What its work is handed is what `args` makes, or without one what it was called with: never what work says it takes
+  <In = Nothing, Args = Handed<In>, Out = unknown, P = never>(
+    call: OwnCall<R, H, E, I, Kind, In, NoInfer<Args>, Out, P> & { readonly args?: CallArgs<R, H, Kind, In, Args> },
   ): Called<Kind, In>
 } & ([NetOf<R>] extends [never]
   ? <In = Nothing>(
@@ -879,7 +934,7 @@ interface ArmOptions<Sc, Nx> {
   /** What setting it does while it is set: start it again (the default), or nothing. */
   readonly whenArmed?: 'restart' | 'ignore' | undefined
   /** A step of the state that declares it, once it has waited. Without it, expiring only takes it back. */
-  readonly expired?: ((scope: Sc) => Nx | void) | undefined
+  readonly expired?: ((this: void, scope: Sc) => Nx | void) | undefined
 }
 type ArmKey = keyof ArmOptions<never, never>
 
@@ -919,9 +974,20 @@ type ArmFor<C> = C extends 'single'
       ? ArmBuilt<'each', 'at arm'>
       : ArmBuilt<'single', 'at arm'>
 
+/** Options as a timer takes them: none, where what is given may be `undefined`, or a timer's. */
+type Options<O, Sc, Nx> = undefined extends O ? ArmOptions<Sc, Nx> | undefined : ArmOptions<Sc, Nx>
+
+/**
+ * A timer's options with `expired` any function, which is what `O` is held to: a step held to its scope there would
+ * make a wrong one leave `O` unknown, and the refusal would name how long it waits rather than the step.
+ */
+type Loose = Omit<ArmOptions<never, unknown>, 'expired'> & {
+  readonly expired?: ((...given: never[]) => unknown) | undefined
+}
+
 interface ArmBuilder<Kind extends string, Sc, Nx> {
   (): ArmBuilt<Kind, 'at arm'>
-  <O extends ArmOptions<Sc, Nx> | undefined>(options: O & Extra<O>): ArmBuilt<Kind, Waits<O>>
+  <O extends Loose | undefined>(options: O & Options<O, Sc, Nx> & Extra<O>): ArmBuilt<Kind, Waits<O>>
 }
 
 interface ArmBuilders<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
@@ -930,12 +996,6 @@ interface ArmBuilders<R, H extends string, E extends AnyEvent, I extends AnyEven
 }
 
 // ---- Names a definition declares once ----
-
-declare const REFUSED: unique symbol
-/** What a declaration that breaks a rule is held to: nothing written is it, and the compiler names the rule. */
-export interface Refused<Why extends string> {
-  readonly [REFUSED]: Why
-}
 
 /** What the state `S` declares under the names a reader sees in flight, each with how it is declared. */
 type Sorts<S, T extends 'pending' | 'armed', Skip extends string> = T extends 'pending'
@@ -995,7 +1055,10 @@ type CallsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
   : [Why<'call', R, H, keyof Declares<S, 'calls'> & string, 'pending'>] extends [never]
     ? {
         /** The work its handlers call, by name: one for each its shape names, built as the kind it names. */
-        readonly calls: (build: CallBuilders<R, H, E, I>) => {
+        readonly calls: (
+          this: void,
+          build: CallBuilders<R, H, E, I>,
+        ) => {
           readonly [K in keyof Declares<S, 'calls'>]: Called<
             CallKind<Declares<S, 'calls'>[K]>,
             CallInput<Declares<S, 'calls'>[K]>
@@ -1011,7 +1074,10 @@ type ArmsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = [
   : [Why<'timer', R, H, keyof Declares<S, 'arms'> & string, 'armed'>] extends [never]
     ? {
         /** Its timers, by name: one for each its shape names, built as the kind it names. */
-        readonly arms: (build: ArmBuilders<R, H, E, I>) => {
+        readonly arms: (
+          this: void,
+          build: ArmBuilders<R, H, E, I>,
+        ) => {
           readonly [K in keyof Declares<S, 'arms'>]: ArmFor<Declares<S, 'arms'>[K]>
         }
       }
@@ -1023,13 +1089,17 @@ type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
   ? {
       /** Standing reads, by name. */
       readonly loads?: (
+        this: void,
         load: LoadBuilder<R, H, E, I>,
       ) => Readonly<Record<string, Built<'load single'> | Built<'load each'>>>
     }
   : [Why<'load', R, H, keyof Declares<S, 'loads'> & string, 'pending'>] extends [never]
     ? {
         /** Standing reads, by name: one for each its shape names, with an `each` where it names one for each key. */
-        readonly loads: (load: LoadBuilder<R, H, E, I>) => {
+        readonly loads: (
+          this: void,
+          load: LoadBuilder<R, H, E, I>,
+        ) => {
           readonly [K in keyof Declares<S, 'loads'>]: Built<`load ${Declares<S, 'loads'>[K] & string}`>
         }
       }
@@ -1052,19 +1122,40 @@ type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I ext
       readonly initial: S extends { readonly initial: infer First }
         ? [First] extends [Names<S>]
           ? [One<First, Names<S>>] extends [never]
-            ? Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
+            ? Names<S> | ((this: void, data: Read<DataAt<R, H>>) => Names<S>)
             : One<First, Names<S>>
           : never
-        : Names<S> | ((data: Flat<DataAt<R, H>>) => Names<S>)
+        : Names<S> | ((this: void, data: Read<DataAt<R, H>>) => Names<S>)
       readonly states: { readonly [K in keyof T & string]: Typed<R, Join<H, K>, T[K], E, A, I> }
     }
   : { readonly initial?: undefined; readonly states?: undefined }
+
+/** The paths under `S` of the states with none inside them: where a state that is active may be. */
+type Leaves<S> = {
+  [K in Names<S>]: [Names<Sub<S, K>>] extends [never] ? K : `${K}.${Leaves<Sub<S, K>>}`
+}[Names<S>]
+
+/** Where a state is while the state at `H` is active: at `H`, or at a state inside it. */
+type Within<R, H extends string> = [Names<At<R, H>>] extends [never]
+  ? H
+  : H extends ''
+    ? Leaves<R>
+    : `${H}.${Leaves<At<R, H>>}`
+
+/**
+ * What an invariant of the state at `H` reads: the value of its run while that state is active, so where it is is a
+ * path at or inside `H`, and its data the fields of the states on that path, frozen through.
+ */
+export type Seen<R, H extends string> = {
+  [P in Within<R, H>]: { readonly at: P; readonly data: Read<DataAt<R, P>> }
+}[Within<R, H>]
 
 /** The definition of the state at `H` under the root `R`, checked against their shapes. */
 export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I extends AnyEvent> = DataKey<S> &
   StatesKey<R, H, S, E, A, I> & {
     readonly on?: {
       readonly [T in E['type']]?: (
+        this: void,
         event: Extract<E, { readonly type: T }>,
         scope: Scope<R, H, E, I>,
       ) => Next<R, H> | void
@@ -1072,29 +1163,32 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
     /** Handlers of what this state raised itself. */
     readonly internal?: {
       readonly [T in I['type']]?: (
+        this: void,
         event: Extract<I, { readonly type: T }>,
         scope: Scope<R, H, E, I>,
       ) => Next<R, H> | void
     }
     readonly answers?:
       | AnswerTable<R, H, E, A, I>
-      | ((answer: AnswerBuilder<R, H, E, A, I>) => AnswerTable<R, H, E, A, I>)
+      | ((this: void, answer: AnswerBuilder<R, H, E, A, I>) => BuiltAnswers<R, H, E, A, I>)
     /** Names kept, unhandled, while this state is active. */
     readonly postpones?: readonly (E['type'] | (keyof A & string))[]
-    readonly holds?: (hold: HoldBuilder<R, H, E, I>) => Readonly<Record<string, Built<'hold'>>>
-    readonly write?: (write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
-    readonly run?: (run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
+    readonly holds?: (this: void, hold: HoldBuilder<R, H, E, I>) => Readonly<Record<string, Built<'hold'>>>
+    readonly write?: (this: void, write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
+    readonly run?: (this: void, run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
     /** States this one starts, by name. */
-    readonly starts?: (start: StartBuilder<R, H, I>) => Readonly<Record<string, Built<'start'>>>
+    readonly starts?: (this: void, start: StartBuilder<R, H, I>) => Readonly<Record<string, Built<'start'>>>
     /** Views of the store this one follows, by name. */
     readonly follows?: (
+      this: void,
       follow: [NetOf<R>] extends [never] ? FollowBuilder<R, H, E, I> : NetFollowBuilder<R, H, E, I, NetOf<R>['views']>,
     ) => Readonly<Record<string, Built<'follow'>>>
-    readonly setup?: (scope: Scope<R, H, E, I>) => undefined
-    /** Each is given what a reader is shown: where the state is, its data, and what it has in flight. */
-    readonly invariants?: Readonly<
-      Record<string, (value: { readonly at: string; readonly data: Data } & InFlight<R>) => boolean | string>
-    >
+    readonly setup?: (this: void, scope: Scope<R, H, E, I>) => undefined
+    /**
+     * Read from each step that changed its run while this state is active, which they only observe: where it is, its
+     * data, and what it has in flight.
+     */
+    readonly invariants?: Readonly<Record<string, (this: void, value: Seen<R, H> & InFlight<R>) => boolean | string>>
   } & CallsKey<R, H, S, E, I> &
   ArmsKey<R, H, S, E, I> &
   LoadsKey<R, H, S, E, I>
@@ -1185,12 +1279,22 @@ const calling =
 const ARMS = { single: timer(false), each: timer(true) }
 const CALLS = { single: calling('single'), each: calling('each'), many: calling('many') }
 
+/** The tables a builder makes each entry of, and what the builder makes of what it is given. */
+const BUILDERS: Readonly<Record<string, (entry: Readonly<Record<string, unknown>>) => unknown>> = {
+  holds: same,
+  write: same,
+  run: same,
+  starts: (entry) => standing(entry, 'whole'),
+  follows: (entry) => standing(entry, 'named'),
+  loads: (entry) => standing(entry, 'named'),
+}
+
 /** The contract's definition of a typed one: each table a builder made is built, and the rest is as written. */
 const plain = (typed: Table): Def => {
   const def: Record<string, unknown> = { ...typed }
   if (typeof typed['answers'] === 'function') def['answers'] = (typed['answers'] as (build: unknown) => unknown)(named)
-  for (const key of ['holds', 'write', 'run', 'starts', 'follows', 'loads']) {
-    if (typeof typed[key] === 'function') def[key] = (typed[key] as (build: unknown) => unknown)(same)
+  for (const [key, build] of Object.entries(BUILDERS)) {
+    if (typeof typed[key] === 'function') def[key] = (typed[key] as (build: unknown) => unknown)(build)
   }
   if (typeof typed['calls'] === 'function') def['calls'] = (typed['calls'] as (build: unknown) => unknown)(CALLS)
   if (typeof typed['arms'] === 'function') def['arms'] = (typed['arms'] as (build: unknown) => unknown)(ARMS)
@@ -1295,7 +1399,7 @@ const byKind = (def: Def): Def => {
  */
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  (def: Typed<S, '', S, E, A, I>): State<S, E, A> =>
+  (def: Typed<S, '', S, E, A, I> & Unshadowed<S>): State<S, E, A> =>
     define(byKind(plain(def as Table))) as State<S, E, A>
 
 // ---- A definition that says what it can reach ----
@@ -1395,7 +1499,7 @@ const naming = (def: Def, resolve: (name: string) => string): Def => {
 export const stateIn =
   <N extends Net>(resolve?: (name: string) => string) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  (def: Typed<In<S, N>, '', In<S, N>, E, A, I>): State<S, E, A> => {
+  (def: Typed<In<S, N>, '', In<S, N>, E, A, I> & Unshadowed<S>): State<S, E, A> => {
     const made = byKind(plain(def as Table))
     return define(naming(made, resolve ?? ((name) => name))) as State<S, E, A>
   }

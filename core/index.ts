@@ -1173,7 +1173,8 @@ const dispatch = (w: Working, from: number): void => {
         })
         continue
       }
-      const given = declared.args === undefined ? calling.input : declared.args(calling.input, visible(r, depth), key)
+      const { args } = declared
+      const given = args === undefined ? calling.input : args(calling.input, visible(r, depth), key)
       if (thenable(given)) throw new Error(`the args of ${name} is synchronous, and gives what could be awaited`)
       freeze(given)
       if (declared.kind !== 'many') {
@@ -1756,7 +1757,8 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
     // Asked again once the read has settled, so two of one key are never in flight
     const every = pollOf(declared)
     if (every !== undefined) poll(w, d, work.key, every.ms)
-    deliver(w, work.decl, id, 'done', (scope) => declared.done(outcome, scope))
+    const { done } = declared
+    deliver(w, work.decl, id, 'done', (scope) => done(outcome, scope))
     return fill(w, work.ref, work.depth, level.entry, 'load', work.name)
   }
   const unhandled = (): void => {
@@ -1790,7 +1792,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   }
 
   if (work.kind === 'answer') {
-    const two = must(work.answer)
+    const { done } = must(work.answer)
     const record = { ref: r.ref, kind: 'done', name: work.name } as const
     const ended: { outcome?: Outcome } = {}
     handle(
@@ -1800,7 +1802,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
         void (ended.outcome = conclude(
           w,
           r.ref,
-          within(w, r.ref, work.depth, (scope, refuse) => two.done(outcome, { ...scope, refuse, args: work.args })),
+          within(w, r.ref, work.depth, (scope, refuse) => done(outcome, { ...scope, refuse, args: work.args })),
         )),
       (error) => {
         ended.outcome = failedAsk(w, record, error)
@@ -1918,11 +1920,12 @@ const expired = (w: Working, id: number): void => {
     const waiting = { id: again, key: live.key, input: undefined, given: live.args }
     return queue(w, d.ref, d.depth, 'load', timer.name, waiting)
   }
+  const { expired } = arm
   handle(w, { ref: r.ref, kind: 'expired', name: timer.name }, () =>
     apply(
       w,
       r.ref,
-      within(w, r.ref, timer.depth, (scope) => arm.expired({ ...scope, key: timer.key })),
+      within(w, r.ref, timer.depth, (scope) => expired({ ...scope, key: timer.key })),
     ),
   )
 }
@@ -2264,7 +2267,8 @@ const askFor = (
   data: Data,
   key: string | undefined,
 ): Omit<Wanted, 'at'> | undefined => {
-  const args = declared.args === undefined ? (kind === 'starts' ? {} : undefined) : declared.args(data, key)
+  const given = declared.args
+  const args = given === undefined ? (kind === 'starts' ? {} : undefined) : given(data, key)
   if (declared.args !== undefined && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')

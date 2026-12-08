@@ -292,6 +292,85 @@ export const builtByKind = [
   }),
 ]
 
+type Deep = {
+  data: { ids: string[]; deep: { list: string[]; at: { n: number } } }
+  calls: { save: { single: { items: string[]; at: { n: number } } }; open: { each: { items: string[] } } }
+  arms: { mark: 'each' }
+}
+
+// holds: data.read-only-through
+export const callsReadOnly = [
+  state<Deep>()({
+    data: { ids: [], deep: { list: [], at: { n: 0 } } },
+    calls: ({ single, each }) => ({
+      save: single({
+        args: (input, data) => {
+          // @ts-expect-error what a call's args is given of the data is read, never written
+          data.ids.push('x')
+          // @ts-expect-error however far in
+          data.deep.at.n = 1
+          // @ts-expect-error and what it was called with is read too, however far in
+          input.at.n = 1
+          // What was read is handed on as it is
+          return { items: input.items, list: data.deep.list }
+        },
+        work: ({ items, list }) => items.length + list.length,
+        done: (_outcome, { input, data }) => {
+          // @ts-expect-error so is what its handlers are given
+          input.items.push('x')
+          // @ts-expect-error with the data
+          data.ids.push('x')
+        },
+      }),
+      open: each({
+        args: (key, input) => [key, ...input.items],
+        work: (items) => items.length,
+        progress: (_update: never, { input }) => {
+          // @ts-expect-error what one for each key was called with too
+          input.items.push('x')
+        },
+      }),
+    }),
+    arms: ({ each }) => ({
+      mark: each({
+        after: 1,
+        expired: ({ data, key }) => {
+          // @ts-expect-error and what a timer's step is given of the data
+          data.deep.at.n = key.length
+        },
+      }),
+    }),
+  }),
+]
+
+// holds: call.built-by-kind
+export const callsAskedByHandlers = [
+  state<Deep>()({
+    data: { ids: [], deep: { list: [], at: { n: 0 } } },
+    calls: ({ single, each }) => ({
+      save: single({
+        // @ts-expect-error a call is asked by its handler, not by a field changing, so it names no `from`
+        from: ['ids'],
+        work: () => 1,
+      }),
+      open: each({ work: () => 1 }),
+    }),
+    arms: ({ each }) => ({ mark: each({ after: 1 }) }),
+  }),
+  state<Deep>()({
+    data: { ids: [], deep: { list: [], at: { n: 0 } } },
+    calls: ({ single, each }) => ({
+      save: single({ work: () => 1 }),
+      open: each({
+        // @ts-expect-error and its key is what the handler names, so it names no field as `each`
+        each: 'ids',
+        work: () => 1,
+      }),
+    }),
+    arms: ({ each }) => ({ mark: each({ after: 1 }) }),
+  }),
+]
+
 // ---- Timers ----
 
 type TimersShape = {
@@ -634,7 +713,7 @@ export const reloadedByName = [
     },
     loads: (load) => ({
       status: load({ from: ['rev'], args: (data) => data.rev, work: (rev) => rev, done: () => {} }),
-      item: load({ each: (data) => data.ids, work: () => 1, done: () => {} }),
+      item: load({ each: 'ids', work: () => 1, done: () => {} }),
     }),
     states: {
       child: {
@@ -663,7 +742,7 @@ export const reloadedByName = [
         on: { GO: (_event, { reload }) => (reload('shared'), reload('keyed', 'k1'), reload('keyed')) },
         loads: (load) => ({
           shared: load({ work: () => 'ok', done: () => {} }),
-          keyed: load({ each: (data) => data.ids, work: () => 'ok', done: () => {} }),
+          keyed: load({ each: 'ids', work: () => 'ok', done: () => {} }),
         }),
       },
     },
@@ -678,7 +757,7 @@ export const reloadedByName = [
     data: { ids: [] },
     loads: (load) => ({
       // @ts-expect-error a read that is one is built with no `each`
-      status: load({ each: (data) => data.ids, work: () => 1, done: () => {} }),
+      status: load({ each: 'ids', work: () => 1, done: () => {} }),
       // @ts-expect-error and one for each key with one
       item: load({ work: () => 1, done: () => {} }),
     }),
@@ -690,7 +769,7 @@ export const reloadedByName = [
     on: { GO: (_event, { reload }) => (reload('single'), reload('keyed'), reload('keyed', 'k1')) },
     loads: (load) => ({
       single: load({ args: () => 1, work: (n) => n, every: { ms: 1000, first: 'after' }, done: () => {} }),
-      keyed: load({ each: (data) => data.ids, concurrency: 1, every: 250, work: () => 1, done: () => {} }),
+      keyed: load({ each: 'ids', concurrency: 1, every: 250, work: () => 1, done: () => {} }),
     }),
   }),
   state<{ data: { ids: string[] } }>()({
@@ -734,8 +813,8 @@ export const reloadedByName = [
         done: (_outcome, { reload }) => reload('itemA', 'k1'),
       }),
       backup: load({ work: () => 1, done: () => {} }),
-      itemA: load({ each: (data) => data.ids, work: () => 1, done: () => {} }),
-      itemB: load({ each: (data) => data.ids, work: () => 1, done: () => {} }),
+      itemA: load({ each: 'ids', work: () => 1, done: () => {} }),
+      itemB: load({ each: 'ids', work: () => 1, done: () => {} }),
     }),
   }),
 ]
