@@ -24,6 +24,7 @@ const run = (name, args, passed) => {
 const bin = (name, file, args, passed) => run(name, [path.join('node_modules', file), ...args], passed)
 
 run('workflows', [path.join('tools', 'workflows-check.mjs')])
+run('scripts', [path.join('tools', 'scripts-check.mjs')])
 
 const { problems, held } = await readTree()
 part('claims', problems, `${CLAIMS.length} claims, and every mark in the tree names one it may hold`)
