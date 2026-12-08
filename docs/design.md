@@ -325,9 +325,10 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **The order holds are given back in.** Leaving a state aborts what it was still acquiring, in the order declared,
   then releases what it holds, in the order each came to be held. States are left innermost first, so across states
   what was entered last is given back first.
-- **Limits.** One step runs at most `budget` handlers, looked at before each handler a step begins from its queue
-  or a batch of progress, and never inside one: the exits a move runs count, but a move is not halted partway, so
-  what a step runs past its budget is bounded by what its last handler leaves. Past `steps`, no handler runs and
+- **Limits.** The budget is looked at before each handler a step begins, from its queue or a batch of progress,
+  and a move's exits run whole. A step that has a handler to begin once it has run `budget` handlers is halted, and
+  its defect says how many it ran. The exits a move runs count against the budget, but a move is not halted partway,
+  so what a step runs past its budget is bounded by what its last handler leaves. Past `steps`, no handler runs and
   only a stop is taken.
 - **What a configuration keeps is bounded by what is live.** A state entered and left any number of times keeps no
   more once it is left than after it was left once: nothing it gave `onExit`, set, launched, kept, held or started
@@ -400,7 +401,9 @@ Settled in it, each a claim in [claims.md](claims.md):
   `onExit` is given run once in what is kept, and do nothing outside the system.
 - **What a handler gives `onExit` is its state's**, and is taken back with the rest of a handler that fails.
 - **A store's unit is not believed.** A handler fails as one that threw where its unit throws by itself, keeps the
-  handler's throw to itself, or returns without running the handler.
+  handler's throw to itself, returns without running the handler, or runs it twice: `run` runs the handler on its
+  first call alone, and a second call throws. A call after the unit has returned throws and runs nothing, since it
+  is outside every step. A store that retries calls its unit afresh, from a new step.
 - **An answer may await work as one function.** An answerer, a `prepare`, a `done` or a `then` may return
   `awaits(work, then?, failed?)`. The work is launched after the step as the ask's and is given `{ signal, progress,
   ask }`; once it settles, `then` is handed its value, or `failed` its failure, in a step of its own while the
@@ -564,8 +567,9 @@ What reading apack for them found:
   What a two-phase answer's `prepare` awaits, bare or beside a change, is held to the ask in the same way and is no
   input of its work's: the work's input is what `prepare` hands on otherwise.
   `forward(to)` compiles only to a state or peer of the net whose ask of that name takes this ask's arguments and
-  answers and refuses within what this ask may; a state this one started is forwarded to as any address is, since
-  its address does not carry its definition.
+  answers, refuses and reports within what this ask may. A state this one started is forwarded to as any address
+  is, since its address does not carry its definition, so `forward(child(...))` holds its answer and its progress to
+  nothing until children are typed (#216); whichever of #216 and #217 lands second types it, with a type-test.
 
 ## The models
 
@@ -724,13 +728,15 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   pass through the gate, which is durability work for something that writes nothing. `sent` lists what a step
   sends: tells of peers and answers.
 - **A forwarded ask's progress is passed on** to whoever asked, in order, as legacy's forwarding through work's `ask`
-  did: work's `ask` takes a `progress` sink, and `forward`'s work reports what it is handed as its own. `forward(to)`
-  compiles only to an ask whose progress is within this ask's, so what is passed on is typed through.
+  did: work's `ask` takes a `progress` sink, and `forward`'s work reports what it is handed as its own. Where the
+  target's asks are known, a state or a peer of the net, `forward(to)` compiles only to an ask whose progress is
+  within this ask's. To a state this one started it is typed once children are typed (#216).
 - **An exit and what `onExit` is given are steps, and do nothing outside.** They run in every leaving that is
   attempted, one taken back included, and what they did is taken back with it. Running them only once a leaving is
   known to be kept would part them from the step that leaves, where they tell and raise. Outside work at a leaving is
   an effect's cleanup.
-- **A unit that returns without running its handler fails it**, as one that throws does.
+- **A unit runs its handler once, while it runs.** One that returns without running it, or runs it twice, fails
+  it, as one that throws does; a call after it returned is refused and runs nothing.
 - **What a configuration keeps is held by a measure**: `Kernel.size`, one for each field, place and entry of what it
   keeps, which each kernel counts in its own representation. Two kernels need not measure alike; each must keep no
   more for a state left many times than for one left once.

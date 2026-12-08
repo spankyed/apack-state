@@ -1230,12 +1230,20 @@ const run = (
   }
   w.moved = false
   // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed, and
-  // nor is one that returns without running the handler at all
+  // nor is one that runs the handler other than once while it runs
   const thrown: { error?: unknown } = {}
   let threw = false
   let ran = false
+  let returned = false
   try {
     w.unit(() => {
+      // A call after the unit has returned is outside every step, and runs nothing
+      if (returned) throw new Error('the store’s unit ran the handler after it had returned')
+      if (ran) {
+        threw = true
+        thrown.error = new Error('the store’s unit ran the handler twice')
+        throw thrown.error
+      }
       ran = true
       try {
         body()
@@ -1249,6 +1257,7 @@ const run = (
     if (!threw) thrown.error = error
     threw = true
   }
+  returned = true
   if (!ran && !threw) {
     thrown.error = new Error('the store’s unit returned without running the handler')
     threw = true
@@ -1512,9 +1521,13 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
 /** The step is halted with more to handle: a defect, and what it had queued is dropped, so nothing halts it again. */
 const halt = (w: Working): void => {
   w.halted = true
-  defect(w, `the step ran ${w.s.limits.budget} handlers, which is its budget, and was halted with more to handle`, {
-    inStep: true,
-  })
+  defect(
+    w,
+    `the step ran ${w.count} handlers, and its budget is ${w.s.limits.budget}, so it was halted with more to handle`,
+    {
+      inStep: true,
+    },
+  )
   const dropped = (queued: Queued): void => {
     const { ref, item } = queued
     if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))

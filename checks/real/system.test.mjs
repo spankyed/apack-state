@@ -246,6 +246,43 @@ for (const [name, kernel] of kernels) {
     equal([here.defects, there.defects], [[], []], 'with no defect')
   })
 
+  // holds: answer.forward-progress
+  test(`${name}: what a peer reports after it has answered a forwarded ask is not heard, at once or later`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    let later
+    sys.attach({
+      tell() {},
+      follow: () => () => {},
+      ask: (_to, _name, _args, progress, done) => {
+        progress(['first'])
+        done({ ok: true, value: 'v' })
+        progress(['at once'])
+        progress(['and again'])
+        later = new Promise((settle) =>
+          setTimeout(() => {
+            progress(['later'])
+            settle()
+          }, 5),
+        )
+        return () => {}
+      },
+    })
+    const near = sys.start(
+      'near',
+      state()({ data: {}, answers: { Q: (_args, { forward }) => forward({ peer: 'far' }) } }),
+    )
+    const got = []
+    const outcome = await sys.ask(near, 'Q', undefined, (updates) => void got.push(...updates)).outcome
+    await later
+    await sys.settled()
+    equal(
+      [outcome, got],
+      [{ ok: true, value: 'v' }, ['first']],
+      'what it reported before its answer, and nothing after',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
   // holds: host.callbacks-contained
   // holds: publish.reentry-waits
   test(`${name}: a callback that throws ends nothing early, and what one sends waits for the step to have left`, async (t) => {

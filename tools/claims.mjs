@@ -117,7 +117,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.whole-or-none',
-    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept. The store’s unit is not believed: a handler fails as one that threw where the unit throws by itself, where it keeps the handler’s throw to itself, and where it returns without running the handler at all.',
+    says: 'A handler that throws, or returns a change that is refused, leaves nothing of itself: not its change to data, not the rows it wrote, not what it said. What other handlers of the same step did is kept. The store’s unit is not believed: a handler fails as one that threw where the unit throws by itself, where it keeps the handler’s throw to itself, where it returns without running the handler, and where it runs the handler twice, the second run refused. A call after the unit has returned runs nothing and throws to the store. A store that retries calls its unit afresh, from a new step.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.1`,
     needs: BEHAVIOUR,
   },
@@ -129,7 +129,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.runaway-halts',
-    says: 'A step that would run more handlers than its budget is reported as a defect, once, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it has to handle is its own queue and each update of a batch of progress. The budget is looked at before each of those handlers is begun, and never inside one: the exits a move runs count against it as handlers, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves, the exit of each state it leaves and what each was given `onExit`.',
+    says: 'The budget is looked at before each handler a step begins, and a move’s exits run whole. A step that has a handler to begin once it has run its budget is reported as a defect, once, saying how many handlers it ran, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it begins handlers for is its own queue and each update of a batch of progress. The exits a move runs are handlers inside the one that moved: they count against the budget, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves, the exit of each state it leaves and what each was given `onExit`.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
     needs: BEHAVIOUR,
   },
@@ -432,7 +432,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.forward-progress',
-    says: 'What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes.',
+    says: 'What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, until the ask has ended, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes. Where the target’s asks are known, a state or a peer of the net, `forward(to)` compiles only to an ask whose progress is within this ask’s; to a state this one started it is typed once children are typed.',
     from: 'core-kernel parity, item 6',
     needs: { ...BEHAVIOUR, ...TYPES, real: 5 },
   },

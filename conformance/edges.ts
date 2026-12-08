@@ -1363,6 +1363,73 @@ export const edges: readonly Case[] = [
         [false],
         'and an ask whose answer it never ran is answered all the same, as failed',
       )
+
+      // A store that retries inside its transaction runs the handler once, and the second run fails it
+      const counting = define({
+        data: { n: 0 },
+        on: {
+          GO: (_event, { data, tell }) => {
+            tell({ peer: 'p' }, { type: 'PING' })
+            store.put('ran', ((store.get('ran') as number | undefined) ?? 0) + 1)
+            return { data: { n: (data['n'] as number) + 1 } }
+          },
+        },
+      })
+      let retry = false
+      const retrying = bench(kernel, {
+        unit: <T>(run: () => T): T =>
+          retry
+            ? store.unit(() => {
+                run()
+                return run()
+              })
+            : store.unit(run),
+      })
+      retrying.start('s', counting)
+      retry = true
+      const twice = retrying.event('s', 'GO')
+      equal(
+        [logOf(twice)?.handled[0]?.outcome, retrying.read('s')?.data, of(twice, 'send'), store.get('ran')],
+        ['threw', { n: 0 }, [], undefined],
+        'a unit that runs the handler twice fails it, and nothing of either run is kept',
+      )
+      ok(
+        of(twice, 'defect')[0]?.message.includes('ran the handler twice'),
+        'and the defect says the store ran it twice',
+      )
+
+      // A call after the unit has returned runs nothing, whether or not the unit ran the handler before it returned
+      for (const before of [true, false]) {
+        let later: (() => unknown) | undefined
+        let keep = false
+        const keeping = bench(kernel, {
+          unit: <T>(run: () => T): T => {
+            if (!keep) return run()
+            later = run
+            return before ? run() : (undefined as T)
+          },
+        })
+        keeping.start(
+          's',
+          define({ data: { n: 0 }, on: { GO: (_event, { data }) => ({ data: { n: (data['n'] as number) + 1 } }) } }),
+        )
+        keep = true
+        keeping.event('s', 'GO')
+        const after = keeping.read('s')?.data
+        const late = (() => {
+          try {
+            later?.()
+            return 'ran'
+          } catch (error) {
+            return error instanceof Error && error.constructor === Error ? error.message : String(error)
+          }
+        })()
+        equal(
+          [late, keeping.read('s')?.data, after],
+          ['the store’s unit ran the handler after it had returned', after, before ? { n: 1 } : { n: 0 }],
+          `a call after the unit returned is refused and changes nothing, ${before ? 'after one run' : 'with none'}`,
+        )
+      }
     },
   },
 ]

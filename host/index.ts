@@ -90,7 +90,8 @@ export interface Outside {
   readonly peer?: (peer: string, event: AnyEvent, tie: Tie) => void
   /**
    * Work asks a peer, with the step that launched the work. `done` is told how it ended, and what is told after
-   * the first is not heard. `progress` is handed what the peer's answer reports. What it gives says whoever asked
+   * the first is not heard. `progress` is handed what the peer's answer reports until the ask has ended, by `done` or
+   * by being given up, and what it is handed after is not heard. What it gives says whoever asked
    * has gone, which is said once and only of an ask `done` was not told of. Without it, a peer that is asked is
    * `unavailable`.
    */
@@ -436,12 +437,21 @@ export const host = (ports: Ports): Host => {
       const asked = asking.get(work) ?? new Set()
       asking.set(work, asked)
       let left = false
+      let over = false
       let gone: (() => void) | undefined
       // What ends it a second time finds it ended: it is no longer among what is asked, and is resolved already
       const end = (outcome: Outcome): void => {
+        over = true
         asked.delete(giveUp)
         resolve(outcome)
       }
+      // What the peer reports once the ask has ended is not heard, as its second answer is not
+      const reported =
+        progress === undefined
+          ? undefined
+          : (updates: readonly unknown[]): void => {
+              if (!over) progress(updates)
+            }
       const giveUp = (outcome: Outcome): void => {
         end(outcome)
         left = true
@@ -449,7 +459,7 @@ export const host = (ports: Ports): Host => {
       }
       asked.add(giveUp)
       const tie = Object.freeze({ system: name, step })
-      const gave = safe('ask', () => ({ gone: asks(peer, what, args, end, tie, progress) }))
+      const gave = safe('ask', () => ({ gone: asks(peer, what, args, end, tie, reported) }))
       if (gave === undefined) {
         end({ ok: false, failure: { kind: 'unavailable', message: `${peer} could not be asked` } })
         return

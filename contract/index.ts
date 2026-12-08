@@ -604,7 +604,10 @@ export type Input = {
     | { readonly kind: 'drain'; readonly owner: string }
     /** The rows of a view a `follow` named. */
     | { readonly kind: 'view'; readonly follow: number; readonly rows: unknown }
-    /** `origin` is where it came from, a plain value the runtime gives, copied to what handles it in the log. */
+    /**
+     * `origin` is where it came from, which the runtime gives, copied to what handles it in the log. A plain object or
+     * array is frozen through with the input, and any other value is carried as it was given and never read.
+     */
     | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent; readonly origin?: unknown }
     | {
         readonly kind: 'ask'
@@ -614,6 +617,7 @@ export type Input = {
         readonly from: string
         /** The work that asks, where work does. When that work ends or is dropped, the ask ends as `abandoned`. */
         readonly by?: number
+        /** As an event's. */
         readonly origin?: unknown
       }
     | { readonly kind: 'asker-gone'; readonly from: string }
@@ -759,11 +763,14 @@ export interface Stepped {
 }
 
 /**
- * The store's unit: runs `run`, and takes back the rows it wrote if it throws. A kernel runs each handler in one,
- * so a handler that fails leaves no row. Without a store it is `(run) => run()`. A kernel sees for itself whether
- * `run` threw, so a unit that takes back its rows and does not throw on leaves the handler as failed as one that
- * does; a unit that throws by itself fails the handler too. Units nest: an exit runs in one inside the unit of the
- * handler whose change left its state, and what the outer takes back includes what the inner kept.
+ * The store's unit: runs `run` once, before it returns, and takes back the rows it wrote if it throws. A kernel runs
+ * each handler in one, so a handler that fails leaves no row. Without a store it is `(run) => run()`. A kernel sees
+ * for itself whether `run` threw, so a unit that takes back its rows and does not throw on leaves the handler as
+ * failed as one that does; a unit that throws by itself, or returns without calling `run`, fails the handler too.
+ * `run` runs the handler on its first call alone: a second call throws and fails the handler, and a call after the
+ * unit has returned throws and runs nothing. A store that retries a transaction calls its unit afresh, from a new
+ * step. Units nest: an exit runs in one inside the unit of the handler whose change left its state, and what the
+ * outer takes back includes what the inner kept.
  */
 export type Unit = <T>(run: () => T) => T
 

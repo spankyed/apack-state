@@ -1169,12 +1169,20 @@ const run = (
   }
   const moves = w.cfg.running[record.ref]?.moves
   // What the handler threw is caught here as well as through the unit, so a unit that keeps it is not believed, and
-  // nor is one that returns without running the handler at all
+  // nor is one that runs the handler other than once while it runs
   const thrown: { error?: unknown } = {}
   let threw = false
   let ran = false
+  let returned = false
   try {
     w.unit(() => {
+      // A call after the unit has returned is outside every step, and runs nothing
+      if (returned) throw new Error('the store’s unit ran the handler after it had returned')
+      if (ran) {
+        threw = true
+        thrown.error = new Error('the store’s unit ran the handler twice')
+        throw thrown.error
+      }
       ran = true
       try {
         body()
@@ -1188,6 +1196,7 @@ const run = (
     if (!threw) thrown.error = error
     threw = true
   }
+  returned = true
   if (!ran && !threw) {
     thrown.error = new Error('the store’s unit returned without running the handler')
     threw = true
@@ -1437,9 +1446,13 @@ const spent = (w: Working): boolean => w.count >= w.cfg.limits.budget
 /** The step is halted with more to handle: a defect, and what it had queued is dropped, so nothing halts it again. */
 const halt = (w: Working): void => {
   w.halted = true
-  defect(w, `the step ran ${w.cfg.limits.budget} handlers, which is its budget, and was halted with more to handle`, {
-    inStep: true,
-  })
+  defect(
+    w,
+    `the step ran ${w.count} handlers, and its budget is ${w.cfg.limits.budget}, so it was halted with more to handle`,
+    {
+      inStep: true,
+    },
+  )
   for (const { ref, item } of w.queue.slice(w.head)) {
     if (item.kind === 'ask') answer(w, item.from, failure('failed', `the step ${item.name} waited in was halted`))
     else
@@ -2455,7 +2468,6 @@ const snapshot = (config: Config): Readonly<Record<string, Value>> => {
   return Object.freeze(all)
 }
 
-/** The reference kernel. */
 /** How much a value keeps: each field of each plain object and each place of each list it reaches, once. */
 const sizeOf = (value: unknown, seen: Set<object>): number => {
   if (value === null || typeof value !== 'object' || seen.has(value) || defined(value) || !plain(value)) return 0
@@ -2469,6 +2481,7 @@ const sizeOf = (value: unknown, seen: Set<object>): number => {
   return size
 }
 
+/** The reference kernel. */
 export const reference: Kernel = {
   gate,
   create,

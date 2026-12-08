@@ -544,7 +544,7 @@ export const step: readonly Case[] = [
 
   // holds: step.runaway-halts
   {
-    name: 'the exits a move runs count against the budget, which is looked at only before a handler is begun',
+    name: 'the budget is looked at before each handler a step begins, and the exits a move runs count against it whole',
     run: (kernel) => {
       const ran: string[] = []
       const cleanup = (name: string) => () => void ran.push(name)
@@ -561,7 +561,6 @@ export const step: readonly Case[] = [
         },
         states: {
           a: {
-            exit: cleanup('exit'),
             setup: ({ onExit }) => {
               onExit(cleanup('one'))
               onExit(cleanup('two'))
@@ -575,17 +574,22 @@ export const step: readonly Case[] = [
       b.start('s', state)
       const moved = b.event('s', 'GO')
       equal(
-        [logOf(moved)?.status, logOf(moved)?.handled.length, ran, b.read('s')?.at],
-        ['committed', 5, ['exit', 'three', 'two', 'one'], 'b'],
-        'a move past the budget is not halted partway: each exit of what it leaves runs, as a handler',
+        [logOf(moved)?.status, logOf(moved)?.handled.length, ran, b.read('s')?.at, of(moved, 'defect')],
+        ['committed', 4, ['three', 'two', 'one'], 'b', []],
+        'three onExits under a budget of 3: the move is not halted partway, and runs each of them whole, as a handler',
       )
       b.event('s', 'BACK')
       ran.length = 0
       const loud = b.event('s', 'LOUD')
       equal(
-        [logOf(loud)?.status, ran, of(loud, 'defect').length],
-        ['halted', ['exit', 'three', 'two', 'one'], 1],
-        'and once they have spent it, what the move said is not begun',
+        [logOf(loud)?.status, logOf(loud)?.handled.length, ran, of(loud, 'defect').map((one) => one.message)],
+        [
+          'halted',
+          4,
+          ['three', 'two', 'one'],
+          ['the step ran 4 handlers, and its budget is 3, so it was halted with more to handle'],
+        ],
+        'and once they have spent it, what the move said is not begun, and the defect counts what ran',
       )
     },
   },
