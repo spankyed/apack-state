@@ -1206,7 +1206,7 @@ export const reloadedByName = [
     { REFRESH: { args: {}; answer: undefined } }
   >()({
     data: { ids: [] },
-    setup: ({ reload }) => (reload('status'), reload('itemA'), reload('itemA', 'k1'), undefined),
+    entered: ({ reload }) => (reload('status'), reload('itemA'), reload('itemA', 'k1'), undefined),
     on: {
       UNION: ({ singleName, eachName }, { reload }) => (reload(singleName), reload(eachName), reload(eachName, 'k1')),
     },

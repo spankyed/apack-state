@@ -158,7 +158,7 @@ export const reading = [
 export const exiting = [
   define({
     ...base,
-    setup: ({ onExit }) => {
+    entered: ({ onExit }) => {
       onExit(({ tell }) => {
         tell({ peer: 'window' }, { type: 'GONE' })
       })
@@ -195,7 +195,7 @@ export const exiting = [
 export const notWaiting = [
   define({
     ...base,
-    setup: (scope) => {
+    entered: (scope) => {
       // @ts-expect-error a step does not wait, so it is given no ask: work asks
       void scope.ask
       // @ts-expect-error nor a sleep: a timer is set and its expiry is a step

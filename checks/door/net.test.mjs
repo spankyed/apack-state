@@ -33,7 +33,7 @@ for (const [name, kernel] of kernels) {
     const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
     const all = define({
       data: { n: 0 },
-      setup: at('setup', 0),
+      entered: at('entered', 0),
       on: {
         GO: at('on', 1),
         RAISE: (_event, { raise }) => raise({ type: 'INNER' }),
@@ -62,7 +62,7 @@ for (const [name, kernel] of kernels) {
       initial: 'out',
       states: {
         out: {},
-        in: { setup: at('inner setup', 0), write: (write) => write({ work, done: at('write done', 1) }) },
+        in: { entered: at('inner entered', 0), write: (write) => write({ work, done: at('write done', 1) }) },
       },
     })
     const log = state()({
@@ -94,7 +94,7 @@ for (const [name, kernel] of kernels) {
     b.event('pack/all', 'KID')
 
     const every = [
-      'setup',
+      'entered',
       'on',
       'internal',
       'expired',
@@ -108,7 +108,7 @@ for (const [name, kernel] of kernels) {
       'load progress',
       'load done',
       'updated',
-      'inner setup',
+      'inner entered',
       'write done',
     ]
     equal(b.read('pack/log')?.data.from, every, 'each told the state the name resolves to, from where it is')

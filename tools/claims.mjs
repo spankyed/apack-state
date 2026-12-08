@@ -239,7 +239,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.no-waiting',
-    says: 'A step’s scope, a handler’s, a `setup`’s and an exit’s, has no `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`: a step does not wait, so nothing in it could use one before the step has left. What waits is work, whose own signal is aborted when what launched it is dropped and when its system closes.',
+    says: 'A step’s scope, a handler’s, an `entered`’s and an exit’s, has no `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`: a step does not wait, so nothing in it could use one before the step has left. What waits is work, whose own signal is aborted when what launched it is dropped and when its system closes.',
     from: 'core-kernel parity, item 15',
     needs: TYPES,
   },
@@ -1066,6 +1066,12 @@ export const CLAIMS = [
     needs: { ...TYPES, exemplar: 2, real: 1 },
   },
   {
+    id: 'door.effect-sends',
+    says: 'An `effect` tells and reports as a handler of its state does: whom it tells is named as a handler names it, resolved in a net, and what it tells and reports is typed as a handler’s is. Each is sent through its state, in a step of its own, as what it raises is handled: one sent once the state is left reaches nobody, and is no defect. What it sends with is the door’s: a state that handles it is refused, and what is sent from outside under it is not it.',
+    from: `${API}, effect`,
+    needs: { ...TYPES, real: 5 },
+  },
+  {
     id: 'door.work-defers',
     says: 'Work is given `defer(fn)`: what it defers runs last first, and once, when the work ends or is dropped, whichever is first, and `defer` gives a way to take it back. A cleanup that throws fails the work, once every other has run; one that throws as the work is dropped, when nothing hears how it ends, is reported as a defect of its state.',
     from: `${API}, work`,
@@ -1073,7 +1079,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.entered-steps',
-    says: '`entered` is a step of its state’s own, run once the step that entered the state has handled what it had. It may change the state’s fields and move. It runs on every entry, and not for a state left before its turn came. `setup` moves nowhere.',
+    says: '`entered` runs as its state is entered, inside the move that enters it, on every entry: it is the contract’s `setup`, and what it gives is a change, which may be an edit of a draft. It gives no function: the compiler refuses one, saying that what is undone as the state is left is given by its `effect`, and one given as it runs fails the step that entered the state. A state has no `setup`: the compiler refuses one, and the door refuses one as the definition is made, each naming `entered` and `effect`.',
     from: `${API}, setup`,
     needs: { ...TYPES, exemplar: 2 },
   },
@@ -1129,13 +1135,13 @@ export const CLAIMS = [
   },
   {
     id: 'graph.runs-read',
-    says: 'A function read where it is written, a handler, an answer and what it awaits, a builder, a `setup`, an `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
+    says: 'A function read where it is written, a handler, an answer and what it awaits, a builder, an `entered`, an `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.complete-names-every-move',
-    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, a `setup`, which the door refuses, read as the `entered` it is, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1153,7 +1159,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.reaches',
-    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. An `effect` moves nothing, and what it raises is its state’s own. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. An `effect` moves nothing: what it raises is its state’s own, whom it tells it reaches, and what it reports is reported, as for a handler of its state. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
     from: GRAPH,
     needs: ANALYSED,
   },

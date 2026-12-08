@@ -42,7 +42,7 @@ export const synchronous = [
   define({
     ...base,
     // @ts-expect-error what a state does as it is entered is done when it returns
-    setup: async () => {},
+    entered: async () => {},
   }),
   define({
     ...base,
@@ -581,7 +581,7 @@ type Ready = { type: 'READY'; id: string }
 type KidShape = { data: { n: number }; given: { id: string }; reports: Ready }
 const kid = state<KidShape>()({
   data: { n: 0, id: given },
-  setup: ({ report, data }) => void report({ type: 'READY', id: data.id }),
+  entered: ({ report, data }) => void report({ type: 'READY', id: data.id }),
 })
 const quiet = state<{ data: { n: number } }>()({ data: { n: 0 } })
 class Fields {
@@ -842,11 +842,11 @@ export const declared = [
   state<KidShape>()({
     data: { n: 0, id: given },
     // @ts-expect-error a state reports what its shape says it reports
-    setup: ({ report }) => void report({ type: 'OTHER' }),
+    entered: ({ report }) => void report({ type: 'OTHER' }),
   }),
   state<{ data: { n: number } }>()({
     data: { n: 0 },
     // @ts-expect-error and one whose shape names nothing reports nothing
-    setup: ({ report }) => void report({ type: 'READY', id: 'a' }),
+    entered: ({ report }) => void report({ type: 'READY', id: 'a' }),
   }),
 ]

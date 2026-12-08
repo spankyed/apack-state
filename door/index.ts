@@ -995,6 +995,10 @@ export interface EffectScope<R, H extends string, E extends AnyEvent, I extends 
   readonly signal: Dropped
   /** Hands the state an event, handled in a step of its own, for as long as the state is active. */
   readonly raise: (event: Read<E | I>) => void
+  /** Tells as a handler of the state tells, in a step of its own, for as long as the state is active. */
+  readonly tell: Tell<NetOf<R>>
+  /** Reports to the state that started this one, in a step of its own, for as long as the state is active. */
+  readonly report: (event: Read<Reported<R>>) => void
   /** What to undo as the state is left. */
   readonly onExit: (cleanup: () => unknown) => void
   /** What to undo as the state is left, with a way to take it back. */
@@ -1108,6 +1112,25 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
         readonly [K in keyof StartsOf<S>]: BuiltStart<StartsOf<S>[K]>
       }
     }
+
+/** Why a state has no `setup`. */
+type NoSetup =
+  'a state has no setup: what it does as it is entered is its entered, and what it holds outside its effect'
+/** Why an `entered` gives no function. */
+type NoEnteredCleanup = 'an entered gives no function: what is undone as the state is left is given by its effect'
+/** A function, which an `entered` may be written to give, so that what refuses it can say why. */
+type Undone = (this: void, ...given: never[]) => unknown
+/** Refuses, on `D` and each state under it, an `entered` that gives a function, where what it gives is known. */
+type EnteredUndoesNothing<D> = (D extends { readonly entered: (...given: never) => infer G }
+  ? 0 extends 1 & G
+    ? unknown
+    : [Extract<G, Undone>] extends [never]
+      ? unknown
+      : { readonly entered: Refused<NoEnteredCleanup> }
+  : unknown) &
+  (D extends { readonly states: infer T }
+    ? { readonly states: { readonly [K in keyof T]: EnteredUndoesNothing<T[K]> } }
+    : unknown)
 
 /**
  * What refuses a definition `D` that starts a state its shape `S` does not say it starts, at the `starts` that does,
@@ -1687,16 +1710,21 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
       this: void,
       follow: [NetOf<R>] extends [never] ? FollowBuilder<R, H, E, I> : NetFollowBuilder<R, H, E, I, NetOf<R>['views']>,
     ) => Readonly<Record<string, Built<'follow'>>>
-    readonly setup?: (this: void, scope: Scope<R, H, E, I>) => undefined
+    /** A state has no `setup`: what it does as it is entered is its `entered`, and what it holds outside its `effect`. */
+    readonly setup?: Refused<NoSetup>
     /**
-     * A step of its own, run once the step that entered the state has handled what it had: it may change the data
-     * and move, as any handler may. Where the state has been left by then, it does not run.
+     * Run as the state is entered, inside the move that enters it, before the states inside it are entered. It may
+     * raise, tell, arm and call, and give a change: one of the fields alone is made at once, and a move once the move
+     * that entered the state has entered everything, the outermost state's first, and not where a move made so before
+     * it has left the state. A move it gives counts against the step's budget. What it gives is no function: what is
+     * undone as the state is left is given by its `effect`.
      */
-    readonly entered?: Step<R, H, E, I>
+    readonly entered?: (this: void, scope: Scope<R, H, E, I>) => Next<R, H> | void | Undone
     /**
      * What the state does outside while it is active: run once the step that entered it has left, with the data it
-     * was entered with, a way to raise an event of its own, a signal, and ways to say what to undo as it is left,
-     * which is done last first, the function the effect gives first of all.
+     * was entered with, ways to raise an event of its own and to tell and report as a handler does, each handled in
+     * a step of its own, a signal, and ways to say what to undo as it is left, which is done last first, the function
+     * the effect gives first of all.
      */
     readonly effect?: (this: void, scope: EffectScope<R, H, E, I>) => (() => unknown) | undefined
     /** A step run as the state is left, in the step that leaves it: it gives nothing back and waits for nothing. */
@@ -1979,7 +2007,9 @@ const byKind = (def: Def): Def => {
  */
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  <D extends Typed<S, '', S, E, A, I>>(def: D & OnlyStarts<D, S> & Unshadowed<S>): State<S, E, A> =>
+  <D extends Typed<S, '', S, E, A, I>>(
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & EnteredUndoesNothing<D>,
+  ): State<S, E, A> =>
     define(byKind(forms(plain(def as Table)))) as State<S, E, A>
 
 // ---- A definition that says what it can reach ----
@@ -2144,7 +2174,9 @@ export const stateIn =
     ...options: [keyof PeersOf<N>] extends [never] ? [options?: NetOptions<N>] : [options: NetOptions<N>]
   ) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(def: D & OnlyStarts<D, S> & Unshadowed<S>): State<S, E, A> => {
+  <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & EnteredUndoesNothing<D>,
+  ): State<S, E, A> => {
     const [given] = options
     const made = byKind(forms(plain(def as Table)))
     // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none

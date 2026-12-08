@@ -218,7 +218,7 @@ export const panel = state<PanelShape, { type: 'GO' } | { type: 'STOP' }>()({
     },
   ],
   [
-    'inspects setup at root and in substates, recording reaches with findings: none',
+    'inspects entered at root and in substates, recording reaches with findings: none',
     () => {
       const work = mkdtempSync(join(tmpdir(), 'apack-graph-setup-'))
       try {
@@ -240,7 +240,7 @@ type WatcherShape = {
 export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' }>()({
   initial: 'active',
   arms: ({ single }) => ({ idle: single({ after: 10, expired: () => {} }) }),
-  setup({ tell }) {
+  entered({ tell }) {
     tell('svc', { type: 'PING' })
     return undefined
   },
@@ -250,7 +250,7 @@ export const watcher = state<WatcherShape, { type: 'PAUSE' } | { type: 'RESUME' 
   },
   states: {
     active: {
-      setup: (scope) => {
+      entered: (scope) => {
         scope.tell({ peer: 'audit' }, { type: 'LOG' })
         scope.arm('idle')
         return undefined
@@ -835,7 +835,7 @@ export const byWrite = state<Three, never>()({
 })
 export const bySetup = state<Three, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
-  states: { live: {}, dead: { setup: ({ arm }) => { arm('t'); return undefined } }, beyond: {} },
+  states: { live: {}, dead: { entered: ({ arm }) => { arm('t'); return undefined } }, beyond: {} },
 })
 export const byAcquired = state<Three, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
@@ -925,7 +925,7 @@ export const byWrite = state<Two, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { write: (write) => write({ work: async () => 1, done: (_, { arm }) => { arm('t'); return { at: 'beyond' } } }) }, beyond: {} },
 })
-export const bySetup = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }), setup: ({ arm }) => { arm('t'); return undefined } })
+export const bySetup = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }), entered: ({ arm }) => { arm('t'); return undefined } })
 export const byAcquired = state<Two, never>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
   states: { live: { holds: (hold) => ({ h: hold({ acquire: async () => 1, release: () => undefined, acquired: ({ arm }) => { arm('t'); return { at: 'beyond' } } }) }) }, beyond: {} },
@@ -967,7 +967,7 @@ export const chain = state<Chain, { type: 'GO' }>()({
   arms: ({ single }) => ({ first: single({ after: 100, expired: () => ({ at: 'b' }) }) }),
   states: {
     d: {},
-    c: { arms: ({ single }) => ({ third: single({ after: 100, expired: () => ({ at: 'd' }) }) }), setup: ({ arm }) => { arm('third'); return undefined } },
+    c: { arms: ({ single }) => ({ third: single({ after: 100, expired: () => ({ at: 'd' }) }) }), entered: ({ arm }) => { arm('third'); return undefined } },
     b: { arms: ({ single }) => ({ second: single({ after: 100, expired: () => ({ at: 'c' }) }) }), on: { GO: (_, { arm }) => { arm('second') } } },
     a: { on: { GO: ${first} } },
   },
@@ -1257,7 +1257,7 @@ export const exits = state<Exits, { type: 'GO' } | { type: 'TWO' } | { type: 'BA
     },
     s2: {
       calls: ({ single }) => ({ y: single({ work: async () => 1, done: () => ({ at: 'got2' }) }) }),
-      setup: ({ onExit }) => { onExit(({ call }) => { call('y') }) },
+      entered: ({ onExit }) => { onExit(({ call }) => { call('y') }) },
     },
     got: {},
     gotR: {},
@@ -1381,7 +1381,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
       deepStrictEqual(
         read(
           exitIn(
-            "states: { s: { setup: ({ onExit }) => { onExit(({ call }) => { call('x') }) } }, t: {} },",
+            "states: { s: { entered: ({ onExit }) => { onExit(({ call }) => { call('x') }) } }, t: {} },",
             leaves,
             '{}',
             "{ type: 'BACK' }",
@@ -1503,7 +1503,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
       deepStrictEqual(
         read(
           exitIn(
-            "states: { s: { setup: ({ onExit }) => { onExit(({ call }) => { call('x') }) }, on: { NEXT: () => ({ at: 'p.t' }) } }, t: {} },",
+            "states: { s: { entered: ({ onExit }) => { onExit(({ call }) => { call('x') }) }, on: { NEXT: () => ({ at: 'p.t' }) } }, t: {} },",
             "BACK: () => ({ at: 'idle' })",
             enters,
             "{ type: 'BACK' } | { type: 'NEXT' }",
@@ -1718,10 +1718,10 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
   ],
   // holds: graph.dead-is-said
   [
-    "what a `setup` arms or calls, where its state's `entered` leaves the state that declares it on every run, or what it always raises is taken by a handler that does, and what an `entered` does where what it raises is, is begun and said for the budget, which may halt the step before the `entered` or what is raised runs; where the `entered` stays, it is begun, and where it may do either, begun and said",
+    'what an `entered` arms or calls, where the move it gives leaves the state that declares it on every run and no `entered` around it may move first, is never made; where what it always raises is taken by a handler that leaves, it is begun and said for the budget, which may halt the step before that is taken; where its move stays, it is begun, and where it may do either, or an `entered` around it may move first, begun and said',
     () => {
-      const entered = (s: string): [readonly string[], readonly string[], string[], boolean] => {
-        const [g] = graphsIn(inS("{ type: 'AWAY' }", s))
+      const entered = (s: string, inner?: string): [readonly string[], readonly string[], string[], boolean] => {
+        const [g] = graphsIn(inS("{ type: 'AWAY' }", s, inner))
         return [
           g!.calls,
           g!.arms.map((timer) => timer.name),
@@ -1738,42 +1738,38 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
         ],
         false,
       ]
-      deepStrictEqual(
-        entered("setup: ({ call, arm }) => { call('x'); arm('t') },\n      entered: () => ({ at: 'idle' }),"),
-        halted('setup'),
-      )
+      // The move it gives is made inside the move that entered it, and is not halted partway
+      deepStrictEqual(entered("entered: ({ call, arm }) => (call('x'), arm('t'), { at: 'idle' as const }),"), [
+        [],
+        [],
+        ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'],
+        true,
+      ])
       deepStrictEqual(
         entered(
           "entered: ({ call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) },\n      on: { AWAY: () => ({ at: 'idle' }) },",
         ),
         halted('entered'),
       )
-      // What a `setup` raises on every run is taken as its `entered` is: by a handler that leaves, once it has run.
-      deepStrictEqual(
-        entered(
-          "setup: ({ call, arm, raise }) => { call('x'); arm('t'); raise({ type: 'AWAY' }) },\n      on: { AWAY: () => ({ at: 'idle' }) },",
-        ),
-        halted('setup'),
-      )
-      deepStrictEqual(entered("setup: ({ call }) => { call('x') },\n      entered: () => ({ at: 's.b' }),"), [
+      deepStrictEqual(entered("entered: ({ call }) => (call('x'), { at: 's.b' as const }),"), [
         ['x in s: work, single'],
         [],
         ['nothing arms t in s, so nothing enters late'],
         true,
       ])
+      const said = (by: string): string =>
+        `could not statically read whether entered in ${by} leaves s where it calls x, which s declares: leaving it takes x back`
+      deepStrictEqual(
+        entered("entered: ({ call, data }) => (call('x'), data.k ? { at: 'idle' as const } : undefined),"),
+        [['x in s: work, single'], [], ['nothing arms t in s, so nothing enters late', said('s')], false],
+      )
+      // Where one around it moves first and leaves its state, the move it gives is not made
       deepStrictEqual(
         entered(
-          "setup: ({ call }) => { call('x') },\n      entered: ({ data }) => (data.k ? { at: 'idle' as const } : undefined),",
+          "entered: () => ({ at: 's.b' as const }),",
+          "{ a: { entered: ({ call }) => (call('x'), { at: 'idle' as const }) }, b: {} }",
         ),
-        [
-          ['x in s: work, single'],
-          [],
-          [
-            'nothing arms t in s, so nothing enters late',
-            'could not statically read whether the step in which setup in s calls x goes on to leave s, which declares it: leaving it takes x back',
-          ],
-          false,
-        ],
+        [['x in s: work, single'], [], ['nothing arms t in s, so nothing enters late', said('s.a')], false],
       )
     },
   ],
@@ -1814,16 +1810,16 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
           'EV',
           ['timer', 'launch', halt(1000)],
         ],
-        // The move into `s` raised a thousand before its `entered`, which leaves.
+        // The move into `s` raised a thousand before what its `entered` raises, which leaves.
         [
           program(
-            "{ type: 'F' }",
-            "setup: ({ arm, call }) => { arm('t'); call('x') },\n      entered: () => ({ at: 'got' }),\n      on: { F: () => {} },",
+            "{ type: 'F' } | { type: 'E' }",
+            "entered: ({ arm, call, raise }) => { arm('t'); call('x'); raise({ type: 'E' }) },\n      on: { E: () => ({ at: 'got' }), F: () => {} },",
             "{ on: { GO: (_, { raise }) => { for (let i = 0; i < 1000; i++) raise({ type: 'F' }); return { at: 's' } } } }",
           ),
           ['GO'],
           {},
-          'setup',
+          'entered',
           ['timer', 'launch', halt(1000)],
         ],
         // A budget of one handler halts the step before what it raised is taken.
@@ -1883,7 +1879,7 @@ export const g = state<T, { type: 'GO' } | ${events}>()({
       const kid = `
 const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: {} } }, { type: 'PING' }>()({
   initial: 'k',
-  setup: ({ report }) => { report({ type: 'HELLO' }) },
+  entered: ({ report }) => { report({ type: 'HELLO' }) },
   on: { PING: (_, { report }) => { report({ type: 'AWAY' }) } },
   states: { k: {} },
 })`
@@ -1921,7 +1917,7 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
             "{ a: { entered: () => ({ at: 'idle' }) }, b: {} }",
           ),
         ],
-        // `s.b` is entered, and its `entered` leaves, its `setup` raises what leaves, or its `setup` is not written
+        // `s.b` is entered, and its `entered` leaves, raises what leaves, or is not written
         // out; `s.a` is left, and its exit raises what leaves.
         ['IN', inS("{ type: 'IN' }", `on: { ${into} },`, "{ a: {}, b: { entered: () => ({ at: 'idle' }) } }")],
         [
@@ -1929,7 +1925,7 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
           inS(
             "{ type: 'IN' } | { type: 'AWAY' }",
             `on: { ${into}, ${away} },`,
-            "{ a: {}, b: { setup: ({ raise }) => { raise({ type: 'AWAY' }) } } }",
+            "{ a: {}, b: { entered: ({ raise }) => { raise({ type: 'AWAY' }) } } }",
           ),
         ],
         [
@@ -1937,7 +1933,7 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
           `const setupB = (scope: { raise: (event: { type: 'AWAY' }) => void }): void => { scope.raise({ type: 'AWAY' }) }\n${inS(
             "{ type: 'IN' } | { type: 'AWAY' }",
             `on: { ${into}, ${away} },`,
-            '{ a: {}, b: { setup: setupB } }',
+            '{ a: {}, b: { entered: setupB } }',
           )}`,
         ],
         [
@@ -1977,10 +1973,10 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
           )}`,
         ],
         [
-          'setup',
+          'entered',
           `${kid}\n${inS(
             "{ type: 'AWAY' } | { type: 'HELLO' }",
-            "setup: ({ call }) => { call('x') },\n      on: { HELLO: () => ({ at: 'idle' }) },",
+            "entered: ({ call }) => { call('x') },\n      on: { HELLO: () => ({ at: 'idle' }) },",
             '{ a: { starts: (start) => ({ kid: start({ state: kid }) }) }, b: {} }',
             reported,
           )}`,
@@ -1995,12 +1991,12 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
             reported,
           )}`,
         ],
-        // A `setup` tells a state machine started outside `s`, which reports what leaves.
+        // An `entered` tells a state machine started outside `s`, which reports what leaves.
         [
-          'setup',
+          'entered',
           `${kid}\n${inS(
             "{ type: 'AWAY' } | { type: 'HELLO' }",
-            "setup: ({ call, tell, child }) => { call('x'); tell(child('kid'), { type: 'PING' }) },",
+            "entered: ({ call, tell, child }) => { call('x'); tell(child('kid'), { type: 'PING' }) },",
             undefined,
             reported,
             away,
@@ -2008,10 +2004,10 @@ const kid = state<{ reports: { type: 'HELLO' } | { type: 'AWAY' }; states: { k: 
         ],
         // What leaves was raised before `s` was entered, by the move into it.
         [
-          'setup',
+          'entered',
           inS(
             "{ type: 'JUMP' } | { type: 'AWAY' }",
-            `setup: ({ call }) => { call('x') },\n      on: { ${away} },`,
+            `entered: ({ call }) => { call('x') },\n      on: { ${away} },`,
             undefined,
             'never',
             "JUMP: (_, { raise }) => { raise({ type: 'AWAY' }); return { at: 's' } }",
@@ -2125,8 +2121,8 @@ declare const callFor: (scope: { call: (...args: never[]) => void }) => void
 type Two = { calls: { a: 'single'; b: 'single' }; states: { idle: {}; s: {}; gotA: {}; gotB: {} } }
 ${two('named', 'exit: ({ call }) => { call(anyName, undefined as never) }')}
 ${two('handed', 'exit: ({ call }) => { callFor({ call }) }')}
-${two('onExitNamed', 'setup: ({ onExit }) => { onExit(({ call }) => { call(anyName, undefined as never) }) }')}
-${two('onExitHanded', 'setup: ({ onExit }) => { onExit(({ call }) => { callFor({ call }) }) }')}
+${two('onExitNamed', 'entered: ({ onExit }) => { onExit(({ call }) => { call(anyName, undefined as never) }) }')}
+${two('onExitHanded', 'entered: ({ onExit }) => { onExit(({ call }) => { callFor({ call }) }) }')}
 `)
       // An exit not read calls what a call by a name not read may, and arms nothing.
       const [notRead] = graphsIn(`

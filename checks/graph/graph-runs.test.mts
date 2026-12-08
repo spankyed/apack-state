@@ -1,5 +1,5 @@
 // What a run of a function the analyser reads where it is written can do, read from how it is written: a handler, an
-// answer and what it awaits once that settles, a `setup`, an `exit`, what a handler gives `onExit` and a function
+// answer and what it awaits once that settles, an `entered`, an `exit`, what a handler gives `onExit` and a function
 // `initial`. A `return` no run ends at makes no move, a statement no run reaches tells and arms nothing, and a branch
 // a condition's type decides is not taken is not read. Each handler is run on the kernel as well, which goes where the
 // graph says.
@@ -378,7 +378,7 @@ export const s = state<Shape>()({
   ],
   // holds: graph.runs-read
   [
-    'a statement no run reaches tells and arms nothing, in a handler, a setup, an exit and what a handler gives onExit',
+    'a statement no run reaches tells and arms nothing, in a handler, an entered, an exit and what a handler gives onExit',
     () => {
       const graph = only(`${BESIDE}
 type Net = {
@@ -390,7 +390,7 @@ type Shape = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 export const s = stateIn<Net>({ peers: { audit: true, far: true } })<Shape, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
-  setup: ({ tell }) => {
+  entered: ({ tell }) => {
     if (false) tell({ peer: 'far' }, { type: 'LOG' })
     while (0) tell({ peer: 'far' }, { type: 'LOG' })
     try {

@@ -230,12 +230,13 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
         return { holds: 'entries', options: groupsOf(index) }
       }
       // A key the door takes and the contract has not is a function the door writes as keys the contract has. It runs
-      // in a step where what it is handed can tell, as every step's scope can, and outside any step where it cannot.
+      // outside any step where what it is handed has a signal, as what waits has and no step's scope has, and in a step
+      // where it has none.
       const doorOnly = (key: string, type: TS.Type): unknown => {
         const handed = parameters(type)
         const at = handed.findIndex((each) => each.getProperty('raise'))
         if (at < 0) return fail(key, type)
-        return { holds: handed[at]!.getProperty('tell') ? 'step' : 'outside', scope: at }
+        return { holds: handed[at]!.getProperty('signal') ? 'outside' : 'step', scope: at }
       }
       const typed = declared('Typed', forms)
       const fromDoor = typed.getProperties().filter((key) => !def.getProperty(key.name))

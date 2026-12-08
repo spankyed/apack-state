@@ -6,7 +6,7 @@
 import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { state } from '../../door/index.ts'
+import { state, stateIn } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -247,7 +247,7 @@ for (const [name, kernel] of kernels) {
           b: {
             run: (run) => run({ work: did('run') }),
             holds: (hold) => ({ thing: hold({ acquire: did('acquire'), release: did('release') }) }),
-            setup: ({ raise }) => raise({ type: 'AWAY' }),
+            entered: ({ raise }) => raise({ type: 'AWAY' }),
             internal: { AWAY: () => ({ at: 'c' }) },
           },
           c: {},
@@ -318,6 +318,52 @@ for (const [name, kernel] of kernels) {
       [ran, timers],
       [[], []],
       'and no effect ran or was undone, no work ran, nothing was asked and no timer was set',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
+  // holds: door.effect-sends
+  test(`${name}: an effect tells a peer and reports to its starter, and nothing it sends once its state is left`, async (t) => {
+    const { sys, defects } = on(t, kernel)
+    const heard = []
+    sys.peer('pack/shell', (event) => void heard.push(`${event.type} ${event.path}`))
+    let send
+    const kid = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } })()({
+      data: { path: 'p' },
+      initial: 'open',
+      on: { CLOSE: () => ({ at: 'closed' }) },
+      states: {
+        open: {
+          effect: ({ data, tell, report }) => {
+            send = { tell, report }
+            tell('shell', { type: 'OPENED', path: data.path })
+            report({ type: 'READY', path: data.path })
+          },
+        },
+        closed: {},
+      },
+    })
+    const parent = sys.start(
+      'pack/parent',
+      state()({
+        data: { ready: [] },
+        starts: (start) => ({ kid: start({ state: kid }) }),
+        internal: { READY: (event, { data }) => ({ data: { ready: [...data.ready, event.path] } }) },
+      }),
+    )
+    await shownOnce(sys, parent, (read) => read?.data.ready.length === 1)
+    await sys.settled()
+    equal([heard, sys.read(parent).data.ready], [['OPENED p'], ['p']], 'the peer is told, and the starter reported to')
+    sys.send(sys.child(parent, 'kid'), { type: 'CLOSE' })
+    await sys.settled()
+    send.tell('shell', { type: 'OPENED', path: 'late' })
+    send.report({ type: 'READY', path: 'late' })
+    await sys.settled()
+    await sleep(20)
+    equal(
+      [heard, sys.read(parent).data.ready],
+      [['OPENED p'], ['p']],
+      'what it sends once its state is left reaches nobody',
     )
     equal(defects, [], 'with no defect')
   })

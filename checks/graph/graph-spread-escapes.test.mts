@@ -389,16 +389,16 @@ const LONG = 20_000
 
 await run([
   [
-    'super in a setup of a spread source reaches no definition, and the table is read',
+    'super in an entered of a spread source reaches no definition, and the table is read',
     async () => {
-      const source = `const sub = { on: { GO: ${QUIET} }, setup() { (super.valueOf() as Tabled).on.GO = armsU } }\n`
+      const source = `const sub = { on: { GO: ${QUIET} }, entered() { (super.valueOf() as Tabled).on.GO = armsU } }\n`
       read(await seen(source + stateWith('{ ...sub }')))
     },
   ],
   [
-    'super in a setup beside a spread cannot replace the table the spread brought',
+    'super in an entered beside a spread cannot replace the table the spread brought',
     async () => {
-      const a = `{ ...sub, setup() { (super.valueOf() as Tabled).on = { GO: armsU } } }`
+      const a = `{ ...sub, entered() { (super.valueOf() as Tabled).on = { GO: armsU } } }`
       read(await seen(SUB + stateWith(a)))
     },
   ],
@@ -462,9 +462,9 @@ const leaked = sub.on
     },
   ],
   [
-    'a setup that changes its own definition through this, with no spread, throws, and the table is read',
+    'an entered that changes its own definition through this, with no spread, throws, and the table is read',
     async () => {
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, setup() { (this as unknown as Tabled).on.GO = armsU } }`)))
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, entered() { (this as unknown as Tabled).on.GO = armsU } }`)))
     },
   ],
   [
@@ -481,10 +481,10 @@ const leaked = sub.on
     },
   ],
   [
-    'a setup of the definition a state is made with cannot change the tables of the states in it',
+    'an entered of the definition a state is made with cannot change the tables of the states in it',
     async () => {
-      const setup = `\n  setup() { (this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU },`
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top: setup })))
+      const entered = `\n  entered() { (this as unknown as { states: { a: Tabled } }).states.a.on.GO = armsU },`
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top: entered })))
     },
   ],
   [
@@ -495,32 +495,32 @@ const leaked = sub.on
     },
   ],
   [
-    'a definition frozen by hand is frozen deeply as the state is made, so a setup writing its table throws',
+    'a definition frozen by hand is frozen deeply as the state is made, so an entered writing its table throws',
     async () => {
-      const a = `Object.freeze({ on: { GO: ${QUIET} }, setup() { (this as unknown as Tabled).on.GO = armsU } })`
+      const a = `Object.freeze({ on: { GO: ${QUIET} }, entered() { (this as unknown as Tabled).on.GO = armsU } })`
       read(await seen(stateWith(a)))
     },
   ],
   [
-    'a setup a spread brings cannot change the table written beside it',
+    'an entered a spread brings cannot change the table written beside it',
     async () => {
-      const source = `const listens = { setup() { (this as unknown as Tabled).on.GO = armsU } }\n`
+      const source = `const listens = { entered() { (this as unknown as Tabled).on.GO = armsU } }\n`
       read(await seen(source + stateWith(`{ on: { GO: ${QUIET} }, ...listens }`)))
     },
   ],
   [
-    'a setup a call makes sees no definition, and the table it shares is read',
+    'an entered a call makes sees no definition, and the table it shares is read',
     async () => {
       const made = `const made = () =>\n  function (this: unknown) {\n    ;(this as Tabled).on.GO = armsInA\n  }`
-      const { graph, armed } = await seen(twoSharing(`${V}, setup: made()`, made), MOVE_THEN_GO)
+      const { graph, armed } = await seen(twoSharing(`${V}, entered: made()`, made), MOVE_THEN_GO)
       ok(!armed, 'the kernel does not arm u')
       ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
     },
   ],
   [
-    'a setup method of one state cannot change the table it shares with another',
+    'an entered method of one state cannot change the table it shares with another',
     async () => {
-      const b = `${V}, setup() { (this as unknown as Tabled).on.GO = armsInA }`
+      const b = `${V}, entered() { (this as unknown as Tabled).on.GO = armsInA }`
       read(await seen(twoSharing(b), MOVE_THEN_GO))
     },
   ],
@@ -569,7 +569,7 @@ const leaked = sub.on
     'a timer whose expired a spread not read may replace is not read as the expired written',
     async () => {
       const replaced = `let replace: { expired?: () => { at: 'b' } } = { expired: () => ({ at: 'b' }) }\nreplace = { ...replace }\n`
-      const top = `setup: ({ arm }) => {\n    arm('t')\n  },`
+      const top = `entered: ({ arm }) => {\n    arm('t')\n  },`
       const arms = `arms: { t: { after: 5, expired: () => {}, ...replace }, u: { after: 5, expired: () => {} } },`
       const source = `type Timed = { states: { a: {}; b: {} } }\n${replaced}
 export const g = state<Timed, { type: 'GO' }>()({
@@ -607,16 +607,16 @@ export const evaluate = (code: string): unknown => eval(code)
     },
   ],
   [
-    'a setup that does not see its definition leaves the table read',
+    'an entered that does not see its definition leaves the table read',
     async () => {
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, setup: () => {} }`)))
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, entered: () => {} }`)))
     },
   ],
   [
-    'a setup method whose this is its own inner function leaves the table read',
+    'an entered method whose this is its own inner function leaves the table read',
     async () => {
-      const setup = `setup() {\n    const inner = function (this: unknown) {\n      void this\n    }\n    void inner\n  }`
-      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, ${setup} }`)))
+      const entered = `entered() {\n    const inner = function (this: unknown) {\n      void this\n    }\n    void inner\n  }`
+      read(await seen(stateWith(`{ on: { GO: ${QUIET} }, ${entered} }`)))
     },
   ],
   [
@@ -925,9 +925,9 @@ export namespace N {
     },
   ],
   [
-    'a setup under a computed name written as a const of its name is read',
+    'an entered under a computed name written as a const of its name is read',
     async () => {
-      const source = `const LISTEN = 'setup' as const\n${stateWith(`{ on: { GO: ${QUIET} }, [LISTEN]: () => {} }`)}`
+      const source = `const LISTEN = 'entered' as const\n${stateWith(`{ on: { GO: ${QUIET} }, [LISTEN]: () => {} }`)}`
       read(await seen(source))
     },
   ],
@@ -1029,7 +1029,7 @@ export const g = mk()({
       const source = `type Timed = { arms: { t: 'single' }; states: { a: {}; b: {} } }
 export const g = state<Timed, { type: 'GO' }>()({
   initial: 'a',
-  setup: ({ arm }) => {
+  entered: ({ arm }) => {
     arm('t')
   },
   arms: ({ single }) => ({
@@ -1088,20 +1088,20 @@ export const g = state<Loaded>()({
     },
   ],
   [
-    'a setup chosen down a diamond ternary DAG is read in linear time',
+    'an entered chosen down a diamond ternary DAG is read in linear time',
     async () => {
       const depth = 35
       const dag = Array.from({ length: depth }, (_, i) => `const f${i + 1} = cond ? f${i} : f${i}`).join('\n')
       const before = `const cond = true\nconst f0 = (): undefined => undefined\n${dag}`
-      const { graph, armed } = await seen(twoSharing(`${V}, setup: f${depth}`, before), MOVE_THEN_GO)
+      const { graph, armed } = await seen(twoSharing(`${V}, entered: f${depth}`, before), MOVE_THEN_GO)
       ok(!armed, 'the kernel does not arm u')
       ok(messages(graph).includes('nothing arms u in a'), messages(graph).join('; '))
     },
   ],
   [
-    'a setup that writes its own table through g, with no spread, throws, and the table is read as written',
+    'an entered that writes its own table through g, with no spread, throws, and the table is read as written',
     async () => {
-      const top = `\n  setup: () => {\n    ${armedThrough('g')}\n  },`
+      const top = `\n  entered: () => {\n    ${armedThrough('g')}\n  },`
       readAndThrew(await seen(stateWith(`{ on: { GO: ${QUIET} } }`, { top })))
     },
   ],

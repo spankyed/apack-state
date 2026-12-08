@@ -948,6 +948,8 @@ const argsOf = (
 /** A move a `setup` gave, made once everything its move enters has been entered: by the state it was entered as. */
 interface SetupMove {
   readonly entry: number
+  /** The state whose `setup` gave it, by its path. */
+  readonly path: string
   readonly where: string
   readonly change: Taken
 }
@@ -1045,7 +1047,7 @@ const enter = (w: Working, ref: string, depth: number): SetupMove | undefined =>
   const change = changeOf(within(w, ref, depth, (scope) => setup(scope)))
   if (change === undefined) return undefined
   if (change.at === undefined) return void make(w, ref, change)
-  return { entry, where, change }
+  return { entry, path: r.path.slice(0, depth).join('.'), where, change }
 }
 
 /**
@@ -1125,7 +1127,7 @@ const place = (
     if (move !== undefined) moved.push(move)
   }
   // What each `setup` moved to, once every state is entered, the outermost first: one an earlier move left is not made
-  for (const { entry, where, change } of moved) {
+  for (const { entry, path, where, change } of moved) {
     if (!current(w, r.ref).entered.includes(entry)) {
       w.out.push({
         kind: 'trace',
@@ -1141,6 +1143,9 @@ const place = (
     }
     w.setupMoves++
     w.count++
+    // Logged as an exit is, by the state whose setup gave it, before what making it enters gives: a move that fails
+    // fails the handler that made it, which takes this back with the rest
+    w.handled.push({ ref: r.ref, kind: 'setup', name: path, outcome: 'ok' })
     make(w, r.ref, change)
   }
 }

@@ -748,8 +748,22 @@ export type Input = {
 
 export interface Handled {
   readonly ref: string
-  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired' | 'updated' | 'exit'
-  /** The event's type, the ask's name, or what was declared, an exit's state by its path: never a payload. */
+  readonly kind:
+    | 'start'
+    | 'stop'
+    | 'event'
+    | 'ask'
+    | 'done'
+    | 'progress'
+    | 'expired'
+    | 'acquired'
+    | 'updated'
+    | 'exit'
+    | 'setup'
+  /**
+   * The event's type, the ask's name, or what was declared; an exit's state by its path, and for a move a `setup` gave,
+   * made once the states were entered, that state by its path: never a payload.
+   */
   readonly name: string
   readonly outcome: 'ok' | 'refused' | 'threw'
   /** Where an event a handler raised, told or reported is handled: the place in `handled` of that handler. */

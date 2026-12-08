@@ -317,7 +317,7 @@ export const reloading = [
   state<Reloads, Reload, Refresh, { type: 'TICK' }>()({
     data: { keys: [] },
     initial: 'on',
-    setup: ({ reload }) => (reload('read'), undefined),
+    entered: ({ reload }) => (reload('read'), undefined),
     on: { RELOAD: (_event, { reload }) => (reload('read'), reload('each', 'k1'), undefined) },
     internal: { TICK: (_event, { reload }) => void reload('read') },
     answers: (answer) => ({

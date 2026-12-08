@@ -146,8 +146,6 @@ interface Site {
 }
 
 const timerKey = (within: string, name: string): string => `${within}\n${name}`
-/** The event an `entered` is the handler of, which the state at `path` raises once its `setup` has run (`door/forms.ts`). */
-const enteredEvent = (path: string): string => `@apackdev/state/entered ${path}`
 /** The state a timer's or a call's key says declares it. */
 const withinOf = (key: string): string => key.slice(0, key.indexOf('\n'))
 /** Whether `outer` is `inner` or a state around it. The state everything is in is around every state. */
@@ -637,7 +635,7 @@ const analyseState = (
     }
     return found
   }
-  /** What a state takes, hears and does while it is the case: its tables, `run`, `setup`, and what its calls, reads and views come back to. */
+  /** What a state takes, hears and does while it is the case: its tables, `run`, `entered`, and what its calls, reads and views come back to. */
   const handlersIn = (path: string): Site => siteAt(`in\n${path}`, { state: path })
   const expiredOf = (key: string): Site =>
     siteAt(`expired\n${key}`, { state: key.slice(0, key.indexOf('\n')), timer: key })
@@ -732,20 +730,20 @@ const analyseState = (
       stays?: boolean
     }
   >()
-  /** Each `setup` written, by the state it is of. */
+  /** Each `entered` written, by the state it is of: it runs inside the move that enters it. */
   const setupOf = new Map<TS.Node, string>()
   /** Each `exit` written. */
   const exitOf = new Set<TS.Node>()
-  /** What each handler, `setup` and `exit` written raises, and whether every run of it that does not throw does. */
+  /** What each handler, `entered` and `exit` written raises, and whether every run of it that does not throw does. */
   const raisedBy = new Map<TS.Node, Array<{ readonly type: string; readonly always: boolean }>>()
-  /** What is raised as each state is entered or left: by its `setup`, its `exit` and what is given its `onExit`. */
+  /** What is raised as each state is entered or left: by its `entered`, its `exit` and what is given its `onExit`. */
   const raisedInMoves = new Map<string, Set<string>>()
   const raisesInMoves = (path: string): Set<string> => {
     let found = raisedInMoves.get(path)
     if (!found) raisedInMoves.set(path, (found = new Set()))
     return found
   }
-  /** The handlers, `setup`s and `exit`s that tell or ask a state machine they started, which may answer in the step. */
+  /** The handlers, `entered`s and `exit`s that tell or ask a state machine they started, which may answer in the step. */
   const tellsOwn = new Set<TS.Node>()
   /** The states an `on` or `internal` table of which may take events it does not name. */
   const openTables = new Set<string>()
@@ -774,7 +772,7 @@ const analyseState = (
     if (!ts.isExpressionStatement(statement) || statement.parent !== fn.body) return false
     return !fn.body.statements.slice(0, fn.body.statements.indexOf(statement)).some(mayReturn)
   }
-  /** A `raise` of `type` written at `at`, in the handler, `setup` or `exit` being scanned. */
+  /** A `raise` of `type` written at `at`, in the handler, `entered` or `exit` being scanned. */
   const noteRaise = (at: Site, type: string, call: TS.Node): void => {
     if (at.leaves !== undefined) raisesInMoves(at.leaves).add(type)
     if (!scanning) return
@@ -800,14 +798,15 @@ const analyseState = (
     })
   }
   /**
-   * Makes what each handler, `setup`, `exit` and what is given `onExit` arms and calls, by whether the step it runs in
-   * leaves the state that declares the timer or the call. A step takes back what it began in a state it leaves, by any
-   * route (`step.withdraws-what-it-ends`): the handler's own move; the moves out of the state an `exit` runs as it is
-   * left; what is raised, by it or by a handler of what it raised, and taken in the same step; and a state's `entered`,
-   * raised once its `setup` has run. Only the first two cannot be halted: a move is made whole, its exits with it,
-   * while what a step queued is taken only until its budget halts it, which keeps what it ran. So what every run
-   * takes back by its own move, or by the move that leaves an exit's state, is not begun. What every run takes back by
-   * what it queued is begun and said uncertain for the budget. What some run may take back, by any route, by what a
+   * Makes what each handler, `entered`, `exit` and what is given `onExit` arms and calls, by whether the step it runs
+   * in leaves the state that declares the timer or the call. A step takes back what it began in a state it leaves, by
+   * any route (`step.withdraws-what-it-ends`): the handler's own move; the move an `entered` gives, made once the move
+   * that entered its state has entered everything; the moves out of the state an `exit` runs as it is left; and what
+   * is raised, by it or by a handler of what it raised, and taken in the same step. Only the first three cannot be
+   * halted: a move is made whole, the moves its `entered`s give and its exits with it, while what a step queued is
+   * taken only until its budget halts it, which keeps what it ran. So what every run takes back by its own move, by
+   * the move an `entered` gives where no `entered` around it may move first, or by the move that leaves an exit's
+   * state, is not begun. What every run takes back by what it queued is begun and said uncertain for the budget. What some run may take back, by any route, by what a
    * state entered or left in the step raises, by what was raised or postponed before it, or by what a state machine
    * it started sends back, is begun and said uncertain; what no run takes back is begun.
    */
@@ -820,7 +819,11 @@ const analyseState = (
       writtenAt.set(key, [...(writtenAt.get(key) ?? []), node])
     }
     const withEntered = new Set(handled.filter((each) => each.table === 'entered').map((each) => each.path))
-    // What takes each event raised in each state: its `internal` handler before its `on` one, and its `entered`.
+    /** The states whose `entered` may move, or goes where it is not read. */
+    const enteredMoves = new Set(
+      handled.filter((each) => each.table === 'entered' && (each.unknown || each.to.size > 0)).map((each) => each.path),
+    )
+    // What takes each event raised in each state: its `internal` handler before its `on` one.
     const takers = new Map<string, Map<string, string>>()
     const takes = (path: string, type: string, key: string): void => {
       const at = takers.get(path) ?? new Map<string, string>()
@@ -829,8 +832,7 @@ const analyseState = (
     }
     for (const table of ['internal', 'on'])
       for (const each of handled) if (each.table === table) takes(each.path, each.on, keyOf(each.path, table, each.on))
-    for (const path of withEntered) takes(path, enteredEvent(path), keyOf(path, 'entered', 'entered'))
-    const raisable = new Set([...selfEventsSet, ...[...withEntered].map(enteredEvent)])
+    const raisable = new Set(selfEventsSet)
     const parentOf = (path: string): string | undefined =>
       path ? path.slice(0, Math.max(0, path.lastIndexOf('.'))) : undefined
     const inside = (target: string, within: string): boolean => target.startsWith(`${within}.`)
@@ -901,7 +903,11 @@ const analyseState = (
           moved = true
           for (const path of within(left)) {
             for (const type of raisedInMoves.get(path) ?? []) later.add(type)
-            if (withEntered.has(path)) later.add(enteredEvent(path))
+            // The move an `entered` of a state the move enters gives is made in the move, and may leave
+            if (withEntered.has(path)) {
+              const read = handledAt.get(keyOf(path, 'entered', 'entered'))
+              if (!read || read.unknown || [...read.to].some((target) => !inside(target, left))) return true
+            }
             if (startsDeclared.some((one) => one.within === path)) later.add('*')
           }
           for (const type of keptRaisable) later.add(type)
@@ -990,13 +996,36 @@ const analyseState = (
       }
       const setup = by && setupOf.get(by)
       if (by && setup !== undefined) {
-        // A `setup` runs as its state is entered, and its `entered` is raised once it has run.
-        const entered = withEntered.has(setup) ? [enteredEvent(setup)] : []
-        if (surelyTaken([...alwaysRaised(by), ...entered], declaring)) {
-          mayBeHalted(where(setup, 'setup'))
+        // An `entered` runs inside the move that enters its state, which is made whole
+        const entered = goesBy.get(by)
+        const label = where(setup, 'entered')
+        const read = entered && handlerAt(entered.path, entered.on, entered.table)
+        const outside = read ? [...read.to].filter((target) => !inside(target, declaring)) : []
+        // The move an `entered` gives is made once the move has entered everything, and is not made where one an
+        // `entered` around it gave first has left its state
+        const first = [...enteredMoves].some((path) => path !== setup && around(path, setup))
+        if (
+          read &&
+          !read.unknown &&
+          !first &&
+          outside.length &&
+          outside.length === read.to.size &&
+          entered.stays === false
+        )
+          continue
+        if (surelyTaken(alwaysRaised(by), declaring)) {
+          mayBeHalted(label)
           continue
         }
-        begin(where(setup, 'setup'), [...raised(by), ...entered], true, true)
+        if (read && (read.unknown || outside.length)) {
+          made.add(key)
+          noteUncertain(
+            `could not statically read whether ${label} leaves ${declaring} where it ${does}, which ${declaring} declares: ${takenBack}`,
+            node,
+          )
+          continue
+        }
+        begin(label, raised(by), true, true)
         continue
       }
       const goes = by && goesBy.get(by)
@@ -1024,8 +1053,8 @@ const analyseState = (
         )
         continue
       }
-      // What an `internal` handler or an `entered` takes was raised in a step begun by something else.
-      begin(where(goes.path, goes.on), raised(by), to.size > 0, goes.table === 'internal' || goes.table === 'entered')
+      // What an `internal` handler takes was raised in a step begun by something else.
+      begin(where(goes.path, goes.on), raised(by), to.size > 0, goes.table === 'internal')
     }
   }
   /** What each state starts at: the names `initial` may be, or `'any'` where it is not names. */
@@ -2584,30 +2613,33 @@ const analyseState = (
         readHandlerTable(made, here, path, name, property)
         continue
       }
-      if (name === 'setup' || name === 'exit') {
-        // A `setup` and an `exit` return nothing the kernel reads: each moves nowhere, and what it does is told,
-        // raised, armed or started.
-        const at = name === 'exit' ? leaving(here) : here
-        if (name === 'exit') exitOf.add(property)
-        else setupOf.set(property, path)
-        // One not written out here may raise anything as the state is entered or left.
+      if (name === 'exit') {
+        // An `exit` returns nothing the kernel reads: it moves nowhere, and what it does is told, raised, armed or
+        // started.
+        const at = leaving(here)
+        exitOf.add(property)
+        // One not written out here may raise anything as the state is left.
         if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         const stepFn = unreadBy(property, at, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
         scanHandler(property, at, 0)
         continue
       }
-      if (name === 'entered') {
-        // A step of the state's own, run once it is entered: it moves as a handler does, and where it moves nowhere it
-        // is said to change the data only.
+      if (name === 'entered' || name === 'setup') {
+        // Run inside the move that enters its state: what it raises is raised in that move, and it moves as a handler
+        // does, once the move has entered everything; where it moves nowhere it is said to change the data only. A
+        // `setup` is the contract's, which the door refuses: it is the `entered` the door makes, and is read as one.
+        setupOf.set(property, path)
+        if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         handlerAt(path, 'entered', 'entered')
         scanHandler(property, here, 0)
         handler(property, here, path, 'entered', 'entered')
         continue
       }
       if (name === 'effect') {
-        // An effect runs outside any step while the state is active. It moves nowhere: what it raises is handled by
-        // the state, and what it gives `onExit` and `defer`, or returns, runs as the state is left, outside a step too.
+        // An effect runs outside any step while the state is active. It moves nowhere: what it raises, tells and
+        // reports is sent through the state, and what it gives `onExit` and `defer`, or returns, runs as the state is
+        // left, outside a step too.
         scanHandler(property, here, 0)
         continue
       }

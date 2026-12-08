@@ -244,9 +244,10 @@ export const hides = stateIn<Net>()<Shape, { type: 'GO' }, Asked, ${raised}>()({
         `on: { GO: () => { void [1].map(function (x): { at: number } { return { at: x } }) } }`,
         `on: { GO: () => { void { made(): { at: string } { return { at: somewhere } } } } }`,
         `run: (run) => run({ work: async () => {}, done: () => { void [1].map((x): { at: number } => ({ at: x })) } })`,
-        `setup: () => { const stop = [1].map((x): { at: number } => ({ at: x })); return (): void => { void stop } }`,
-        `setup: (): (() => { at: string }) => () => ({ at: somewhere })`,
-        `setup: () => Object.assign(() => {}, { at: somewhere })`,
+        `entered: () => { void [1].map((x): { at: number } => ({ at: x })) }`,
+        `effect: () => { const stop = [1].map((x): { at: number } => ({ at: x })); return (): void => { void stop } }`,
+        `effect: (): (() => { at: string }) => () => ({ at: somewhere })`,
+        `effect: () => Object.assign(() => {}, { at: somewhere })`,
         `loads: (load) => ({ got: load({ from: [], args: (): { at: number } => ({ at: 1 }), work: async () => {}, done: () => {} }) })`,
         `follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', from: [], args: (): { at: number } => ({ at: 1 }), updated: () => {} }) })`,
         `run: (run) => run({ args: (): { at: number } => ({ at: 1 }), work: async () => {} })`,
@@ -2283,7 +2284,7 @@ export const gDataLoads = state<DataShape, Go>()({
   },
   initial: 'a',
   ...dataShared,
-  setup: ({ data }) => {
+  entered: ({ data }) => {
     data.loads((opts) => {
       opts.on.GO = () => ({ at: 'b' })
     })
@@ -2365,7 +2366,7 @@ export const gDataLoadsFrom = state<DataLoadsShape>()({
     m: '',
     loads: (load) => ({ x: load({ from: dataLoadsKeys }) }),
   },
-  setup: ({ data }) => {
+  entered: ({ data }) => {
     data.loads((opts) => {
       opts.from.push('m')
     })
@@ -2450,7 +2451,7 @@ const runShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gRunThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...runShared,
-  setup() {
+  entered() {
     ;(this as any).on.GO = () => ({ at: 'b' })
   },
   states: { a: {}, b: {} },
@@ -2460,7 +2461,7 @@ const listenShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gListenThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...listenShared,
-  setup() {
+  entered() {
     ;(this as any).on.GO = () => ({ at: 'b' })
   },
   states: { a: {}, b: {} },
@@ -2470,7 +2471,7 @@ const nestedArrowShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } 
 export const gNestedArrowThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...nestedArrowShared,
-  setup() {
+  entered() {
     ;(() => {
       ;(this as any).on.GO = () => ({ at: 'b' })
     })()
@@ -2485,7 +2486,7 @@ const namedRunShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gNamedRunThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...namedRunShared,
-  setup: namedEvilRun,
+  entered: namedEvilRun,
   states: { a: {}, b: {} },
 })
 
@@ -2539,7 +2540,7 @@ const sharedMethod = { on: { GO: (): { at: 'b' } => ({ at: 'b' }) } }
 export const gMethodNoThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...sharedMethod,
-  setup() {
+  entered() {
     function inner(this: unknown) {
       return this
     }
@@ -2555,7 +2556,7 @@ export const gArrowHandlers = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...sharedArrow,
   run: (run) => run({ work: async () => undefined }),
-  setup: () => undefined,
+  entered: () => undefined,
   states: { a: {}, b: {} },
 })`)
       strictEqual(graphs.length, 2)
@@ -2723,7 +2724,7 @@ const parenEvalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gParenEval = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...parenEvalShared,
-  setup() {
+  entered() {
     ;(eval)('this.on.GO = () => ({ at: "b" })')
   },
   states: { a: {}, b: {} },
@@ -2733,7 +2734,7 @@ const castEvalShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gCastEval = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...castEvalShared,
-  setup() {
+  entered() {
     ;(eval as any)('this.on.GO = () => ({ at: "b" })')
   },
   states: { a: {}, b: {} },
@@ -2743,7 +2744,7 @@ const decMethodShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gDecMethod = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...decMethodShared,
-  setup() {
+  entered() {
     class C {
       @(((this as any).on.GO = () => ({ at: 'b' })), () => {})
       m() {}
@@ -2757,7 +2758,7 @@ const decPropShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gDecProp = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...decPropShared,
-  setup() {
+  entered() {
     class C {
       @(((this as any).on.GO = () => ({ at: 'b' })), () => {})
       p = 1
@@ -2852,7 +2853,7 @@ export const gCompMethodConsumer = state<Shape, { type: 'GO' }>()({
     },
   ],
   [
-    'class extends clauses that write a template leave it unread, one written through any is read as its type says, and one using this in a setup sees the frozen definition',
+    'class extends clauses that write a template leave it unread, one written through any is read as its type says, and one using this in an entered sees the frozen definition',
     () => {
       const graphs = graphsIn(`
 type Shape = { states: { a: {}; b: {} } }
@@ -2864,7 +2865,7 @@ const thisShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gExtendsThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...thisShared,
-  setup() {
+  entered() {
     class C extends (((this as any).on.GO = () => ({ at: 'b' })), Object) {}
     void C
   },
@@ -3800,7 +3801,7 @@ export const sGenHelper = state<S>()({
     },
   ],
   [
-    'a starts entry whose args uses this, and a class parameter decorator using this in a setup, see what they write frozen',
+    'a starts entry whose args uses this, and a class parameter decorator using this in an entered, see what they write frozen',
     () => {
       const stateIndex = door
       const beside = {
@@ -3849,7 +3850,7 @@ const paramDecShared = { on: { GO: (): { at?: 'a' | 'b' } => ({ at: 'a' }) } }
 export const gParamDecoratorThis = state<Shape, { type: 'GO' }>()({
   initial: 'a',
   ...paramDecShared,
-  setup() {
+  entered() {
     class C {
       m(@(((this as any).on.GO = () => ({ at: 'b' })), () => {}) p: any) {
         void p

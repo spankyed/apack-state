@@ -371,7 +371,14 @@ export const path: readonly Case[] = [
         'what each setup told was told inside the move, the setup of what the move left included',
       )
       equal(of(out, 'timer').length, 1, 'and what it armed on a state the move stays in is set')
-      equal(logOf(out)?.handled.length, 1, 'one handler ran: a setup is part of the move that enters its state')
+      equal(
+        logOf(out)?.handled.map((one) => [one.kind, one.name, one.outcome]),
+        [
+          ['setup', 'b.x', 'ok'],
+          ['event', 'GO', 'ok'],
+        ],
+        'one handler ran, a setup being part of the move that enters its state, and the move its setup gave is logged',
+      )
     },
   },
 
@@ -396,6 +403,13 @@ export const path: readonly Case[] = [
       b.start('s', state)
       const out = b.event('s', 'GO')
       equal(b.read('s')?.at, 'c', 'the outer move was made first, and left the inner state')
+      equal(
+        logOf(out)
+          ?.handled.filter((one) => one.kind === 'setup')
+          .map((one) => one.name),
+        ['b'],
+        'and only the move made is logged',
+      )
       ok(
         of(out, 'trace').some(
           (trace) => trace.about === 'dropped' && trace.line.startsWith('s:b.x: the move its setup gave was not made'),
