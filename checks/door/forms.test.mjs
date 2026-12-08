@@ -185,6 +185,37 @@ for (const [name, kernel] of kernels) {
     equal(defects, [], 'with no defect')
   })
 
+  test(`${name}: a load that asks hands progress each update the answer reported together, in order`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    // A peer reports what it has in batches: here two updates at once, then its answer
+    sys.attach({
+      tell() {},
+      follow: () => () => {},
+      ask: (_to, _name, _args, progress, done) => {
+        progress([{ read: 1 }, { read: 2 }])
+        done({ ok: true, value: 'text' })
+        return () => {}
+      },
+    })
+    const reader = state()({
+      data: { heard: [], ended: [] },
+      loads: (load) => ({
+        text: load({ peer: 'files' }, 'READ', {
+          progress: (update, { data }) => ({ data: { heard: [...data.heard, update.read] } }),
+          done: (ended, { data }) => ({ data: { ended: [...data.ended, ended] } }),
+        }),
+      }),
+    })
+    const r = sys.start('reader', reader)
+    await sys.settled()
+    equal(
+      [sys.read(r).data.heard, sys.read(r).data.ended],
+      [[1, 2], [{ ok: true, value: 'text' }]],
+      'each update of the batch reaches progress, before done',
+    )
+    equal(defects, [], 'with no defect')
+  })
+
   test(`${name}: a load that asks for each key asks with each, and is handed its key`, async (t) => {
     const { sys } = make(t, kernel)
     const echo = state()({ answers: { ECHO: (args) => `${args.of}!` } })
