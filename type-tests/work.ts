@@ -264,6 +264,13 @@ export const unargued = [
   }),
   state<{ data: { n: number } }>()({
     data: { n: 0 },
+    loads: (load) => ({
+      // @ts-expect-error without args, load work receives undefined, not a number
+      bad: load({ work: async (wrong: number) => wrong + 1, done: () => {} }),
+    }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
     holds: (hold) => ({
       h: hold({
         acquire: () => 1,

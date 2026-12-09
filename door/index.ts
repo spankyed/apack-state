@@ -1604,6 +1604,21 @@ type Pace<Many> = {
 
 interface OwnLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
   <
+    Out = unknown,
+    P = never,
+    K extends keyof DataAt<R, H> & string = never,
+    Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    const From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    Name extends string = string,
+    Done extends Next<R, H> | void = Next<R, H> | void,
+    Reported extends Next<R, H> | void = Next<R, H> | void,
+  >(
+    load: Asking<From, Many> &
+      Load<R, H, E, I, From, Many, undefined, Out, P, Name, undefined, Done, Reported> & {
+        readonly args?: undefined
+      } & Pace<Many>,
+  ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
+  <
     In = undefined,
     Out = unknown,
     P = never,
@@ -1615,7 +1630,10 @@ interface OwnLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent> 
     Done extends Next<R, H> | void = Next<R, H> | void,
     Reported extends Next<R, H> | void = Next<R, H> | void,
   >(
-    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P, Name, A, Done, Reported> & Pace<Many>,
+    load: Asking<From, Many> &
+      Load<R, H, E, I, From, Many, In, Out, P, Name, A, Done, Reported> & {
+        readonly args: A & ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<In>)
+      } & Pace<Many>,
   ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
 }
 
