@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import type * as TS from 'typescript'
 import type { GraphEdge, GraphFinding, GraphOptions, StateGraph } from './index.ts'
 import { leadingSuppressDirective } from './directives.ts'
+import { askedFrom, askingOf, circlesOf, type CircleFinding } from './circle.ts'
 import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './declared.ts'
 import { endsOf, isUnreached } from './flow.ts'
 import {
@@ -486,6 +487,8 @@ const analyseState = (
    * The handlers whose returns were read one by one and could not all be: what was said of each return says what to
    * fix, and what its type says (`read`) is not said again.
    */
+  /** Each circle a follow or a load may make, said as a finding of its own. */
+  const circles: CircleFinding[] = []
   const readerNoted = new Set<string>()
   const typeNotes = new Map<string, Map<string, TS.Node | undefined>>()
   const noteTypeUncertain = (
@@ -2407,6 +2410,36 @@ const analyseState = (
       (each) => each.path === path && each.kind === name && each.name === entryName && each.detail === detail,
     )
     if (name !== 'starts' && !alreadyPlaced) placed.push({ path, kind: name, name: entryName, detail })
+    // What a follow or a load delivers may not ask it again while its state stays active
+    if (name === 'follows' || name === 'loads') {
+      const asked = askedFrom(env, spreadCache, fromOption === '?' ? '?' : propValue(fromOption?.node))
+      const argsOption = optionOf(entries, 'args')
+      const asking = askingOf(env, argsOption === '?' ? '?' : propValue(argsOption?.node))
+      const declaration = `${name === 'follows' ? 'follow' : 'load'} ${entryName}${path ? ` in ${path}` : ''}`
+      // The field it is declared for each key of: its name where `each` surely names one field, else unread.
+      const eachTypes = eachKey ? heldTypes(eachKey) : []
+      const eachField =
+        eachOption === '?' || eachKey
+          ? eachTypes.length === 1 && eachTypes[0]!.isStringLiteral()
+            ? eachTypes[0]!.value
+            : '?'
+          : undefined
+      for (const heard of heardKeys) {
+        const found = findFlattenedOption(entries, heard)
+        if (found?.entry.kind !== 'prop') continue
+        for (const circle of circlesOf(env, spreadCache, {
+          declaration,
+          heard,
+          declaring: path,
+          asked,
+          asking,
+          each: eachField,
+          written: found.entry.node,
+        }))
+          if (!circles.some((each) => each.message === circle.message && each.node === circle.node))
+            circles.push(circle)
+      }
+    }
     for (const hears of heardKeys) {
       const found = findFlattenedOption(entries, hears)
       const heard = found?.entry.node
@@ -2839,6 +2872,7 @@ const analyseState = (
     for (const taken of asks) if (!takes.has(taken)) addFinding('defect', `nothing takes ${taken}`, callNode)
   }
   for (const entry of caused) addFinding('defect', entry.message, entry.node)
+  for (const circle of circles) addFinding(circle.kind, circle.message, circle.node)
   for (const [note, node] of uncertain) addFinding('uncertain', note, node)
   for (const entry of heldBack) addFinding('uncertain', entry.message, entry.node)
   for (const entry of nudges.finish()) {

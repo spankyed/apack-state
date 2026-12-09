@@ -232,6 +232,19 @@ interface Live {
   readonly id: number
   /** The address of a state it started. */
   readonly ref: string | undefined
+  /** What it is taken to be asked for: what it was asked with, or what a circle it was refused for gave since. */
+  readonly held: unknown
+  /** The deliveries that led to it being asked, each by `heardAs`: what it delivers may not ask any of them again. */
+  readonly because: readonly string[]
+}
+
+/** The delivery a step began with, which everything the step does follows from. */
+interface Hearing {
+  /** The live delivery, by `heardAs`. */
+  readonly id: string
+  /** The declaration that delivered, as a defect names it. */
+  readonly said: string
+  readonly because: readonly string[]
 }
 
 /** Something a state declares under `starts`, `follows` or `loads`, for as long as that state is active. */
@@ -247,8 +260,6 @@ interface Decl {
   /** What it asked for when it was last asked. */
   readonly wanted: Wanted
   readonly live: readonly Live[]
-  /** Its own delivery set a field it is asked from, so it asks nothing more. */
-  readonly circle: boolean
 }
 
 interface Cfg {
@@ -320,10 +331,17 @@ interface Working {
   readonly again: Set<string>
   /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
   readonly since: number
+  /** The system as the step began: what a circle the step makes changed is told against it. */
+  readonly begun: Cfg
   /** The handler running now, where one is. */
   doing: Cause | undefined
   /** Where in `handled` each handler of this step is, by its count. */
   readonly places: number[]
+  /**
+   * The delivery of a follow or a load this step began with. Whatever the step does follows from it, raised events
+   * included, so nothing the step does may ask it again, nor what led to it being asked.
+   */
+  hearing: Hearing | undefined
 }
 
 type Wanted = readonly { readonly key: string | undefined; readonly args: unknown }[]
@@ -1022,7 +1040,6 @@ const enter = (w: Working, ref: string, depth: number): void => {
         values: undefined,
         wanted: [],
         live: [],
-        circle: false,
       }
       w.cfg = { ...w.cfg, decls: [...w.cfg.decls, declared] }
     }
@@ -2083,8 +2100,6 @@ const progress = (w: Working, id: number, updates: readonly unknown[]): void => 
       const handler = must(own(decl(def, 'loads'), work.name)).progress
       if (handler === undefined) return
       const d = declaredAt(w, work.entry, 'loads', work.name)
-      // A read found to be a circle asks for nothing more, the rest of what it said included
-      if (d.circle) return
       deliver(w, d, work.id, 'progress', work.step, (scope) => handler(update, scope))
       continue
     }
@@ -2396,7 +2411,6 @@ const unasked = (w: Working, d: Decl, where: string, error: unknown): void =>
  * for the same values.
  */
 const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl => {
-  if (d.circle) return d
   const { declared, data, where } = declarationOf(w, d)
   const values = (declared.from ?? []).map((field) => data[field])
   if (!again && d.values !== undefined && values.every((value, at) => Object.is(value, d.values?.[at]))) return d
@@ -2418,7 +2432,7 @@ const evaluate = (w: Working, d: Decl, again = false, threw?: () => void): Decl 
 
 /** Asks a declaration again what it gives one key it asks for, and nothing of its other keys. */
 const askAgain = (w: Working, d: Decl, key: string, threw: () => void): Decl => {
-  if (d.circle || !d.wanted.some((item) => item.key === key)) return d
+  if (!d.wanted.some((item) => item.key === key)) return d
   const { declared, data, where } = declarationOf(w, d)
   try {
     const item = askFor(d, declared, data, key)
@@ -2428,6 +2442,67 @@ const askAgain = (w: Working, d: Decl, key: string, threw: () => void): Decl => 
     threw()
     return d
   }
+}
+
+/** What a declaration's delivery under `key` is heard as: one string for it, beside every other's. */
+const heardAs = (d: Decl, key: string | undefined): string => JSON.stringify([d.entry, d.kind, d.name, key ?? null])
+
+/** What something a declaration begins now is asked with, and what led to it: the delivery this step is hearing. */
+const askedWith = (w: Working, item: Wanted[number]): Pick<Live, 'held' | 'because'> => ({
+  held: item.args,
+  because: w.hearing === undefined ? [] : [...w.hearing.because, w.hearing.id],
+})
+
+/**
+ * The fields of `from` the step changed: those whose values are not what the state held as the step began. Only what
+ * was declared as the step began can be heard, or lead to what is, so a circle's state was running then, as this run.
+ */
+const changedOf = (from: readonly string[], was: Running, now: Running): string[] =>
+  from.filter((field) => !Object.is(was.data[field], now.data[field]))
+
+/**
+ * What a circle refused says: the declaration, the fields it is asked from that the step set, what delivered where it
+ * was another, and what to write instead, which is a change a later step makes. Where the step set none of them, its
+ * `args` gave something else for the same fields, and the fix is an `args` that reads nothing else.
+ */
+const circleSaid = (declaration: string, heard: string | undefined, fields: readonly string[]): string => {
+  const delivery = heard === undefined ? 'its own delivery' : `the delivery of ${heard}, which asking it led to`
+  const goes = 'a circle, so what it has goes on as it was until a later step asks it for something else'
+  if (fields.length === 0)
+    return `${declaration} asks for something else in the step that heard ${delivery}, though no field it is asked from changed: ${goes}. Make its args read only the fields it is asked from`
+  const names = fields.map((field) => `'${field}'`).join(' and ')
+  const set = fields.length === 1 ? `the field ${names}` : `the fields ${names}`
+  const by = heard === undefined ? delivery : `${delivery},`
+  return `${declaration} is asked from ${set}, which ${by} set in the step that heard it: ${goes}. Set ${names} in the done of a call instead, which a later step takes`
+}
+
+/**
+ * Whether asking `live` again for what its declaration now asks would come round: the step is hearing its own delivery,
+ * or a delivery that asking it led to. Only a follow or a load is heard, so a state's start, which delivers nothing,
+ * is never one.
+ */
+const circling = (w: Working, d: Decl, live: Live): boolean => {
+  const { hearing } = w
+  if (hearing === undefined) return false
+  const id = heardAs(d, live.key)
+  return hearing.id === id || hearing.because.includes(id)
+}
+
+/**
+ * Refuses asking `live` again, as a circle: it goes on as it was, and is taken to be asked for what its declaration
+ * now asks, so it is asked again only when a later change gives something else. What changed stays changed.
+ */
+const refuseCircle = (w: Working, d: Decl, live: Live, args: unknown): void => {
+  const { declared, where } = declarationOf(w, d)
+  const hearing = must(w.hearing)
+  const own = hearing.id === heardAs(d, live.key)
+  const changed = changedOf(declared.from ?? [], must(w.begun.running[d.ref]), current(w, d.ref))
+  defect(w, circleSaid(`${where} ${d.kind} ${d.name}`, own ? undefined : hearing.said, changed), {
+    ref: d.ref,
+    inStep: true,
+  })
+  const now = declaredAt(w, d.entry, d.kind, d.name)
+  setDecl(w, d, { live: now.live.map((one) => (one.id === live.id ? { ...one, held: args } : one)) })
 }
 
 /** Begins one thing a declaration asks for: starts the state, follows the view, or launches the read. */
@@ -2444,7 +2519,7 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
     if (child === undefined || child.run === there)
       return void setDecl(w, d, { wanted: declaredAt(w, d.entry, d.kind, d.name).wanted.filter((one) => one !== item) })
     const now = declaredAt(w, d.entry, d.kind, d.name)
-    return void setDecl(w, d, { live: [...now.live, { ...item, id: child.run, ref }] })
+    return void setDecl(w, d, { live: [...now.live, { ...item, id: child.run, ref, ...askedWith(w, item) }] })
   }
   const id = nextId(w)
   if (d.kind === 'follows') {
@@ -2459,7 +2534,8 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
       queue(w, { ...waiting, id, input: undefined, given: item.args })
     }
   }
-  setDecl(w, d, { live: [...declaredAt(w, d.entry, d.kind, d.name).live, { ...item, id, ref: undefined }] })
+  const now = declaredAt(w, d.entry, d.kind, d.name)
+  setDecl(w, d, { live: [...now.live, { ...item, id, ref: undefined, ...askedWith(w, item) }] })
 }
 
 /** Ends one thing a declaration has live: stops the state, stops following the view, or drops the read. */
@@ -2534,7 +2610,11 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     }
     for (const live of d.live) {
       const want = d.wanted.find((item) => item.key === live.key)
-      if (phase === 'again' ? want === undefined || same(want.args, live.args) : want !== undefined) continue
+      if (phase === 'again' ? want === undefined || same(want.args, live.held) : want !== undefined) continue
+      if (phase === 'again' && circling(w, d, live)) {
+        refuseCircle(w, d, live, must(want).args)
+        continue
+      }
       if (phase === 'again') w.again.add(JSON.stringify([d.entry, d.name, live.key]))
       end(w, d, live)
       did = true
@@ -2543,7 +2623,10 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
   return did
 }
 
-/** Runs the handler of something a declaration has live. One that sets a field it is asked from is a circle. */
+/**
+ * Runs the handler of something a declaration has live, and hears it for the rest of the step: nothing the step
+ * does may ask it again, nor what led to it being asked (`circling`).
+ */
 const deliver = (
   w: Working,
   d: Decl,
@@ -2553,37 +2636,19 @@ const deliver = (
   call: (scope: KeyedScope) => Next | void,
 ): void => {
   const live = must(d.live.find((live) => live.id === id))
-  const { declared, depth, where } = declarationOf(w, d)
-  const from = declared.from ?? []
-  const before = from.map((field) => current(w, d.ref).data[field])
+  const { depth, where } = declarationOf(w, d)
+  w.hearing = { id: heardAs(d, live.key), said: `${where} ${d.kind} ${d.name}`, because: live.because }
   const record = { ref: d.ref, kind, name: d.name, ...(since === undefined ? {} : { since }) } as const
-  let circle = false
   handle(
     w,
     record,
-    () => {
+    () =>
       apply(
         w,
         d.ref,
         within(w, d.ref, depth, (scope) => call({ ...scope, key: live.key })),
-      )
-      const after = w.cfg.running[d.ref]
-      if (after === undefined || !after.entered.includes(d.entry)) return
-      if (from.every((field, at) => Object.is(after.data[field], before[at]))) return
-      circle = true
-      throw new Refused(`it set a field its ${d.kind} ${d.name} is asked from, which would ask it again without end`)
-    },
-    (error) => {
-      if (!circle) return reportFailure(w, record, error)
-      // A circle asks for nothing more: what it has live is ended with what else the step no longer asks for, and
-      // it is not asked again while its state is active
-      const now = declaredAt(w, d.entry, d.kind, d.name)
-      setDecl(w, now, { wanted: [], circle: true })
-      defect(w, `${where} ${d.kind} ${d.name} is a circle and asks for nothing more: ${textOf(error)}`, {
-        ref: d.ref,
-        inStep: true,
-      })
-    },
+      ),
+    (error) => reportFailure(w, record, error),
   )
 }
 
@@ -2920,8 +2985,10 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     calling: [],
     again: new Set(),
     since: cfg.ids,
+    begun: cfg,
     doing: undefined,
     places: [],
+    hearing: undefined,
   }
   if (typeof read === 'string') {
     defect(w, `an input was not taken: ${read}`)
