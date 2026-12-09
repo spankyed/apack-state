@@ -469,6 +469,32 @@ export const isStateBuilderCall = (
 
 /** The builders of the package's file: `state<S>()` is called once before the definition, `stateIn<N>()<S>()` twice. */
 const BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'stateIn' }
+/** The builders on `DefinedNet<N>`: `net.state<S>()` is called once before the definition, `net.define(name)<S>()` twice. */
+const NET_BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'define' }
+
+/** Extracts the `N` from a `DefinedNet<N>` type via its branded `[DEFINED_NET]` symbol property. */
+const definedNetTypeOf = (env: GraphEnv, type: TS.Type): TS.Type | undefined => {
+  for (const prop of type.getProperties()) {
+    if (prop.name.startsWith('__@DEFINED_NET@')) return typeOf(env, prop)
+  }
+  return undefined
+}
+
+/** Whether `decl` is the `state` or `define` property of `DefinedNet` in `stateFile` for the given call count. */
+const isDefinedNetMember = (
+  env: GraphEnv,
+  decl: TS.Declaration,
+  stateFile: TS.SourceFile,
+  callCount: number,
+): boolean => {
+  const { ts } = env
+  if (decl.getSourceFile() !== stateFile) return false
+  if (!ts.isPropertySignature(decl) || !ts.isIdentifier(decl.name)) return false
+  const expected = NET_BUILDERS[callCount]
+  if (!expected || decl.name.text !== expected) return false
+  const parent = decl.parent as TS.Node | undefined
+  return Boolean(parent && ts.isInterfaceDeclaration(parent) && parent.name.text === 'DefinedNet')
+}
 
 const isLibraryStateBuilder = (
   env: GraphEnv,
@@ -489,49 +515,81 @@ const isLibraryStateBuilder = (
   }
   if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return false
   const sym = resolveAlias(env, ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur))
-  const decl = sym?.valueDeclaration
+  const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
   if (!decl) return false
   if (decl.getSourceFile() === stateFile) {
+    if (isDefinedNetMember(env, decl, stateFile, callCount)) return true
     const name = BUILDERS[callCount]
     return name !== undefined && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === name
+  }
+  if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
+    const key = decl.propertyName
+      ? ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName)
+        ? decl.propertyName.text
+        : undefined
+      : ts.isIdentifier(decl.name)
+        ? decl.name.text
+        : undefined
+    if (key) {
+      const prop = checker.getTypeAtLocation(decl.parent).getProperty(key)
+      const propDecl = prop?.valueDeclaration ?? prop?.declarations?.[0]
+      if (propDecl && isDefinedNetMember(env, propDecl, stateFile, callCount)) return true
+    }
   }
   if (ts.isVariableDeclaration(decl) && Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer)
     return isLibraryStateBuilder(env, decl.initializer, stateFile, callCount, seen)
   return false
 }
 
-/**
- * The names the net of a definition `stateIn<N>()` makes says are peers: the keys of `N`'s `peers`, whether or not it
- * is optional, which the options `stateIn` is given list, each as `true`, as their type requires. A name a handler
- * tells or asks by is a peer's where it is one of these, and a state of its own system's where it is not. None where
- * the definition is made by `state`.
- */
-export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<string> => {
-  const { ts, checker } = env
-  const seen = new Set<TS.Node>()
-  // The call that makes the builder is two calls in from the definition, `stateIn<N>(options)`, through the constants
-  // a builder may be held in on the way.
-  const made = (expr: TS.Node, depth: number): TS.CallExpression | undefined => {
-    let cur = expr
-    while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
-    if (seen.has(cur)) return undefined
-    seen.add(cur)
-    if (ts.isCallExpression(cur)) return depth === 1 ? cur : made(cur.expression, depth + 1)
-    if (!ts.isIdentifier(cur)) return undefined
-    const decl = resolveAlias(env, symbolOfExpr(env, cur))?.valueDeclaration
-    if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) return undefined
-    return made(decl.initializer, depth)
-  }
-  const [net] = made(node.expression, 0)?.typeArguments ?? []
-  const peers = net && checker.getTypeFromTypeNode(net).getProperty('peers')
+/** Extracts peer names from a `Net` type's `peers` property. */
+const peersFromNetType = (env: GraphEnv, netType: TS.Type | undefined): ReadonlySet<string> => {
+  const peers = netType?.getProperty('peers')
   return new Set(
     peers
-      ? checker
+      ? env.checker
           .getNonNullableType(typeOf(env, peers))
           .getProperties()
           .map((each) => each.name)
       : [],
   )
+}
+
+/**
+ * The names the net of a definition `stateIn<N>()` or `defineNet<N>()` makes says are peers: the keys of `N`'s `peers`,
+ * whether or not it is optional, which the options list, each as `true`, as their type requires. A name a handler tells
+ * or asks by is a peer's where it is one of these, and a state of its own system's where it is not. None where the
+ * definition is made by `state`.
+ */
+export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<string> => {
+  const { ts, checker } = env
+  const seen = new Set<TS.Node>()
+  // Walk back through calls and const aliases to find either `DefinedNet<N>` (`.state` / `.define`) or `stateIn<N>(options)`.
+  const findNet = (expr: TS.Node, depth: number): TS.Type | undefined => {
+    let cur = expr
+    while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
+    if (seen.has(cur)) return undefined
+    seen.add(cur)
+    if (ts.isCallExpression(cur)) {
+      const fromCallee = findNet(cur.expression, depth + 1)
+      if (fromCallee) return fromCallee
+      if (depth === 1 && cur.typeArguments?.[0]) return checker.getTypeFromTypeNode(cur.typeArguments[0])
+      return undefined
+    }
+    if (ts.isPropertyAccessExpression(cur)) {
+      const fromNet = definedNetTypeOf(env, checker.getTypeAtLocation(cur.expression))
+      if (fromNet) return fromNet
+      return undefined
+    }
+    if (!ts.isIdentifier(cur)) return undefined
+    const decl = resolveAlias(env, symbolOfExpr(env, cur))?.valueDeclaration
+    if (!decl) return undefined
+    if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
+      return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent))
+    }
+    if (!ts.isVariableDeclaration(decl) || !decl.initializer) return undefined
+    return findNet(decl.initializer, depth)
+  }
+  return peersFromNetType(env, findNet(node.expression, 0))
 }
 
 /** Whether a call expression is the package's `state()(...)` or `stateIn()()(...)`, a definition it makes. */

@@ -2738,10 +2738,116 @@ export type NetOptions<N extends Net> = {
     })
 
 /**
+ * Builds the shared runtime state for a net (`peers`, `resolve`, and the state compiler) so both `defineNet` and
+ * `stateIn` share one implementation with zero duplication.
+ */
+const buildInNet = <N extends Net>(
+  options: NetOptions<N> | undefined,
+): {
+  readonly peers: readonly string[]
+  readonly resolve: (name: string) => string
+  readonly build: (def: Table) => Def
+} => {
+  // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
+  const listed = Object.entries((options?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
+  const resolve = options?.resolve ?? ((name: string) => name)
+  const peerSet = new Set(listed)
+  const resolvedPeers = Object.freeze(listed.map(resolve))
+  return {
+    peers: resolvedPeers,
+    resolve,
+    build: (def: Table) => {
+      const made = forms(plain(def))
+      const built = define(handedOn(made, resolve, peerSet))
+      peersListed.set(built, resolvedPeers)
+      return built
+    },
+  }
+}
+
+declare const DEFINED_NET: unique symbol
+const DEFINED_NET_TAG = Symbol('apack.definedNet')
+
+/** The asks declared by a state `K` in `N['here']`: none where none are declared. */
+type HereAsks<N extends Net, K extends keyof N['here']> = 'asks' extends keyof N['here'][K]
+  ? [NonNullable<N['here'][K]['asks']>] extends [never]
+    ? None
+    : NonNullable<N['here'][K]['asks']> extends infer A extends Asks
+      ? A
+      : None
+  : None
+
+/**
+ * A net declared once and reused across its states and its `system(net, options)`: holds its runtime peer list and
+ * name resolver so states in the net do not repeat `<N>` or `{ peers }` at every call site.
+ */
+export interface DefinedNet<N extends Net> {
+  readonly [DEFINED_NET]: N
+  /** The peer names of this net, after `resolve`. */
+  readonly peers: readonly string[]
+  /** Resolves a bare name written in this net to the name its system knows. */
+  readonly resolve: (name: string) => string
+  /** Defines any state inside this net (same shape as `state<S, E, A, I>()(def)`). */
+  readonly state: <
+    S extends Shape,
+    E extends AnyEvent = never,
+    A extends Asks = None,
+    I extends AnyEvent = never,
+  >() => <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
+  ) => State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
+  /**
+   * Defines a state named `K` in `N['here']`, inheriting its `events` and `asks` from the net so they are not
+   * repeated at the definition site.
+   */
+  readonly define: <K extends keyof N['here'] & string>(
+    name: Single<K>,
+  ) => <S extends Shape = {}, I extends AnyEvent = never>() => <
+    D extends Typed<In<S, N>, '', In<S, N>, N['here'][K]['events'], HereAsks<N, K>, I>,
+  >(
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, HereAsks<N, K>, N, D> & EnteredUndoesNothing<D>,
+  ) => State<S, N['here'][K]['events'], HereAsks<N, K>, ArgsRefused<S, HereAsks<N, K>, N, DefinedStarts<D>>>
+}
+
+type DefineNetArgs<N extends Net> = [NoneOf<UndeclaredInNet<N>>] extends [never]
+  ? [options: NetOptions<N> & NetArgsDeclared<N>]
+  : [keyof PeersOf<N>] extends [never]
+    ? [options?: NetOptions<N>]
+    : [options: NetOptions<N>]
+
+/**
+ * Declares a net once with its runtime `peers` and optional `resolve`. Pass the returned net to `system(net, options)`
+ * and define states through `net.define('name')<Shape>()(...)` or `net.state<Shape, E, A, I>()(...)` without
+ * repeating `<N>` or `{ peers }` at every state.
+ */
+export const defineNet = <N extends Net>(...options: DefineNetArgs<N>): DefinedNet<N> => {
+  const [given] = options
+  const built = buildInNet(given as NetOptions<N> | undefined)
+  const makeState =
+    () =>
+    (def: Table): unknown =>
+      built.build(def)
+  const net = {
+    [DEFINED_NET_TAG]: true,
+    peers: built.peers,
+    resolve: built.resolve,
+    state: makeState,
+    define: (_name: string) => makeState,
+  }
+  return Object.freeze(net) as unknown as DefinedNet<N>
+}
+
+/** Whether `value` is a net returned by `defineNet`. */
+export const isDefinedNet = (value: unknown): value is DefinedNet<Net> =>
+  typeof value === 'object' && value !== null && DEFINED_NET_TAG in value
+
+/**
  * Defines states against what they can reach: `N` names the states of their system, its peers and the views they
  * may follow, and what a handler tells, what its work asks and what it follows are held to it. A handler tells a
  * state of its system and a peer alike by name, and `peers` says which names are peers. `resolve` makes the name a
  * definition writes the name its system knows, as where a pack writes its own features bare.
+ *
+ * Prefer `defineNet<N>(options)` to declare a net once and reuse `net.define(name)` / `net.state` / `system(net)`.
  */
 export const stateIn =
   <N extends Net>(
@@ -2752,13 +2858,8 @@ export const stateIn =
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>> => {
     const [given] = options
-    const made = forms(plain(def as Table))
-    // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
-    const listed = Object.entries((given?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
-    const resolve = given?.resolve ?? ((name: string) => name)
-    const state = define(handedOn(made, resolve, new Set(listed)))
-    peersListed.set(state, Object.freeze(listed.map(resolve)))
-    return state as State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
+    const built = buildInNet(given)
+    return built.build(def as Table) as State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
   }
 
 /** The peers each definition `stateIn` made names, as its system knows them. */

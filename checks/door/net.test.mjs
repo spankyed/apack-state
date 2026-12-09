@@ -5,7 +5,8 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
-import { answered, state, stateIn } from '../../door/index.ts'
+import { answered, defineNet, peersOf, state, stateIn } from '../../door/index.ts'
+import { system } from '../../package/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -752,4 +753,75 @@ for (const [name, kernel] of kernels) {
     await forward.fn(forward.input, { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), OK) })
     equal(asked, ['s/kid', 's/kid'], 'and work asks it, and a forward to it asks it, by its address')
   })
+
+  test(`${name}: defineNet shares peers and resolve across net.define and net.state`, async () => {
+    const net = defineNet({ resolve: (bare) => `pack/${bare}`, peers: { git: true } })
+    equal(net.peers, ['pack/git'])
+    equal(net.resolve('editor'), 'pack/editor')
+    ok(Object.isFrozen(net))
+
+    const log = net.define('log')()({
+      data: { lines: [] },
+      on: { LINE: (event, { data }) => ({ data: { lines: [...data.lines, event.text] } }) },
+    })
+    const editor = net.define('editor')()({
+      data: { saved: 0 },
+      on: {
+        SAVE: (event, { data, tell }) => {
+          tell('log', { type: 'LINE', text: event.text })
+          tell('git', { type: 'SYNC' })
+          return { data: { saved: data.saved + 1 } }
+        },
+      },
+      answers: {
+        COUNT: (_args, { data }) => data.saved,
+      },
+    })
+    const helper = net.state()({
+      data: { ok: false },
+      on: {
+        PING: (_event, { tell }) => {
+          tell('log', { type: 'LINE', text: 'from-helper' })
+          return { data: { ok: true } }
+        },
+      },
+    })
+
+    equal(peersOf(editor), ['pack/git'])
+    equal(peersOf(helper), ['pack/git'])
+
+    const b = bench(kernel)
+    b.start('pack/log', log)
+    b.start('pack/editor', editor)
+    b.start('pack/helper', helper)
+    const sent = b.event('pack/editor', { type: 'SAVE', text: 'hello' })
+    b.event('pack/helper', 'PING')
+
+    equal(b.read('pack/log')?.data.lines, ['hello', 'from-helper'])
+    equal(b.read('pack/editor')?.data.saved, 1)
+    equal(of(sent, 'send'), [{ kind: 'send', peer: 'pack/git', event: { type: 'SYNC' } }])
+  })
 }
+
+test('system(net, options) runs a system typed and wired by defineNet', async () => {
+  const net = defineNet({ peers: { git: true } })
+  const seen = []
+  const editor = net.define('editor')()({
+    data: { count: 0 },
+    on: {
+      SAVE: (_event, { data, tell }) => {
+        tell('git', { type: 'SYNC' })
+        return { data: { count: data.count + 1 } }
+      },
+    },
+    answers: { GET: (_args, { data }) => data.count },
+  })
+  const sys = system(net)
+  sys.peer('git', { tell: (_name, event) => seen.push(event) })
+  const handle = sys.start('editor', editor)
+  await sys.send(handle, { type: 'SAVE' })
+  const res = await sys.ask(handle, 'GET')
+  equal(res, { ok: true, value: 1 })
+  equal(seen, [{ type: 'SYNC' }])
+  sys.close()
+})

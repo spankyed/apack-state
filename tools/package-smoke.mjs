@@ -40,9 +40,16 @@ guard.check()
 sys.close()
 `
 const TYPES = `
-import { state, stateIn, system, type Asks, type Handle, type Started, type State } from '@apackdev/state'
+import { defineNet, state, stateIn, system, type Asks, type DefinedNet, type Handle, type Started, type State } from '@apackdev/state'
 import { manualClock, waitFor } from '@apackdev/state/testing'
 type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
+export const appNet: DefinedNet<Net> = defineNet<Net>()
+export const logFromNet = appNet.define('log')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { LINE: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+})
+const sysFromNet = system(appNet, { clock: manualClock() })
+void sysFromNet.start('log', logFromNet)
 const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
   data: { n: 0 },
   on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
