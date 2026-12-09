@@ -3,10 +3,12 @@
 // frozen through. A walk that recursed would fail here with "Maximum call stack size exceeded".
 //
 //   node --test 'checks/core/deep.test.mjs'
-import { deepStrictEqual, ok } from 'node:assert'
+import { deepStrictEqual, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { define } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
+import { freeze, Refused } from '../../core/value.ts'
+import { reference } from '../../reference/index.ts'
 
 const DEEP = 200_000
 
@@ -199,4 +201,92 @@ test('args that hold themselves are compared to an end, and are the same where t
   deepStrictEqual(set({ m: map }, 6), ['unfollow', 'follow'], 'a map')
   deepStrictEqual(set({ m: map }, 7), [], 'is the same map')
   deepStrictEqual(set({ m: new Map() }, 8), ['unfollow', 'follow'], 'and not another that holds as little')
+})
+
+test('freeze skips plain values it already froze and verified, while still walking externally frozen shells', () => {
+  let looks = 0
+  const tracked = new Proxy(
+    { a: 1, b: { c: 2 } },
+    {
+      getOwnPropertyDescriptor(target, key) {
+        looks++
+        return Reflect.getOwnPropertyDescriptor(target, key)
+      },
+    },
+  )
+  freeze(tracked)
+  ok(looks > 0 && Object.isFrozen(tracked) && Object.isFrozen(tracked.b))
+  const afterFirst = looks
+
+  // Re-freezing the verified value directly or inside a new outer container skips walking it again
+  freeze(tracked)
+  freeze({ reused: tracked })
+  deepStrictEqual(looks, afterFirst, 'verified-frozen subgraph is skipped in O(1)')
+
+  // An externally frozen shell whose child is not frozen must still be walked
+  const inner = { mutable: 1 }
+  const shell = Object.freeze({ inner })
+  freeze(shell)
+  ok(Object.isFrozen(inner), 'unfrozen child inside an externally frozen shell is frozen')
+
+  // A Proxy that hides a getter on the first look is refused and never cached as verified
+  let trapCount = 0
+  const dataDesc = { value: 1, writable: true, enumerable: true, configurable: true }
+  const liarTarget = Object.defineProperty({ ok: 1 }, 'sneaky', { get: () => 2, enumerable: true, configurable: true })
+  const liar = new Proxy(liarTarget, {
+    getOwnPropertyDescriptor(target, key) {
+      if (key === 'sneaky' && trapCount++ === 0) return dataDesc
+      return Reflect.getOwnPropertyDescriptor(target, key)
+    },
+  })
+  throws(() => freeze(liar), Refused)
+  throws(() => freeze(liar), Refused)
+})
+
+test('a lying Proxy revealing nested getters on pass 2 is refused in the same DFS order as the reference', () => {
+  const getter = (name) => Object.defineProperty({}, name, { get: () => 1, enumerable: true })
+  const makeLying = (target) => {
+    let looks = 0
+    return new Proxy(target, {
+      getOwnPropertyDescriptor(t, k) {
+        if (looks < 2) {
+          looks++
+          return { value: 1, writable: true, enumerable: true, configurable: true }
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k)
+      },
+    })
+  }
+  const defectOf = (kernel, make) => {
+    const started = kernel.step(kernel.create(), { at: 1, kind: 'start', ref: 's', state }).config
+    const out = kernel.step(started, { at: 2, kind: 'event', to: 's', event: { type: 'KEEP', in: make() } }).outputs
+    return out.find((o) => o.kind === 'defect')?.message
+  }
+  const case1 = () => makeLying({ first: { under: getter('deeper') }, second: getter('shallower') })
+  const case2 = () =>
+    makeLying({ a: { deep: { under: getter('hiddenDeep') }, top: getter('hiddenShallow') }, b: getter('later') })
+  // Child already discovered in Pass 1 with only its own getter hidden, beside a hidden getter on the parent
+  const liesOnce = (target, key) => {
+    let lied = false
+    return new Proxy(target, {
+      getOwnPropertyDescriptor(t, k) {
+        if (k === key && !lied) {
+          lied = true
+          return { value: 1, writable: true, enumerable: true, configurable: true }
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k)
+      },
+    })
+  }
+  const addGetter = (o, name) => Object.defineProperty(o, name, { get: () => 1, enumerable: true, configurable: true })
+  const case3 = () => {
+    const inner = liesOnce(addGetter({}, 'innerKey'), 'innerKey')
+    return liesOnce(addGetter({ x: inner }, 'topKey'), 'topKey')
+  }
+  deepStrictEqual(defectOf(core, case1), defectOf(reference, case1), 'first lying-Proxy case matches reference')
+  ok(defectOf(core, case1)?.includes('reads deeper through a getter'))
+  deepStrictEqual(defectOf(core, case2), defectOf(reference, case2), 'nested lying-Proxy case matches reference')
+  ok(defectOf(core, case2)?.includes('reads hiddenDeep through a getter'))
+  deepStrictEqual(defectOf(core, case3), defectOf(reference, case3), 'pass-1-seen lying child matches reference')
+  ok(defectOf(core, case3)?.includes('reads innerKey through a getter'))
 })

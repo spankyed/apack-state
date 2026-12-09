@@ -19,9 +19,12 @@ export const table = (value: unknown): value is Readonly<Record<string, unknown>
 export const lists = (fields: object, field: string): boolean =>
   Object.prototype.propertyIsEnumerable.call(fields, field)
 
-/** Whether a value is walked into: a plain object or an array that this walk has not been into. */
+/** Plain objects and arrays whose entire reachable plain subgraph has been frozen and verified getter-free. */
+const verifiedFrozen = new WeakSet<object>()
+
+/** Whether a value is walked into: a plain object or an array not yet verified frozen or seen in this walk. */
 const walked = (value: unknown, seen: Set<object>): value is object =>
-  typeof value === 'object' && value !== null && !seen.has(value) && plain(value)
+  typeof value === 'object' && value !== null && !verifiedFrozen.has(value) && !seen.has(value) && plain(value)
 
 /** An object being walked: its own keys, and how many of them have been looked at. */
 interface Open {
@@ -33,14 +36,16 @@ interface Open {
 /**
  * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
  * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is looked at,
- * whatever it is and whether or not it is listed, and no getter is called to look: one is `Refused`. What is still
- * to walk is kept on a list and not on the stack, so how deep a value goes is no limit on it.
+ * whatever it is and whether or not it is listed, and no getter is called to look: one is `Refused`. Plain values
+ * already frozen and verified by `freeze` are skipped in O(1). What is still to walk is kept on a list and not on
+ * the stack, so how deep a value goes is no limit on it.
  */
-const walk = (value: unknown, enter: (value: object) => void): void => {
+const walk = (value: unknown, enter: (value: object) => void, collect?: object[]): void => {
   const seen = new Set<object>()
   if (!walked(value, seen)) return
   seen.add(value)
   enter(value)
+  collect?.push(value)
   const open: Open[] = [{ value, keys: Reflect.ownKeys(value), next: 0 }]
   while (open.length > 0) {
     const top = open[open.length - 1] as Open
@@ -57,6 +62,7 @@ const walk = (value: unknown, enter: (value: object) => void): void => {
     if (!walked(inner, seen)) continue
     seen.add(inner)
     enter(inner)
+    collect?.push(inner)
     open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
   }
 }
@@ -66,15 +72,17 @@ const nothing = (): void => {}
 /**
  * Freezes a value through its plain objects and arrays, or throws `Refused` for one that reads a key through a
  * getter at any depth and leaves it as it was: all of it is read before any of it is frozen. Each key is looked at
- * again as its value is frozen, so a value made to hide a getter from the first look is refused then. One that is
- * frozen already is walked all the same, since what is frozen at its top may hold what is not; what was seen ends a
- * walk of a value that holds itself. It costs by the size of the value, and nothing of the stack however deep it
- * goes, so it is asked only of what comes in: what a configuration holds was frozen through when it came.
+ * again as its value is frozen, so a value made to hide a getter from the first look is refused then, in exact
+ * depth-first order. Plain values previously frozen and verified by this function are skipped in O(1), while
+ * externally frozen values are still walked so unfrozen children inside them are frozen too.
  */
 export const freeze = (value: unknown): void => {
+  if (typeof value !== 'object' || value === null || verifiedFrozen.has(value)) return
   walk(value, nothing)
   // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
-  walk(value, Object.freeze)
+  const frozen: object[] = []
+  walk(value, Object.freeze, frozen)
+  for (let i = 0; i < frozen.length; i++) verifiedFrozen.add(frozen[i] as object)
 }
 
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
