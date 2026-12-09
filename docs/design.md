@@ -1228,7 +1228,10 @@ What it reads:
   returns (`neverReturns`: every run throws, calls what is typed `never` or never ends) calls, arms, tells, raises and
   moves nowhere, what it did before the throw included, since the kernel undoes a handler that throws, and a draft edit
   that never returns sets nothing; a throw on a condition, one a `catch` swallows, a call of a function typed to return,
-  an async function and an `effect` keep what came before, and the move a throwing `entered` fails is still read.
+  an async function and an `effect` keep what came before. An answer, `prepare` or `done` that always returns a refusal
+  bare is thrown, and makes nothing too. A handler or an `entered` that always moves into a state that fails as it is
+  entered, one whose `entered` never returns or always moves where that fails, makes nothing and moves nowhere, since
+  the move fails it (`failingIn`), and a `prepare` that never hands its work on launches no work and runs no `done`.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is an
   edge that names its target, and whether that is a state of this system, a peer of it or, for a call that works out
@@ -1312,9 +1315,6 @@ What it does not read yet, each where it would go:
   `declarations()` and of `STATE_KEYS`; `forward` as an answer that only passes an ask on, a branch of the
   pass-through nudge (`passThroughSlot`); and the ask form of a load, `load(to, ASK, options)`, which is read already.
   `read(ref)` reads another running state and reaches nothing.
-- **What a sure throw fails beyond itself**: the move into a state whose `entered` never returns, with the handler
-  that made it, which the kernel undoes whole; the work a `prepare` that never returns would launch; and an answer
-  every run of which returns `refuse(..)` bare, which is thrown. Each is read as written, naming more than is made.
 - **What a load's `every` says and the advisory on a handler that cancels many calls**, which legacy had: `every` is
   a value and moves nothing, so a load's line does not show it, and a handler may cancel any number of calls unsaid.
 

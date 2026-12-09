@@ -182,12 +182,13 @@ const unnamed = (graph: StateGraph, from: string, on: string, to: string | undef
 }
 /**
  * A source's last state `g` as the tool reads it, and as each kernel runs it, created with `setup`: started, then sent
- * each event of `send`. Each run is what the kernel did, in order: each timer it set or cleared (`timer`, `untimer`),
- * each work it launched or aborted (`launch`, `abort`), and each defect.
+ * each of `send`, an event by its type or an ask with no args (`{ ask }`). Each run is what the kernel did, in order:
+ * each timer it set or cleared (`timer`, `untimer`), each work it launched or aborted (`launch`, `abort`), each defect,
+ * and each answer to an ask it was sent (`answered`, or `refused` and the kind).
  */
 export const onBothKernels = async (
   source: string,
-  send: readonly string[],
+  send: readonly (string | { readonly ask: string })[],
   setup: Setup = {},
 ): Promise<{ readonly graph: StateGraph; readonly runs: Record<'reference' | 'core', readonly string[]> }> => {
   const work = mkdtempSync(join(tmpdir(), 'apack-graph-kernels-'))
@@ -212,10 +213,17 @@ export const onBothKernels = async (
         for (const output of outputs) {
           if (['timer', 'untimer', 'launch', 'abort'].includes(output.kind)) did.push(output.kind)
           if (output.kind === 'defect') did.push(`defect ${output.message}`)
+          if (output.kind === 'answer')
+            did.push(output.outcome.ok ? 'answered' : `refused ${output.outcome.failure.kind}`)
         }
       }
       step({ kind: 'start', ref: 'g', state: mod.g })
-      for (const type of send) step({ kind: 'event', to: 'g', event: { type } })
+      for (const each of send)
+        step(
+          typeof each === 'string'
+            ? { kind: 'event', to: 'g', event: { type: each } }
+            : { kind: 'ask', to: 'g', name: each.ask, args: {}, from: 'the check' },
+        )
       return did
     }
     return { graph, runs: { reference: runOn(reference), core: runOn(core) } }

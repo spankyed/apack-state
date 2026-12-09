@@ -11,6 +11,7 @@ import { analyseGraphs, type StateGraph } from '../../graph/index.ts'
 import { run } from './cases.mts'
 import {
   dead,
+  door,
   graphsIn,
   messages,
   onBothKernels,
@@ -642,6 +643,283 @@ export const g = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: number 
         late,
       )
       strictEqual(calls(graphsIn(late)[0]!), true)
+    },
+  ],
+  // holds: graph.sure-throw-makes-nothing
+  [
+    'a handler or an entered every run of which moves into a state that fails as it is entered makes nothing, its move included, as both kernels undo it: one whose `entered` throws, one around it, one it starts in, or one whose `entered` surely moves into such a state; a move that may go elsewhere, a handler that may stay, an `entered` that may return, and one whose move one around it may make first, keep what they make',
+    async () => {
+      // `GO` in `idle` is the step, or moves to `s`, whose `entered` is. The step calls `x`, arms `t`, raises `UP`, which
+      // calls `y`, and moves where it is given.
+      const program = (moves: string, by: 'GO' | 'entered'): string => {
+        const step = `{ call('x'); arm('t'); raise({ type: 'UP' }); ${moves} }`
+        return `
+const fail = (): never => {
+  throw new Error('fails')
+}
+type Shape = {
+  data: { k: boolean }
+  calls: { x: 'single'; y: 'single' }
+  arms: { t: 'single' }
+  states: {
+    idle: {}
+    s: {}
+    bad: {}
+    maybe: {}
+    outer: { states: { inner: {} } }
+    nest: { states: { deep: {} } }
+    hop: {}
+    wrap: { states: { in: {} } }
+    quiet: { states: { in: {} } }
+    cover: { states: { in: {} } }
+    heard: { states: { in: {} } }
+    ping: {}
+    pong: {}
+    got: {}
+  }
+}
+export const g = state<Shape, { type: 'GO' }, {}, { type: 'UP' }>()({
+  data: { k: false },
+  initial: 'idle',
+  calls: ({ single }) => ({ x: single({ work: async () => 1 }), y: single({ work: async () => 2 }) }),
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
+  internal: { UP: (_, { call }) => { call('y') } },
+  states: {
+    idle: { on: { GO: ${by === 'GO' ? `(_, { call, arm, raise, data }) => ${step}` : "() => ({ at: 's' })"} } },
+    s: {${by === 'entered' ? ` entered: ({ call, arm, raise, data }) => ${step} ` : ''}},
+    bad: { entered: () => { throw new Error('no') } },
+    maybe: { entered: ({ data }) => { if (data.k) throw new Error('no') } },
+    outer: { entered: () => fail(), initial: 'inner', states: { inner: {} } },
+    nest: { initial: 'deep', states: { deep: { entered: () => { throw new Error('no') } } } },
+    hop: { entered: () => ({ at: 'bad' }) },
+    wrap: { entered: () => ({ at: 'got' }), initial: 'in', states: { in: { entered: () => ({ at: 'bad' }) } } },
+    quiet: { entered: () => {}, initial: 'in', states: { in: { entered: () => ({ at: 'bad' }) } } },
+    cover: { entered: () => ({ at: 'got' }), initial: 'in', states: { in: { entered: () => fail() } } },
+    heard: { on: { GO: () => ({ at: 'got' }) }, initial: 'in', states: { in: { entered: () => ({ at: 'bad' }) } } },
+    ping: { entered: () => ({ at: 'pong' }) },
+    pong: { entered: () => ({ at: 'ping' }) },
+    got: {},
+  },
+})
+`
+      }
+      const to = (target: string): string => `return { at: '${target}' as const }`
+      // Each move, whether the graph reads the step as making what it does, and whether a kernel makes it.
+      const forms: ReadonlyArray<readonly [string, boolean, boolean]> = [
+        [to('bad'), false, false],
+        [to('outer'), false, false],
+        [to('outer.inner'), false, false],
+        [to('nest'), false, false],
+        [to('nest.deep'), false, false],
+        [to('hop'), false, false],
+        [to('quiet'), false, false],
+        [to('cover'), false, false],
+        [to('heard'), false, false],
+        [`if (data.k) ${to('bad')}; ${to('hop')}`, false, false],
+        [to('maybe'), true, true],
+        [to('wrap'), true, true],
+        [to('wrap.in'), true, true],
+        [to('got'), true, true],
+        [`if (data.k) ${to('bad')}; ${to('got')}`, true, true],
+        // One that may stay is read as written: a run of it that moves fails, and the graph names more than is made.
+        [`if (data.k) return; ${to('bad')}`, true, false],
+        // So is a move into states whose `entered`s move into each other, which the kernel's budget refuses.
+        [to('ping'), true, false],
+      ]
+      for (const by of ['GO', 'entered'] as const)
+        for (const [moves, read, made] of forms) {
+          const source = program(moves, by)
+          const said = `${by}: ${moves}`
+          deepStrictEqual(typeErrorsIn(source), [], said)
+          const { graph, runs } = await onBothKernels(source, ['GO'])
+          const shown = `${said}\n${messages(graph).join('; ')}`
+          strictEqual(graph.complete, true, shown)
+          strictEqual(
+            graph.calls.some((each) => each.startsWith('x:')),
+            read,
+            shown,
+          )
+          strictEqual(
+            graph.arms.some((each) => each.name === 't'),
+            read,
+            shown,
+          )
+          strictEqual((graph.selfEvents ?? []).includes('UP'), read, shown)
+          const step = by === 'GO' ? 'idle' : 's'
+          strictEqual(
+            graph.moves.some((each) => each.from === step && each.on === by),
+            read,
+            shown,
+          )
+          // What `GO` moves to is `s` where its `entered` is the step, which fails with it.
+          if (by === 'entered')
+            strictEqual(
+              graph.moves.some((each) => each.from === 'idle' && each.on === 'GO'),
+              read,
+              shown,
+            )
+          // The move an `entered` gives is read as written where one around it may move first, and is no move where it
+          // fails.
+          ok(
+            graph.moves.some((each) => each.from === 'wrap.in' && each.on === 'entered'),
+            shown,
+          )
+          ok(!graph.moves.some((each) => ['hop', 'quiet.in', 'heard.in'].includes(each.from)), shown)
+          deepStrictEqual(runs.core, runs.reference, said)
+          const ran = runs.reference
+          strictEqual(ran.filter((each) => each === 'launch').length, made ? 2 : 0, `${said}\n${ran.join('; ')}`)
+          strictEqual(ran.includes('timer'), made, `${said}\n${ran.join('; ')}`)
+          strictEqual(
+            ran.some((each) => each.startsWith('defect')),
+            !made,
+            `${said}\n${ran.join('; ')}`,
+          )
+        }
+      // A move not read where it is written may go anywhere, and a handler given by name is read as its type says:
+      // each makes what it does, as does a move into a state part of which is not read, whose `entered` may be another.
+      const makes = (graph: StateGraph): boolean => graph.calls.some((each) => each.startsWith('x:'))
+      const unread = program(`return { at: ('go' + 't') as any }`, 'GO')
+      deepStrictEqual(typeErrorsIn(unread), [], unread)
+      const { graph: anywhere, runs } = await onBothKernels(unread, ['GO'])
+      strictEqual(makes(anywhere), true, messages(anywhere).join('; '))
+      strictEqual(runs.reference.includes('launch'), true, runs.reference.join('; '))
+      // Nor is a move to text, which the door refuses: it moves on every run, to where the graph does not read.
+      const text = program(`return { at: String('got') }`, 'GO')
+      ok(typeErrorsIn(text).length > 0, text)
+      const { graph: toText, runs: textRuns } = await onBothKernels(text, ['GO'])
+      strictEqual(makes(toText), true, messages(toText).join('; '))
+      strictEqual(textRuns.reference.includes('launch'), true, textRuns.reference.join('; '))
+      const named = program(to('bad'), 'GO').replace(
+        /GO: \(_, \{ call, arm, raise, data \}\) => (\{.*\}) \} \},/,
+        'GO: going } },',
+      )
+      const going = named.replace(
+        'export const g',
+        `const going = (): { at: 'bad' } => ({ at: 'bad' })\nexport const g`,
+      )
+      deepStrictEqual(typeErrorsIn(going), [], going)
+      ok(
+        only(going).moves.some((each) => each.from === 'idle' && each.to.includes('bad')),
+        going,
+      )
+      const hidden = program(to('bad'), 'GO')
+        .replace('bad: { entered:', 'bad: { ...more, entered:')
+        .replace('export const g', 'declare const more: {}\nexport const g')
+      deepStrictEqual(typeErrorsIn(hidden), [], hidden)
+      strictEqual(makes(only(hidden)), true, messages(only(hidden)).join('; '))
+    },
+  ],
+  // holds: graph.sure-throw-makes-nothing
+  [
+    'an answer, its prepare or its done every run of which returns a refusal bare makes nothing, as the kernel throws it and undoes the step, and a prepare that makes nothing, or answers the ask itself on every run, launches no work, so what the work does and its done are not made; a refusal given beside a change, and one that may not be given, keep what the step makes',
+    async () => {
+      // `GET` is answered at once, or by work that asks `other` and whose `done` arms `t` and moves to `got`. What
+      // answers calls `x`.
+      const program = (answer: string): string => `
+type Shape = { data: { k: boolean }; calls: { x: 'single' }; arms: { t: 'single' }; states: { idle: {}; got: {} } }
+type Asks = { GET: { args: {}; answer: number; refuses: 'no' } }
+export const g = state<Shape, never, Asks>()({
+  data: { k: false },
+  initial: 'idle',
+  calls: ({ single }) => ({ x: single({ work: async () => 1 }) }),
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
+  states: { idle: { answers: ${answer} }, got: {} },
+})
+`
+      const plain = (end: string): string => `{ GET: (_, { call, refuse, data }) => { call('x'); ${end} } }`
+      const prepared = (end: string, done = "arm('t'); return answered(1, { at: 'got' })"): string =>
+        `(answer) => ({ GET: answer('GET', { prepare: (_, { call, refuse, data, awaits }) => { call('x'); ${end} }, work: async (_, { ask }) => { await ask('other', 'PING', {}); return 1 }, done: (_, { arm, refuse }) => { ${done} } }) })`
+      const refused = "return refuse('no', 'never')"
+      // What answers, whether the graph reads it as calling `x`, launching its work and arming `t` once that settles,
+      // and what each kernel does as it is asked: the work it launches and how it answers.
+      const forms: ReadonlyArray<readonly [string, boolean, boolean, readonly string[]]> = [
+        [plain(refused), false, false, ['refused no']],
+        [plain("const no = refuse('no', 'never'); return no"), false, false, ['refused no']],
+        [plain(`if (data.k) ${refused}; else return refuse('no', 'other')`), false, false, ['refused no']],
+        [plain(`if (data.k) ${refused}; return 1`), true, false, ['launch', 'answered']],
+        [plain("return data.k ? refuse('no', 'one') : 1"), true, false, ['launch', 'answered']],
+        [plain("return answered(refuse('no', 'kept'))"), true, false, ['launch', 'refused no']],
+        [plain('return 1'), true, false, ['launch', 'answered']],
+        [prepared(refused), false, false, ['refused no']],
+        [prepared("throw new Error('no')"), false, false, ['refused failed']],
+        [prepared("if (data.k) throw new Error('no'); return 1"), true, true, ['launch', 'launch']],
+        [prepared('return 1'), true, true, ['launch', 'launch']],
+        [prepared('if (data.k) return answered(1)'), true, true, ['launch', 'launch']],
+        [prepared('if (data.k) return answered(1); return'), true, true, ['launch', 'launch']],
+        [prepared("return answered(refuse('no', 'kept'))"), true, false, ['launch', 'refused no']],
+        [prepared('return answered(1)'), true, false, ['launch', 'answered']],
+        [prepared('return awaits(async () => 2, () => 1)'), true, false, ['launch', 'launch']],
+        [prepared(`if (data.k) ${refused}; return answered(1)`), true, false, ['launch', 'answered']],
+      ]
+      for (const [answer, calls, works, ran] of forms) {
+        const source = program(answer)
+        deepStrictEqual(typeErrorsIn(source), [], answer)
+        const { graph, runs } = await onBothKernels(source, [{ ask: 'GET' }])
+        const shown = `${answer}\n${messages(graph).join('; ')}`
+        strictEqual(graph.complete, true, shown)
+        strictEqual(
+          graph.calls.some((each) => each.startsWith('x:')),
+          calls,
+          shown,
+        )
+        strictEqual(graph.reaches.includes("ask 'other'"), works, shown)
+        strictEqual(
+          graph.arms.some((each) => each.name === 't'),
+          works,
+          shown,
+        )
+        strictEqual(
+          graph.moves.some((each) => each.to.includes('got')),
+          works,
+          shown,
+        )
+        deepStrictEqual(runs.core, runs.reference, answer)
+        deepStrictEqual(
+          runs.reference.filter((each) => !each.startsWith('defect')),
+          ran,
+          `${answer}\n${runs.reference.join('; ')}`,
+        )
+      }
+      // Neither is an answer whose ends are not settled as written, as a `with` leaves them, which only a program that does
+      // not compile writes, nor a `prepare` an option after which may be another: each is read as written.
+      const withIn = program(plain(`with ({}) {} ${refused}`))
+      strictEqual(
+        graphsIn(withIn)[0]!.calls.some((each) => each.startsWith('x:')),
+        true,
+        withIn,
+      )
+      const overwritten = program(prepared(refused).replace('done:', '...more, done:')).replace(
+        'export const g',
+        'declare const more: {}\nexport const g',
+      )
+      deepStrictEqual(typeErrorsIn(overwritten), [], overwritten)
+      strictEqual(only(overwritten).reaches.includes("ask 'other'"), true, messages(only(overwritten)).join('; '))
+      // An exit that returns a refusal, which the door refuses, returns it to a kernel that drops it: what it calls is
+      // called.
+      const exit = `import type { Refusal } from '${door}'\ndeclare const no: Refusal\n${program(
+        "{ GET: () => 1 }, exit: ({ call }) => { call('x'); return no }",
+      )}`
+      ok(typeErrorsIn(exit).length > 0, exit)
+      strictEqual(
+        graphsIn(exit)[0]!.calls.some((each) => each.startsWith('x:')),
+        true,
+        exit,
+      )
+      // A done that refuses bare arms nothing; one that gives its refusal beside a change, or may answer, arms.
+      for (const [done, arms] of [
+        [`arm('t'); ${refused}`, false],
+        [`arm('t'); if (data.k) ${refused}; return 1`, true],
+        [`arm('t'); return answered(refuse('no', 'kept'))`, true],
+      ] as const) {
+        const source = program(prepared('return 1', done).replace('{ arm, refuse }', '{ arm, refuse, data }'))
+        deepStrictEqual(typeErrorsIn(source), [], done)
+        const [graph] = graphsIn(source)
+        strictEqual(
+          graph!.arms.some((each) => each.name === 't'),
+          arms,
+          `${done}\n${messages(graph!).join('; ')}`,
+        )
+      }
     },
   ],
   // holds: graph.runs-read

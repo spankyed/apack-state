@@ -36,7 +36,7 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | 225 | One child form, `Started`, everywhere; a call that works out whom it asks; a net's name handed on as `{ root }` | Merged |
 | 226 | Three lifecycle forms, `entered`, `exit` and `effect`, with `onExit` and `defer` kept where they acquire | Merged |
 | 227 | The circle rule: `legacy`'s on both kernels, refused by the door where the types know and reported by the graph | Merged |
-| 229 | The graph reads a step that never returns as making nothing, and a draft edit by where its runs go | Open |
+| 229 | The graph reads a step that never returns as making nothing, as it reads a bare refusal, a move into a state that fails as it is entered and the work a `prepare` never hands on, and a draft edit by where its runs go | Open |
 
 224 to 227 are the four author-facing changes the owner approved on 2026-12-08 against `master` a557f53; 224 and 226
 depart from `legacy` where the owner said so, and the rows they change say **replaced**.
@@ -67,9 +67,9 @@ kernel's branch.
 | 3, models | 191 | 0 |
 | 4, the kernel and the simulated host | 303 | 0 |
 | 5, the runtime | 340 | 0 |
-| 6, apack moves | 355 | 0 |
+| 6, apack moves | 356 | 0 |
 
-`npm run gate -- 1` to `-- 6` each say every need is held, at `master` 7b8ab02. A stage's needs are its own and those
+`npm run gate -- 1` to `-- 6` each say every need is held, at the head of 229. A stage's needs are its own and those
 of the stages before it, so each count includes the one above it.
 
 Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mjs` holds `core/` to the reference

@@ -513,6 +513,13 @@ test('a draft edit is read by where its runs go: a write no run reaches, after a
     '{ [1].forEach(() => { draft.page += 1 }) }',
   ])
     deepStrictEqual(circlesIn(edit(body)), [defect('load list', 'done', 'page')], body)
+  // One given beside a move into a state that fails as it is entered fails with it, and sets nothing.
+  const moving = (entered: string): string =>
+    atRoot(
+      `loads: (load) => ({ list: load({ from: ['page'], args: ({ page }) => page, work: read, done: () => ({ at: 'b', data: (draft) => { draft.page += 1 } }) }) })`,
+    ).replace('b: {}', `b: { entered: ${entered} }`)
+  deepStrictEqual(circlesIn(moving("() => { throw new Error('no') }")), [])
+  deepStrictEqual(circlesIn(moving('() => {}')), [defect('load list', 'done', 'page')])
 })
 
 test('a defect fails --check, and one that may be does not', () => {
