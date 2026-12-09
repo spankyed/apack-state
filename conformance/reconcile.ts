@@ -949,6 +949,79 @@ export const reconcile: readonly Case[] = [
 
   // holds: reconcile.circle-refused
   {
+    name: 'the setups of the states a delivery enters are the step that heard it, and so are the moves they give',
+    run: (kernel) => {
+      const follows = (at: string): Readonly<Record<string, Follows>> => ({
+        rows: {
+          from: ['page'],
+          args: (data) => ({ page: data['page'] }),
+          feature: 'f',
+          view: 'v',
+          updated: () => ({ at }),
+        },
+      })
+      const circle =
+        "s follows rows is asked from the field 'page', which its own delivery set in the step that heard it: a circle, so what it has goes on as it was until a later step asks it for something else. Set 'page' in the done of a call instead, which a later step takes"
+      const entering = define({
+        data: { page: 1 },
+        initial: 'a',
+        follows: follows('b'),
+        states: { a: {}, b: { setup: () => ({ at: 'c', data: { page: 2 } }) }, c: {} },
+      })
+      const b = bench(kernel)
+      const out = b.step({ kind: 'view', follow: only(b.start('s', entering), 'follow').follow, rows: [] })
+      equal(
+        [b.read('s')?.at, b.read('s')?.data],
+        ['c', { page: 2 }],
+        'the move a setup of the state the delivery entered gave is made, with its change',
+      )
+      equal(
+        [of(out, 'defect').map((defect) => defect.message), of(out, 'unfollow'), of(out, 'follow')],
+        [[circle], [], []],
+        'and the field it set is a circle of the delivery the step heard, so what it follows goes on',
+      )
+
+      const setting = define({
+        data: { page: 1 },
+        initial: 'a',
+        follows: follows('b'),
+        states: { a: {}, b: { setup: () => ({ data: { page: 2 } }) } },
+      })
+      const c = bench(kernel)
+      const set = c.step({ kind: 'view', follow: only(c.start('s', setting), 'follow').follow, rows: [] })
+      equal(
+        [c.read('s')?.at, c.read('s')?.data, of(set, 'defect').map((defect) => defect.message)],
+        ['b', { page: 2 }, [circle]],
+        'a change of the fields alone is the same',
+      )
+
+      const bouncing = define({
+        data: { page: 1 },
+        initial: 'a',
+        follows: follows('p'),
+        states: {
+          a: {},
+          p: { setup: () => ({ at: 'q', data: { page: 2 } }), exit: () => undefined },
+          q: { setup: () => ({ at: 'p', data: { page: 3 } }), exit: () => undefined },
+        },
+      })
+      const d = bench(kernel)
+      const refused = d.step({ kind: 'view', follow: only(d.start('s', bouncing), 'follow').follow, rows: [] })
+      equal(
+        [d.read('s')?.at, d.read('s')?.data, logOf(refused)?.handled[0]?.outcome],
+        ['a', { page: 1 }, 'refused'],
+        'setups that move to each other are refused by the budget, and nothing of the delivery is kept',
+      )
+      equal(
+        of(refused, 'defect').map((defect) => defect.message.includes("the step's budget")),
+        [true],
+        'so the budget is its one defect, and no field it is asked from changed to be a circle',
+      )
+    },
+  },
+
+  // holds: reconcile.circle-refused
+  {
     name: 'a circle through two declarations is refused where it would close, and the one it reached goes on',
     run: (kernel) => {
       const state = define({
