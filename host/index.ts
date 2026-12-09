@@ -54,6 +54,18 @@ export interface Store {
   readonly durable: () => number
   /** Tells how far it is durable, each time that moves, and of a loss. It gives a way to stop being told. */
   readonly watch: (told: StoreTold) => () => void
+  /**
+   * Whether an error thrown by `committed()` or `unit()` is a write conflict on which the host replays the step from
+   * the same configuration and input. Without it, no step is replayed.
+   */
+  readonly isConflict?: (error: unknown) => boolean
+  /**
+   * Takes back an open step transaction when a write conflict was seen inside `unit()` before `committed()` ran.
+   * Optional: a store that rolls back before throwing needs none.
+   */
+  readonly rollback?: () => void
+  /** How many times a conflicted step is replayed before its commit is refused. Defaults to 3. */
+  readonly retries?: number
 }
 
 export interface Clock {
@@ -862,7 +874,78 @@ export const host = (ports: Ports): Host => {
     const begun =
       input.kind === 'ask' ? deliveries.get(input.from) : input.kind === 'settled' ? working.get(input.work) : undefined
     const before = store.committed()
-    const stepped = within(begun, () => kernel.step(config, { ...input, at: clock.now() } as Input, store.unit))
+    const stamped = { ...input, at: clock.now() } as Input
+    const isConflict = store.isConflict
+    const matchesConflict = (error: unknown): boolean =>
+      isConflict !== undefined && safe('conflict', () => isConflict(error)) === true
+    const maxRetries =
+      isConflict === undefined
+        ? 0
+        : store.retries === undefined || !Number.isFinite(store.retries)
+          ? 3
+          : Math.max(0, Math.floor(store.retries))
+
+    let stepped!: ReturnType<Kernel['step']>
+    let commit = before
+    let commitConflict: { readonly error: unknown } | undefined
+
+    for (let attempt = 0; ; attempt++) {
+      let unitConflict: { readonly error: unknown } | undefined
+      const attemptUnit: Unit =
+        isConflict === undefined
+          ? store.unit
+          : (run) => {
+              if (unitConflict !== undefined) throw unitConflict.error
+              try {
+                return store.unit(run)
+              } catch (error) {
+                if (unitConflict === undefined && matchesConflict(error)) unitConflict = { error }
+                throw error
+              }
+            }
+
+      stepped = within(begun, () => kernel.step(config, stamped, attemptUnit))
+
+      if (unitConflict !== undefined) {
+        if (store.rollback !== undefined) safe('rollback', () => store.rollback?.())
+        if (attempt < maxRetries) continue
+        commitConflict = unitConflict
+        break
+      }
+
+      try {
+        commit = store.committed()
+        commitConflict = undefined
+        break
+      } catch (error) {
+        if (matchesConflict(error)) {
+          if (attempt < maxRetries) continue
+          commitConflict = { error }
+          break
+        }
+        throw error
+      }
+    }
+
+    if (commitConflict !== undefined) {
+      const reason = commitConflict.error instanceof Error ? commitConflict.error.message : String(commitConflict.error)
+      const message = `a step commit was refused by a write conflict after ${maxRetries + 1} attempt(s): ${reason}`
+      safe('defect', () => outside.defect?.({ message, error: commitConflict.error }))
+      if (input.kind === 'ask') {
+        deliveries.delete(input.from)
+        end(input.from, { ok: false, failure: { kind: 'failed', message } })
+      }
+      if (taken !== undefined && input.kind === 'start') safe('taken', () => taken(false))
+      // An external input (event, ask, start) that never committed leaves config and all live handles intact, so the
+      // system continues. A lifecycle input (settled, acquired, released, stop, drain, etc.) cannot be dropped without
+      // stranding owed work or holds, so the host shuts down cleanly.
+      if (input.kind !== 'event' && input.kind !== 'ask' && input.kind !== 'start') {
+        shut('failed', message)
+      }
+      watch.after?.()
+      return released(waiter)
+    }
+
     // The work an answer launched is delivered as the ask it answers, whichever input began the step
     for (const output of stepped.outputs) {
       if (output.kind !== 'launch' || output.asked === undefined) continue
@@ -871,7 +954,6 @@ export const host = (ports: Ports): Host => {
     }
     if (input.kind === 'settled') working.delete(input.work)
     if (input.kind === 'asker-gone') deliveries.delete(input.from)
-    const commit = store.committed()
     // The answer to an ask that was given up may be held still, and the name is that ask's until it has left
     if (input.kind === 'asker-gone' && open.get(input.from)?.going) {
       if (store.watermark && commit > durable) open.set(input.from, { goneBy: commit })

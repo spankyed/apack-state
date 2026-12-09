@@ -1967,4 +1967,194 @@ for (const [name, kernel] of kernels) {
     equal(h.read('s'), undefined, 'and what it gave back was stopped')
     h.close('done')
   })
+
+  // holds: step.replays-on-conflict
+  test(`${name}: a step whose commit conflicts replays from the same configuration and input with nothing observed of refused runs`, async (t) => {
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule, { watermark: true })
+      const CONFLICT = new Error('WRITE_CONFLICT')
+      let conflictsLeft = 2
+      let handlerRuns = 0
+      let launched = 0
+      const told = []
+      const defects = []
+      const timestamps = []
+      let externalRow = 10
+      const store = {
+        ...s.store,
+        isConflict: (error) => error === CONFLICT,
+        committed: () => {
+          if (conflictsLeft > 0 && s.store.get('v') !== undefined) {
+            conflictsLeft -= 1
+            externalRow += 5
+            // Roll back uncommitted row just as a conflicted commit does
+            s.store.put('v', undefined)
+            throw CONFLICT
+          }
+          return s.store.committed()
+        },
+      }
+      const h = host({
+        kernel,
+        store,
+        clock: s.clock,
+        calls: s.calls,
+        outside: {
+          peer: (peer, event) => void told.push([peer, event.type, event.v]),
+          defect: (d) => void defects.push(d.message),
+        },
+      })
+      h.start(
+        's',
+        define({
+          data: { n: 0 },
+          answers: {
+            SAVE: (_args, { data, tell, now }) => {
+              handlerRuns += 1
+              timestamps.push(now)
+              const v = externalRow + data.n + 1
+              s.store.put('v', v)
+              tell({ peer: 'window' }, { type: 'SAVED', v })
+              return answered(v, { data: { n: data.n + 1 } })
+            },
+            WORK: {
+              prepare: (args, { data }) => {
+                s.store.put('v', args)
+                return { next: data.n + args }
+              },
+              work: (input) => ((launched += 1), input.next),
+              done: (outcome) => (outcome.ok ? outcome.value : -1),
+            },
+          },
+        }),
+      )
+      let saved
+      let worked
+      schedule.does(
+        'user',
+        ['saves', () => void h.ask('s', 'SAVE', undefined).outcome.then((o) => (saved = o))],
+        ['works', () => void h.ask('s', 'WORK', 3).outcome.then((o) => (worked = o))],
+      )
+      return async () => {
+        await h.settled()
+        equal(defects, [], 'replayed conflicts report no defect')
+        equal(handlerRuns, 3, 'handler ran once per refused attempt plus the succeeding commit')
+        equal(new Set(timestamps).size, 1, 'every replay receives the exact same input timestamp')
+        equal(saved, { ok: true, value: 21 }, 'the succeeding replay sees the fresh external row (20 + 1)')
+        equal(worked, { ok: true, value: 4 }, 'subsequent work ask sees committed state')
+        equal(launched, 1, 'work launches exactly once')
+        equal(told, [['window', 'SAVED', 21]], 'peer hears only the committed run, never the refused runs')
+        equal(h.read('s')?.data.n, 1, 'state advanced once')
+      }
+    })
+    ok(orders > 1, `it ran ${orders} orders`)
+    t.diagnostic(`${orders} orders`)
+  })
+
+  // holds: step.replays-on-conflict
+  test(`${name}: unit-level conflict triggers rollback and replay; exhausted external conflict continues cleanly while exhausted settled conflict shuts`, async () => {
+    const CONFLICT = new Error('WRITE_CONFLICT')
+    let mode = 'unit-once'
+    let rollbacks = 0
+    let commit = 0
+    let dirty = false
+    const rows = new Map()
+    let staged
+    const store = {
+      watermark: false,
+      isConflict: (error) => error === CONFLICT,
+      retries: 2,
+      rollback: () => {
+        rollbacks += 1
+        staged = undefined
+        dirty = false
+      },
+      unit: (run) => {
+        if (staged === undefined) staged = new Map(rows)
+        const snap = new Map(staged)
+        const was = dirty
+        try {
+          if (mode === 'unit-once') {
+            mode = 'ok'
+            throw CONFLICT
+          }
+          if (mode === 'always-unit') throw CONFLICT
+          return run()
+        } catch (error) {
+          staged = snap
+          dirty = was
+          throw error
+        }
+      },
+      committed: () => {
+        if (mode === 'always-commit' && dirty) {
+          staged = undefined
+          dirty = false
+          throw CONFLICT
+        }
+        if (staged !== undefined) {
+          rows.clear()
+          for (const [k, v] of staged) rows.set(k, v)
+          staged = undefined
+        }
+        if (!dirty) return commit
+        dirty = false
+        return ++commit
+      },
+      durable: () => commit,
+      watch: () => () => {},
+    }
+    const defects = []
+    const h = host({
+      kernel,
+      store,
+      clock: { now: () => 0, after: () => () => {} },
+      outside: { defect: (d) => void defects.push(d.message) },
+    })
+    const writeRow = (k, v) => {
+      staged.set(k, v)
+      dirty = true
+    }
+    h.start(
+      's',
+      define({
+        data: { n: 0 },
+        on: { PUT: (_e, { data }) => (writeRow('n', data.n + 1), { data: { n: data.n + 1 } }) },
+        answers: {
+          ADD: (args, { data }) => (
+            writeRow('n', data.n + args),
+            answered(data.n + args, { data: { n: data.n + args } })
+          ),
+          SLOW: {
+            work: () => 'done',
+            done: (_o, { data }) => (writeRow('done', 1), answered(data.n, { data: { n: data.n + 1 } })),
+          },
+        },
+      }),
+    )
+    // 1. Unit-level conflict rolls back and succeeds on replay
+    equal(await h.ask('s', 'ADD', 2).outcome, { ok: true, value: 2 })
+    equal([rollbacks, defects, rows.get('n'), h.read('s')?.data.n], [1, [], 2, 2])
+
+    // 2. Exhausted commit conflict on an external ask refuses the ask, reports 1 defect, and keeps the system alive
+    mode = 'always-commit'
+    const failed = await h.ask('s', 'ADD', 5).outcome
+    equal([failed.ok, failed.failure?.kind, h.closed()], [false, 'failed', false])
+    equal(defects.length, 1)
+    ok(/refused by a write conflict after 3 attempt\(s\)/.test(defects[0]), defects[0])
+    equal([rows.get('n'), h.read('s')?.data.n], [2, 2], 'nothing committed on exhausted conflict')
+
+    // System continues running cleanly once conflicts subside
+    mode = 'ok'
+    equal(await h.ask('s', 'ADD', 3).outcome, { ok: true, value: 5 })
+    equal([rows.get('n'), h.read('s')?.data.n], [5, 5])
+
+    // 3. Exhausted conflict on a lifecycle `settled` step shuts the system cleanly so no owed work wedges idle()
+    const slow = h.ask('s', 'SLOW', undefined)
+    mode = 'always-unit'
+    const slowOutcome = await slow.outcome
+    await h.settled()
+    equal([slowOutcome.ok, slowOutcome.failure?.kind, h.closed()], [false, 'failed', true])
+    ok(rollbacks >= 4, 'each unit-level conflict attempt rolled back')
+  })
 }

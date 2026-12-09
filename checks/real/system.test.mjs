@@ -6,7 +6,7 @@
 import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { state, stateIn } from '../../door/index.ts'
+import { answered, state, stateIn } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -930,5 +930,72 @@ for (const [name, kernel] of kernels) {
       ok(store.durable() >= put, 'which the store had made durable')
     }
     equal(defects, [])
+  })
+
+  // holds: step.replays-on-conflict
+  test(`${name}: on a real SQLite store, a write conflict replays the step cleanly and an exhausted external conflict leaves the system running`, async (t) => {
+    const base = sqliteStore()
+    const CONFLICT = new Error('SQLITE_BUSY_SNAPSHOT')
+    let conflictsLeft = 2
+    let alwaysConflict = false
+    let stepWrote = false
+    const store = {
+      watermark: base.watermark,
+      unit: base.unit,
+      durable: base.durable,
+      watch: base.watch,
+      isConflict: (error) => error === CONFLICT,
+      retries: 2,
+      committed: () => {
+        if (stepWrote && (alwaysConflict || conflictsLeft > 0)) {
+          stepWrote = false
+          if (conflictsLeft > 0) conflictsLeft -= 1
+          // Simulate rolling back the failed SQLite commit
+          base.committed()
+          throw CONFLICT
+        }
+        stepWrote = false
+        return base.committed()
+      },
+    }
+    const defects = []
+    const sys = runtime(kernel)({ clock, store, onDefect: (defect) => void defects.push(defect.message) })
+    t.after(() => {
+      sys.close()
+      base.close()
+    })
+    let runs = 0
+    const peerEvents = []
+    sys.peer('window', (event) => void peerEvents.push(event.n))
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        answers: {
+          PUT: (_args, { data, tell }) => {
+            runs += 1
+            const n = data.n + 1
+            stepWrote = true
+            base.put('n', n)
+            tell({ peer: 'window' }, { type: 'CHANGED', n })
+            return answered(n, { data: { n } })
+          },
+        },
+      }),
+    )
+    // Replays twice on conflict and commits on the 3rd attempt with exact-once peer emission
+    await sys.ask(s, 'PUT', undefined).outcome
+    await sys.settled()
+    equal([runs, peerEvents, sys.read(s)?.data.n, defects], [3, [1], 1, []])
+
+    // Exhausted conflict refuses the ask, reports 1 defect, and leaves the system running for later asks
+    alwaysConflict = true
+    const refused = await sys.ask(s, 'PUT', undefined).outcome
+    equal([refused.ok, refused.failure?.kind, sys.closed(), defects.length], [false, 'failed', false, 1])
+
+    alwaysConflict = false
+    await sys.ask(s, 'PUT', undefined).outcome
+    await sys.settled()
+    equal([peerEvents, sys.read(s)?.data.n, base.get('n')], [[1, 2], 2, 2])
   })
 }

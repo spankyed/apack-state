@@ -260,7 +260,9 @@ export const edited = (data: object, edit: (draft: unknown) => unknown): Table =
   const changedDirty = changedCopies(dirty, canon)
   if (changedDirty.size === 0) return {}
 
-  // Fast path 2: only the root `data` itself changed, and none of its written values reach a draft proxy
+  // Fast path 2: only the root `data` itself changed, and none of its written values reach a draft proxy.
+  // Assumes no untouched nested object in `data` points back to the root `data` object itself — an invariant that
+  // always holds for kernel state snapshots (each snapshot is a fresh top-level object spread).
   const rootState = byOrig.get(data)
   if (changedDirty.size === 1 && rootState !== undefined && changedDirty.has(data) && rootState.copy !== undefined) {
     const rootCopy = rootState.copy
