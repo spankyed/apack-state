@@ -5,7 +5,7 @@ import type { GraphEdge, GraphFinding, GraphOptions, StateGraph } from './index.
 import { leadingSuppressDirective } from './directives.ts'
 import { askedFrom, askingOf, circlesOf, type CircleFinding } from './circle.ts'
 import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './declared.ts'
-import { endsOf, isUnreached } from './flow.ts'
+import { endsOf, isUnreached, neverReturns } from './flow.ts'
 import {
   createSpreadCache,
   findFlattenedOption,
@@ -1011,8 +1011,7 @@ const analyseState = (
         const read = entered && handlerAt(entered.path, entered.on, entered.table)
         const outside = read ? [...read.to].filter((target) => !inside(target, declaring)) : []
         // The move an `entered` gives is made once the move has entered everything, and is not made where one an
-        // `entered` around it gave first has left its state. One that never returns, throwing, keeps nothing the
-        // move did
+        // `entered` around it gave first has left its state. One that never returns began nothing (`scanStep`)
         const first = [...enteredMoves].some((path) => path !== setup && around(path, setup))
         if (read && !read.unknown && !first && outside.length === read.to.size && entered.stays === false) continue
         if (surelyTaken(alwaysRaised(by), declaring)) {
@@ -1601,6 +1600,17 @@ const analyseState = (
       scanning = outer
     }
   }
+  /**
+   * Scans what runs in a step, as a handler, an answer, its `prepare` and `done`, a timer's `expired`, what a
+   * declaration hears with, an `entered` or an `exit`: one no run of which returns makes nothing, what it did before it
+   * threw included, since the kernel undoes a handler that throws, and an `entered` that throws fails the move that
+   * entered its state. An `effect` runs outside any step, and is scanned as a handler is (`scanHandler`).
+   */
+  const scanStep = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
+    const fn = inlineHandlerFn(written)
+    if (fn && neverReturns(env, fn)) return
+    scanHandler(written, at, scopeIndex, fromAsk)
+  }
   const scanHandlerOf = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
     const fn = inlineHandlerFn(written)
     if (!fn) {
@@ -2075,7 +2085,7 @@ const analyseState = (
             scan(opt.node, here)
             markUnknown(`could not statically read ${where(path, `${label}.${opt.name}`)}`, opt.node)
           } else if (opt === doneFound?.entry || opt.name === 'prepare') {
-            scanHandler(opt.node, here, 1, item.name)
+            scanStep(opt.node, here, 1, item.name)
             // What `prepare` returns may be `prepared(...)` or `answered(...)` with a change, as what `done` returns may.
             if (opt.name === 'prepare' && opt.kind === 'prop') {
               const prepareNode = ts.isPropertyAssignment(opt.node) ? opt.node.initializer : opt.node
@@ -2107,7 +2117,7 @@ const analyseState = (
         }
         continue
       }
-      scanHandler(item.node, here, 1, name === 'answers' ? item.name : undefined)
+      scanStep(item.node, here, 1, name === 'answers' ? item.name : undefined)
       handler(item.node, here, path, label, name)
     }
     if (hasUnread) {
@@ -2197,7 +2207,7 @@ const analyseState = (
       const entries = flattenObjectLiteral(env, armOpts, spreadCache)
       let hasAccessor = false
       for (const item of entries) {
-        if (item.kind === 'prop' && item.name === 'expired') scanHandler(item.node, expired, 0)
+        if (item.kind === 'prop' && item.name === 'expired') scanStep(item.node, expired, 0)
         else scan(item.node, expired)
         if (item.kind === 'unread') {
           noteUncertain(unreadPropNote(item.node, where(path, `arms.${entryName}`)), item.node)
@@ -2375,7 +2385,7 @@ const analyseState = (
     let hasAccessor = false
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
     for (const item of entries) {
-      if (item.kind === 'prop' && item.name in heardAt) scanHandler(item.node, here, heardAt[item.name]!)
+      if (item.kind === 'prop' && item.name in heardAt) scanStep(item.node, here, heardAt[item.name]!)
       else scan(item.node, here)
       if (item.kind === 'unread') {
         noteUncertain(unreadPropNote(item.node, entryLabel), item.node)
@@ -2704,7 +2714,7 @@ const analyseState = (
         if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         const stepFn = unreadBy(property, at, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
-        scanHandler(property, at, 0)
+        scanStep(property, at, 0)
         continue
       }
       if (name === 'entered' || name === 'setup') {
@@ -2714,7 +2724,7 @@ const analyseState = (
         setupOf.set(property, path)
         if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         handlerAt(path, 'entered', 'entered')
-        scanHandler(property, here, 0)
+        scanStep(property, here, 0)
         handler(property, here, path, 'entered', 'entered')
         continue
       }

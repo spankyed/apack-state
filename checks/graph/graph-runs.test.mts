@@ -13,6 +13,7 @@ import {
   dead,
   graphsIn,
   messages,
+  onBothKernels,
   ranUnder,
   strictGraphsIn,
   tsconfig,
@@ -107,6 +108,67 @@ const ranHandler = async (source: string): Promise<StateGraph> => {
   strictEqual(verdictOf(ran), 'named', `${source}\nthe kernel went to ${ran.went}`)
   return graph
 }
+
+/**
+ * What a step that never returns would make, each where a run shows it: a call of `x` is its work launched, an arm of
+ * `t` and a tell to the kid that arms `k` each a timer set, a raise of `UP` the call of `y` `UP` makes, and a move to
+ * `got` the arm of `t` its `entered` makes. The step is `GO`'s handler, or the `entered` of `s`, which `GO` moves to.
+ * The graph says each as the step's: a call or an arm listed, the tell among what it reaches, `UP` among what is
+ * raised, and the move among `GO`'s or `entered`'s (`graphMakes`).
+ */
+const MAKES = {
+  call: { does: "call('x')", ran: 'launch' },
+  arm: { does: "arm('t')", ran: 'timer' },
+  tell: { does: "tell(child('kid'), { type: 'PING' })", ran: 'timer' },
+  raise: { does: "raise({ type: 'UP' })", ran: 'launch' },
+} as const
+type Made = keyof typeof MAKES | 'move'
+const stepping = (step: string, by: 'GO' | 'entered'): string => `
+const fail = (): never => {
+  throw new Error('fails')
+}
+function boom(): void {
+  throw new Error('booms')
+}
+type Kid = { arms: { k: 'single' }; states: { k: {} } }
+const kid = state<Kid, { type: 'PING' }>()({
+  initial: 'k',
+  arms: ({ single }) => ({ k: single({ after: 5, expired: () => {} }) }),
+  on: { PING: (_, { arm }) => { arm('k') } },
+  states: { k: {} },
+})
+type Shape = {
+  data: { k: boolean }
+  calls: { x: 'single'; y: 'single' }
+  arms: { t: 'single' }
+  starts: { kid: typeof kid }
+  states: { idle: {}; s: {}; got: {} }
+}
+export const g = state<Shape, { type: 'GO' }, {}, { type: 'UP' }>()({
+  data: { k: false },
+  initial: 'idle',
+  calls: ({ single }) => ({ x: single({ work: async () => 1 }), y: single({ work: async () => 2 }) }),
+  arms: ({ single }) => ({ t: single({ after: 5, expired: () => {} }) }),
+  starts: (start) => ({ kid: start({ state: kid }) }),
+  internal: { UP: (_, { call }) => { call('y') } },
+  states: {
+    idle: { on: { GO: ${by === 'GO' ? `(_, { call, arm, tell, child, raise, data }) => ${step}` : "() => ({ at: 's' })"} } },
+    s: {${by === 'entered' ? ` entered: ({ call, arm, tell, child, raise, data }) => ${step} ` : ''}},
+    got: { entered: ({ arm }) => { arm('t') } },
+  },
+})
+`
+/** Whether the graph of `stepping` says the step makes what it is given. */
+const graphMakes = (graph: StateGraph, made: Made, by: 'GO' | 'entered'): boolean =>
+  made === 'call'
+    ? graph.calls.some((each) => each.startsWith('x:'))
+    : made === 'arm'
+      ? graph.arms.some((each) => each.name === 't')
+      : made === 'tell'
+        ? graph.reaches.includes("tell its 'kid'")
+        : made === 'raise'
+          ? (graph.selfEvents ?? []).includes('UP')
+          : graph.moves.some((each) => each.on === by && each.to.includes('got'))
 
 run([
   // holds: graph.runs-read
@@ -434,6 +496,152 @@ export const s = stateIn<Net>({ peers: { audit: true, far: true } })<Shape, { ty
         'tell svc from a',
       ])
       deepStrictEqual(dead(messages(graph)), ['nothing arms t'])
+    },
+  ],
+  // holds: graph.sure-throw-makes-nothing
+  [
+    'a handler or an entered no run of which returns makes nothing: no call, arm, tell, raise or move, what it did before it threw included, as both kernels undo it; one that may return makes what it did',
+    async () => {
+      // A step that surely throws, written each way a run of it can be read never to return, and one that may not.
+      const sure = (does: string): string[] => [
+        `{ ${does}; throw new Error('no') }`,
+        `{ ${does}; if (data.k) throw new Error('one'); else throw new Error('other') }`,
+        `{ try { ${does}; throw new Error('one') } catch { throw new Error('other') } }`,
+        `{ try { ${does} } finally { throw new Error('no') } }`,
+        `{ ${does}; fail() }`,
+        `(${does}, fail())`,
+        `{ throw new Error('no'); ${does} }`,
+      ]
+      const may = (does: string): string[] => [
+        `{ ${does}; if (data.k) throw new Error('no') }`,
+        `{ ${does}; if (data.k) throw new Error('no'); return }`,
+        `{ try { ${does}; throw new Error('no') } catch {} }`,
+      ]
+      const move = "return { at: 'got' as const }"
+      const forms: Array<readonly [Made, string, boolean]> = [
+        ...Object.entries(MAKES).flatMap(([made, { does }]) => [
+          ...sure(does).map((step) => [made as Made, step, false] as const),
+          ...may(does).map((step) => [made as Made, step, true] as const),
+        ]),
+        ['move', `{ try { ${move} } finally { throw new Error('no') } }`, false],
+        ['move', `{ if (data.k) throw new Error('one'); else throw new Error('other'); ${move} }`, false],
+        ['move', `{ if (data.k) throw new Error('no'); ${move} }`, true],
+        ['move', `{ try { throw new Error('no') } catch {} ${move} }`, true],
+      ]
+      for (const by of ['GO', 'entered'] as const)
+        for (const [made, step, makes] of forms) {
+          const source = stepping(step, by)
+          const said = `${by}: ${step}`
+          deepStrictEqual(typeErrorsIn(source), [], said)
+          const { graph, runs } = await onBothKernels(source, ['GO'])
+          strictEqual(graph.complete, true, `${said}\n${messages(graph).join('; ')}`)
+          strictEqual(graphMakes(graph, made, by), makes, `${said}\n${messages(graph).join('; ')}`)
+          deepStrictEqual(runs.core, runs.reference, said)
+          const ran = made === 'move' ? 'timer' : MAKES[made].ran
+          strictEqual(runs.reference.includes(ran), makes, `${said}\n${runs.reference.join('; ')}`)
+        }
+    },
+  ],
+  // holds: graph.sure-throw-makes-nothing
+  [
+    'a call of a function that throws as it runs and is typed to return is not read as a sure throw: what the step did before it is made',
+    async () => {
+      for (const by of ['GO', 'entered'] as const) {
+        const source = stepping("{ call('x'); boom() }", by)
+        deepStrictEqual(typeErrorsIn(source), [], by)
+        const { graph, runs } = await onBothKernels(source, ['GO'])
+        strictEqual(graphMakes(graph, 'call', by), true, by)
+        // The kernel runs it, and undoes the call with the step: the graph names more than is made, which is sound.
+        deepStrictEqual(runs.core, runs.reference, by)
+        strictEqual(runs.reference.includes('launch'), false, by)
+      }
+    },
+  ],
+  // holds: graph.sure-throw-makes-nothing
+  [
+    "every other function run in a step that never returns makes nothing too: an exit, a timer's expired, a call's done, an answer and its prepare and done; an effect runs outside any step, and an async exit, which the door refuses, throws nothing as it runs, so what each does is made",
+    async () => {
+      const program = (written: Record<string, string>): string => `
+type Shape = { calls: { x: 'single'; w: 'single' }; arms: { t: 'single' }; states: { idle: {}; got: {} } }
+export const g = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: number } }, { type: 'UP' }>()({
+  initial: 'idle',
+  calls: ({ single }) => ({ x: single({ work: async () => 1 }), w: single({ work: async () => 2, done: ${written['done'] ?? '() => {}'} }) }),
+  arms: ({ single }) => ({ t: single({ after: 5, expired: ${written['expired'] ?? '() => {}'} }) }),
+  internal: { UP: () => {} },
+  states: {
+    idle: {
+      on: { GO: (_, { call, arm }) => { call('w'); arm('t'); return { at: 'got' } } },${written['exit'] ? `\n      exit: ${written['exit']},` : ''}${written['effect'] ? `\n      effect: ${written['effect']},` : ''}${written['answers'] ? `\n      answers: ${written['answers']},` : ''}
+    },
+    got: {},
+  },
+})
+`
+      const throws = "throw new Error('no')"
+      // Where each is written, as it would be written to make what it does and return.
+      const sites: ReadonlyArray<readonly [string, (end: string) => Record<string, string>, string]> = [
+        ['exit', (end) => ({ exit: `({ call }) => { call('x'); ${end} }` }), ''],
+        ['expired', (end) => ({ expired: `({ call }) => { call('x'); ${end} }` }), ''],
+        ['done', (end) => ({ done: `(_, { call }) => { call('x'); ${end} }` }), ''],
+        ['answer', (end) => ({ answers: `{ GET: (_, { call }) => { call('x'); ${end} } }` }), 'return 1'],
+        [
+          'prepare',
+          (end) => ({
+            answers: `(answer) => ({ GET: answer('GET', { prepare: (_, { call }) => { call('x'); ${end} }, work: async () => 1, done: () => 1 }) })`,
+          }),
+          'return prepared({})',
+        ],
+        [
+          'answer done',
+          (end) => ({
+            answers: `(answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { call }) => { call('x'); ${end} } }) })`,
+          }),
+          'return 1',
+        ],
+      ]
+      const calls = (graph: StateGraph): boolean => graph.calls.some((each) => each.startsWith('x:'))
+      for (const [site, write, returns] of sites) {
+        for (const [end, makes] of [
+          [throws, false],
+          [returns, true],
+        ] as const) {
+          const source = program(write(end))
+          const said = `${site}: ${end || 'nothing'}`
+          deepStrictEqual(typeErrorsIn(source), [], said)
+          const [graph] = graphsIn(source)
+          strictEqual(calls(graph!), makes, `${said}\n${messages(graph!).join('; ')}`)
+          strictEqual(dead(messages(graph!)).includes('nothing calls x'), !makes, said)
+        }
+      }
+      // An exit is run on both kernels as `GO` leaves `idle`: one that throws calls nothing, and one that returns calls.
+      for (const [end, ran] of [
+        [throws, false],
+        ['', true],
+      ] as const) {
+        const { runs } = await onBothKernels(program({ exit: `({ call }) => { call('x'); ${end} }` }), ['GO'])
+        deepStrictEqual(runs.core, runs.reference, end)
+        strictEqual(runs.reference.filter((each) => each === 'launch').length, ran ? 2 : 1, runs.reference.join('; '))
+      }
+      // What an effect raises before it throws is raised.
+      const effect = program({ effect: `({ raise }) => { raise({ type: 'UP' }); ${throws} }` })
+      deepStrictEqual(typeErrorsIn(effect), [], effect)
+      deepStrictEqual(graphsIn(effect)[0]!.selfEvents, ['UP'])
+      // An async exit returns its throw as a promise, which a kernel drops, so what it calls is called. The door's
+      // type refuses one, so only a program that lies writes it, and its call is read as made.
+      // A step given by name is not read where it is written, so what it calls is not read, and it may call any call.
+      const named = `const leaving = (): never => {\n  ${throws}\n}\n${program({ exit: 'leaving' })}`
+      deepStrictEqual(typeErrorsIn(named), [], named)
+      strictEqual(calls(graphsIn(named)[0]!), true)
+      // Nor is one whose ends are not settled as written, as a `with` leaves them, which only a program that does not
+      // compile writes.
+      strictEqual(calls(graphsIn(program({ exit: `({ call }) => { with ({}) {} call('x'); ${throws} }` }))[0]!), true)
+      const late = program({ exit: `async ({ call }) => { call('x'); ${throws} }` })
+      ok(
+        typeErrorsIn(late).some((error) =>
+          error.includes("Type 'Promise<never>' is not assignable to type 'undefined'"),
+        ),
+        late,
+      )
+      strictEqual(calls(graphsIn(late)[0]!), true)
     },
   ],
   // holds: graph.runs-read

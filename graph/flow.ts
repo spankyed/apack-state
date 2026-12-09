@@ -641,6 +641,17 @@ export const endsOf = (env: GraphEnv, fn: TS.SignatureDeclaration): Ends | undef
 }
 
 /**
+ * Whether no run of a function returns, where how it ends is settled as written (`endsOf`): every run throws, calls
+ * what is typed `never` or never ends. An async function is not one, since what its body throws rejects the promise it
+ * returns, and calling it throws nothing.
+ */
+export const neverReturns = (env: GraphEnv, fn: TS.SignatureDeclaration): boolean => {
+  if (env.ts.getCombinedModifierFlags(fn) & env.ts.ModifierFlags.Async) return false
+  const ends = endsOf(env, fn)
+  return ends !== undefined && !ends.falls && !ends.bare && !ends.values.length
+}
+
+/**
  * Whether no run reaches a statement: one of a function whose body has been read (`endsOf`), which a reader that
  * walks into a function reads first.
  */

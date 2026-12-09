@@ -127,8 +127,7 @@ mutation-tested on a copy.
   reported as undeliverable, naming it (`package.undeliverable-is-reported`).
 - Found in review and not fixed, being on `master` before these changes: in a `stateIn` with calls or keyed timers, a
   `forward` to a peer resolves the peer's name twice (`pack/pack/svc`), on both kernels; a state of the net is resolved
-  once, since 225 hands it on as `{ root }`. And the graph lists what a handler or an `entered` that always throws
-  calls, arms or tells as made, though its throw undoes the step. No case pins either.
+  once, since 225 hands it on as `{ root }`. No case pins it.
 
 ## Decided for the owner
 
