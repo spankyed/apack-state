@@ -512,11 +512,11 @@ export interface Def {
   readonly states?: Readonly<Record<string, Def>>
   /**
    * Runs when the state is entered, inside the move that enters it, once what it holds, writes and runs is begun and
-   * before the states inside it are entered. It may raise, tell, arm and call, and may return a change: one of the
-   * fields alone is made at once, and a move once the move that entered the state has entered everything, the
-   * outermost state's first, and not at all where a move made so before it has left the state. Each such move counts
-   * against the step's budget as a handler run does; a move is not halted partway, and one whose setups would move
-   * more times than the budget is refused.
+   * before the states inside it are entered, its `initial` read from the fields as it left them. It may raise, tell,
+   * arm and call, and may return a change: one of the fields alone is made at once, and a move once the move that
+   * entered the state has entered everything, the outermost state's first, and not at all where a move made so before
+   * it has left the state. Each such move counts against the step's budget as a handler run does; a move is not
+   * halted partway, and one whose setups would move more times than the budget is refused.
    */
   readonly setup?: (scope: StepScope) => Next | void
   /** Runs when the state is left, in the step that leaves it, a stop included. */

@@ -420,6 +420,37 @@ export const path: readonly Case[] = [
     },
   },
 
+  // holds: path.setup-changes
+  {
+    name: 'a compound state starts in the state its initial names from the fields its setup changed',
+    run: (kernel) => {
+      const seen: string[] = []
+      const state = define({
+        data: { pick: 'x' },
+        initial: 'a',
+        on: { GO: () => ({ at: 'p' }) },
+        states: {
+          a: {},
+          p: {
+            setup: () => ({ data: { pick: 'y' } }),
+            initial: (data) => String(data['pick']),
+            states: {
+              x: { setup: ({ data }) => void seen.push(`x sees ${String(data['pick'])}`) },
+              y: { setup: ({ data }) => void seen.push(`y sees ${String(data['pick'])}`) },
+            },
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      const out = b.event('s', 'GO')
+      equal(b.read('s')?.at, 'p.y', 'it starts in the state the changed field names')
+      equal(b.read('s')?.data['pick'], 'y', 'which is the field it is in')
+      equal(seen, ['y sees y'], 'and only that state is entered')
+      equal(of(out, 'defect'), [], 'which is no defect')
+    },
+  },
+
   // holds: path.setup-moves-bounded
   {
     name: 'each move a setup gives counts against the budget, and a move whose setups move past it is refused',
@@ -470,6 +501,41 @@ export const path: readonly Case[] = [
       const halted = c.event('s', 'GO')
       equal(c.read('s')?.at, 'c', 'the move its setup gave was made')
       equal(logOf(halted)?.status, 'halted', 'and counted, so the raised event had no budget left')
+    },
+  },
+
+  // holds: path.setup-moves-bounded
+  {
+    name: 'setups that move to each other are refused by the budget, whatever the budget and however deep the call',
+    run: (kernel) => {
+      const state = define({
+        initial: 'idle',
+        on: { GO: () => ({ at: 'a' }) },
+        // Each is left through an exit, a handler run inside the move
+        states: {
+          idle: {},
+          a: { setup: () => ({ at: 'b' }), exit: () => undefined },
+          b: { setup: () => ({ at: 'a' }), exit: () => undefined },
+        },
+      })
+      const deep = (frames: number, call: () => readonly Output[]): readonly Output[] =>
+        frames === 0 ? call() : deep(frames - 1, call)
+      for (const [budget, frames] of [
+        [undefined, 0],
+        [100000, 0],
+        [undefined, 1000],
+      ] as const) {
+        const b = bench(kernel, budget === undefined ? {} : { limits: { budget } })
+        b.start('s', state)
+        const out = deep(frames, () => b.event('s', 'GO'))
+        const said = `at ${budget === undefined ? 'the default budget' : `a budget of ${budget}`}, ${frames} frames deep`
+        equal(b.read('s')?.at, 'idle', `the move is taken back, ${said}`)
+        equal(logOf(out)?.handled.at(-1)?.outcome, 'refused', `the handler that made it is refused, ${said}`)
+        ok(
+          of(out, 'defect').some((defect) => defect.message.includes("the step's budget")),
+          `by a defect that names the budget, ${said}`,
+        )
+      }
     },
   },
 ]

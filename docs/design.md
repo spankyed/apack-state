@@ -267,10 +267,10 @@ Against the kernel on `legacy`:
 
 | | |
 |---|---|
-| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside`, `defer` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which an `effect` does. A step's `onExit`, which its state's `exit` does |
+| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which an `effect` does. A step's `onExit`, which its state's `exit` does |
 | **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare, work, done }` |
 | **Changes** | `setup` is written `entered` at the door, and may move. A call is launched once its handler has returned, and undone with a handler that fails. `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
-| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, `defer` in work, what a state starts in its shape, and a peer told by its name |
+| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, what a state starts in its shape, and a peer told by its name |
 
 ### Legacy's scope, member by member
 
@@ -285,7 +285,7 @@ here, and the claim that restoring it as legacy had it would break:
 | `armed` | On `Value`, beside `at` and `data` | Nothing: it is restored, by the track that adds `calls` |
 | `read(child(...))` | The same, a value or `undefined`, as the step has it at the moment it is read. Legacy's read of a `Handle` gave `V` and never `undefined`; an address does not say its state is running, so here it is always `V \| undefined` | Nothing: it is restored (`handler.scope-reads-under`) |
 | `onExit(fn)` | Inside the system, its state's `exit`, which its handlers leave what it needs in the state's data for: a step run in every leaving that is attempted, one taken back included, and what it did is taken back with the move (`handler.exit-as-left`); a step's scope has no `onExit` (`handler.on-exit`). What legacy's `onExit` did outside, apack's `releaseRepository` (`code/be/features/commit.ts:545`), the flow's flag and trigger disposers (`brain/be/flow-system.ts:615`, `647`, `655`) and `services.runHistory.stopActive()` (`brain/be/system.ts:274`), is an `effect`'s cleanup, or what the effect scope's `onExit` or `defer` is given (item 11, pull request 216): those run once, at release, after the commit, and only when the state really is left. A hold's `release` is the other place | `handler.no-waiting`: legacy's `fn` could return a promise, and ran at once when work called it after its state had gone, so it was outside every step. `handler.exit-as-left` places it in one, and `handler.on-exit` says why outside work cannot stay in it |
-| `defer(fn)` | On a step, its state's `exit`; in work, the work's own `finally`, or the door's `defer` beside `effect` | `handler.no-waiting`: legacy never gave it to an event handler either, and a step has no work of its own to end |
+| `defer(fn)` | In work, work's `defer`, as legacy's `run` and an ask's handler had it (`door.work-defers`); in an effect, its `onExit` or `defer`. A step has none: what its state does as it is left is its `exit` | Nothing: it is kept in work, where legacy gave it. A step has none, as legacy's event handler had none (`handler.no-waiting`) |
 | `sleep(ms)` | A timer: `arms: { t: { after, expired } }` and `arm('t')` | `handler.no-waiting` and `step.takes-only-its-input`: a step that slept would read a clock, and a step cannot be resumed |
 | `outside(work)` | `return awaits(({ signal }) => work(signal), then?)` from an answerer, and `run` for a state's own work | `handler.no-waiting` and `step.function`: a handler resumed after an `await` is a function of when it resumed |
 | `ask` | In an answer, `awaits(({ ask }) => ask(to, name, args))`, or `forward(to)` for the same ask; for a state, a read | `handler.no-waiting` and `step.nothing-outside`: an ask made in a step is outside it before the step has left |
@@ -481,13 +481,19 @@ Settled in it, each a claim in [claims.md](claims.md):
 - **A `setup` is part of the move that enters its state, and may give a change.** It runs once what the state holds,
   writes and runs is begun and before the states inside it are entered, so what it arms, calls and tells is made
   inside that move and is never halted. A change of its fields alone is made at once, so what is entered after it sees
-  it. A move it gives is made once the move that entered the state has entered everything, the states inside it and
+  it, the state it starts in included: a compound state's `initial` is read once the state is entered, from its fields
+  as its `setup` left them, and the states it starts in are entered one at a time, each once the one above it is. A
+  move it gives is made once the move that entered the state has entered everything, the states inside it and
   their setups included, the outermost state's first: a move is made whole before another begins. One whose state a
   move made so before it has left is not made, and a trace says so, as it does of a call its state's handler left.
 - **A move a `setup` gives counts against the budget as a handler run does.** A move is not halted partway, so the
   moves its setups give are made whole, up to the budget in one move. A move whose setups would move more times than
   that is refused, and the handler that made it fails as a defect that names the budget. Halting it instead would keep
   a state entered without the move its setup gave, which no handler could tell from one whose setup moved nowhere.
+  The moves are made from a list, not by recursion: a move made among them puts what its own entering gave in front,
+  so each is still made whole before the next. So the budget bounds them, and never the stack, however deep the
+  kernel is called. With a budget of `Infinity` nothing bounds them: setups that move to each other move for as long
+  as the step runs, and the step does not end, as a step with no budget whose handlers raise each other does not.
 - **A state is left through its exits.** As a state is left, its `exit` runs, then what its handlers gave `onExit`,
   the last given first: innermost first, after what it started has been stopped, and before its timers, work and holds
   are taken down; in a move, before what the move enters is entered. Each sees its state as it was. Each is a handler
@@ -776,14 +782,14 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   event itself is refused, and the event sent from outside is not it, since only what a state raises or holds
   reaches an internal handler. Without them, an effect that told a peer or reported to its starter raised an event of
   its state's own for a handler to send, an event and a handler for each.
-- **What is held is released where it was acquired.** What a state holds outside the system is released by its
-  effect's cleanup, or by what the effect scope's `onExit` is given, when the state is left. What work holds is
-  released by work's `defer`, when the work ends or is dropped, whichever is first, so a resource work holds is
-  released when its work ends rather than held until its state is left. apack's two uses are what each keeps short:
+- **What is held is released where it was acquired.** What a state holds outside the system is released by its effect's
+  cleanup, or by what the effect scope's `onExit` or `defer` is given, when the state is left. What work holds is
+  released by work's `defer`, when the work ends or is dropped, whichever is first, so a resource work holds is released
+  when its work ends rather than held until its state is left. apack's two uses are what each keeps short:
   `flow-system.ts:612`, whose effect registers trigger disposers, some only once a promise settles, gives each to
-  `onExit`, which runs them last first and runs one given after the release at once; and
-  `git-watcher-actor.ts:107`, whose start is work that moves the state once it settles, gives the watcher's stop to
-  that work's `defer`, which runs at the drop whether or not the start has settled.
+  `onExit`, which runs them last first and runs one given after the release at once; and `git-watcher-actor.ts:107`,
+  whose start is work that moves the state once it settles, gives the watcher's stop to that work's `defer`, which runs
+  at the drop whether or not the start has settled.
 - **`entered` is the contract's `setup`, at the door**: it runs as its state is entered, inside the move that enters
   it, on every entry, and what it gives is the change `setup` gives, which may be an edit of a draft. A change of the
   fields alone is made at once; a move is made once the move has entered everything, the outermost state's first, and
@@ -797,7 +803,8 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   ran once the step that entered its state had handled what it had queued before, and not for a state left before
   its turn came. Now it runs inside the move, before the states inside its state are entered and before anything
   the step queued, so it sees the data as the move left it, and it runs for a state the step goes on to leave. A
-  move it gives is made before what the step queued is taken, where before it came after.
+  move it gives is made before what the step queued is taken, where before it came after. A change of its fields it
+  gives is made before its state's `initial` is read, so a function `initial` chooses by it.
 - **Work is given `defer(fn)`**: what it defers runs last first, once, when the work ends or is dropped, whichever is
   first. A cleanup that throws fails the work once every other has run. One that throws as the work is dropped is a
   defect of its state, reported through the work's `defect`, since nothing hears how dropped work ends. A step has no
@@ -997,6 +1004,11 @@ What it reads:
   called where some move out of the state left stays in the one that declares it, and not where every move out of it
   leaves that one too; where some may and some may not, it is called and said as uncertain. What could not be read of
   a call there may be any around it, as in a handler.
+- **Nothing a declaration releases is listed**: a hold is listed without its `release`, an effect not at all, and a
+  work without its `finally` or what it gives `defer`. A release moves nothing, and what it sends is read as a
+  handler's is: whom a work's `defer`, an effect's `onExit`, `defer` and cleanup tell, and what they ask and report,
+  are in `reaches`. Listing one kind of release, a work's `defer`s, beside its work would make the graph say some
+  releases and not others.
 - **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer or a call that a handler, an
   `entered` or an `exit` arms or calls, and that a state the same step then leaves declares, by
   a move out of it or into it again, is never set or launched, and what its `expired` or `done` does is not done from

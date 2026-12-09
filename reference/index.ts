@@ -314,6 +314,11 @@ interface Working {
   halted: boolean
   /** How many moves a `setup` gave the handler running now has made: no more than the budget. */
   setupMoves: number
+  /**
+   * The moves a `setup` gave that the handler running has still to make, the next first, while it makes them: a move
+   * made among them puts what its own entering gave in front, so each is made whole before the next.
+   */
+  setupMoving: SetupMove[] | undefined
   /** The reads handlers asked to launch again, until the step has handled everything. */
   reloads: Reload[]
   /** What the handler running asked of calls, done once it has returned. */
@@ -1052,8 +1057,9 @@ const enter = (w: Working, ref: string, depth: number): SetupMove | undefined =>
 
 /**
  * Puts a running state on a path: the states at depths up to `keep` stay as they are, those below are left, and
- * `target` is entered from there, on to the state each compound state starts in. Nothing is changed before all of
- * it is known to be allowed.
+ * `target` is entered from there. Nothing is changed before all of that is known to be allowed. Each compound state
+ * then starts in the state its `initial` names, read once that state is entered, so from the fields its `setup`
+ * changed.
  */
 const place = (
   w: Working,
@@ -1090,21 +1096,6 @@ const place = (
     path.push(name)
     add(def)
   }
-  for (;;) {
-    const states = decl(def, 'states')
-    if (states === undefined) break
-    const initial = decl(def, 'initial')
-    const name: unknown = typeof initial === 'function' ? initial(Object.freeze({ ...data })) : initial
-    const child = typeof name === 'string' ? own(states, name) : undefined
-    if (child === undefined)
-      throw new Refused(`${whereOf(r.ref, path)} starts in ${String(name)}, which is not one of its states`)
-    def = child
-    path.push(name as string)
-    add(def)
-  }
-  for (const field of Object.keys(give)) {
-    if (!declared.has(field)) throw new Refused(`no state on ${whereOf(r.ref, path)} declares the field ${field}`)
-  }
 
   const leaving = r.entered.slice(keep + 1).reverse()
   const held = w.cfg.work.find((work) => work.kind === 'write' && leaving.includes(work.entry))
@@ -1126,27 +1117,73 @@ const place = (
     const move = enter(w, r.ref, depth)
     if (move !== undefined) moved.push(move)
   }
-  // What each `setup` moved to, once every state is entered, the outermost first: one an earlier move left is not made
-  for (const { entry, path, where, change } of moved) {
-    if (!current(w, r.ref).entered.includes(entry)) {
-      w.out.push({
-        kind: 'trace',
-        about: 'dropped',
-        line: `${where}: the move its setup gave was not made, since a move given as the states were entered left it first`,
-      })
-      continue
+  for (;;) {
+    const states = decl(def, 'states')
+    if (states === undefined) break
+    const now = current(w, r.ref)
+    const initial = decl(def, 'initial')
+    const name: unknown = typeof initial === 'function' ? initial(now.data) : initial
+    const child = typeof name === 'string' ? own(states, name) : undefined
+    if (child === undefined)
+      throw new Refused(`${whereOf(r.ref, now.path)} starts in ${String(name)}, which is not one of its states`)
+    def = child
+    const into = [...now.path, name as string]
+    const fields: Record<string, unknown> = { ...now.data }
+    for (const field of fieldsOf(def)) {
+      declared.add(field)
+      const value = lists(give, field) ? give[field] : must(decl(def, 'data'))[field]
+      if (value === given) throw new Refused(`${whereOf(r.ref, into)} is entered without its field ${field}`)
+      freeze(value)
+      fields[field] = value
     }
-    if (w.setupMoves >= w.cfg.limits.budget) {
-      throw new Refused(
-        `the states it entered moved as they were entered ${w.setupMoves} times, the step's budget, and ${where} would move again`,
-      )
+    w.changes.push({ ref: r.ref, fields: fieldsOf(def), moved: true })
+    setRunning(w, { ...now, path: into, entered: [...now.entered, nextId(w)], data: Object.freeze(fields) }, r.ref)
+    const move = enter(w, r.ref, into.length)
+    if (move !== undefined) moved.push(move)
+  }
+  for (const field of Object.keys(give)) {
+    if (!declared.has(field))
+      throw new Refused(`no state on ${whereOf(r.ref, current(w, r.ref).path)} declares the field ${field}`)
+  }
+  makeSetupMoves(w, r.ref, moved)
+}
+
+/**
+ * Makes the moves the `setup`s of the states a move entered gave, the outermost first: one an earlier move left is
+ * not made. They are made from a list rather than by recursion, so the budget, and not the stack, bounds how many:
+ * a move made among them puts what its own entering gave in front, and so is made whole before the next.
+ */
+const makeSetupMoves = (w: Working, ref: string, moved: SetupMove[]): void => {
+  if (w.setupMoving !== undefined) {
+    w.setupMoving.unshift(...moved)
+    return
+  }
+  w.setupMoving = moved
+  try {
+    for (let next = moved.shift(); next !== undefined; next = moved.shift()) {
+      const { entry, path, where, change } = next
+      if (!current(w, ref).entered.includes(entry)) {
+        w.out.push({
+          kind: 'trace',
+          about: 'dropped',
+          line: `${where}: the move its setup gave was not made, since a move given as the states were entered left it first`,
+        })
+        continue
+      }
+      if (w.setupMoves >= w.cfg.limits.budget) {
+        throw new Refused(
+          `the states it entered moved as they were entered ${w.setupMoves} times, the step's budget, and ${where} would move again`,
+        )
+      }
+      w.setupMoves++
+      w.count++
+      // Logged as an exit is, by the state whose setup gave it, before what making it enters gives: a move that fails
+      // fails the handler that made it, which takes this back with the rest
+      w.handled.push({ ref, kind: 'setup', name: path, outcome: 'ok' })
+      make(w, ref, change)
     }
-    w.setupMoves++
-    w.count++
-    // Logged as an exit is, by the state whose setup gave it, before what making it enters gives: a move that fails
-    // fails the handler that made it, which takes this back with the rest
-    w.handled.push({ ref: r.ref, kind: 'setup', name: path, outcome: 'ok' })
-    make(w, r.ref, change)
+  } finally {
+    w.setupMoving = undefined
   }
 }
 
@@ -1639,16 +1676,18 @@ const handle = (
   failed?: (error: unknown) => void,
 ): void => {
   w.count++
-  const outer = { doing: w.doing, setupMoves: w.setupMoves }
+  const outer = { doing: w.doing, setupMoves: w.setupMoves, setupMoving: w.setupMoving }
   const doing: Cause = { step: w.number, count: w.count }
   w.doing = doing
   w.setupMoves = 0
+  w.setupMoving = undefined
   try {
     run(w, record, body, failed)
   } finally {
     // A handler run inside another, an exit inside the one that moved, leaves the outer as it found it
     w.doing = outer.doing
     w.setupMoves = outer.setupMoves
+    w.setupMoving = outer.setupMoving
   }
   w.places[doing.count] = w.handled.length - 1
 }
@@ -2981,6 +3020,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     count: 0,
     halted: false,
     setupMoves: 0,
+    setupMoving: undefined,
     reloads: [...cfg.reloads],
     calling: [],
     again: new Set(),

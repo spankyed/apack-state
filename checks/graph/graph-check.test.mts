@@ -1786,6 +1786,28 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
   ],
   // holds: graph.dead-is-said
   [
+    'a function `initial` that reads a field the `entered` of its state sets may start in what that field may be',
+    () => {
+      const [g] = graphsIn(`
+type T = { data: { pick: 'x' | 'y' }; states: { idle: {}; p: { states: { x: {}; y: {} } } } }
+export const g = state<T, { type: 'GO' }>()({
+  data: { pick: 'x' },
+  initial: 'idle',
+  states: {
+    idle: { on: { GO: () => ({ at: 'p' }) } },
+    p: {
+      entered: () => ({ data: { pick: 'y' as const } }),
+      initial: (data) => data.pick,
+      states: { x: {}, y: {} },
+    },
+  },
+})`)
+      deepStrictEqual(messages(g!), [], 'neither state inside p is said never to be entered')
+      strictEqual(g!.complete, true)
+    },
+  ],
+  // holds: graph.dead-is-said
+  [
     'a step halted by its budget keeps what it armed and called before what it queued could leave: the graph says each such timer and call is begun, and both kernels arm and launch',
     async () => {
       const program = (events: string, s: string, idle = "{ on: { GO: () => ({ at: 's' }) } }"): string => `
