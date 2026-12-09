@@ -687,8 +687,14 @@ export const CLAIMS = [
   },
   {
     id: 'reconcile.circle-refused',
-    says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
+    says: 'A step that hears a follow’s `updated`, or a load’s `done` or `progress`, and would ask that declaration again under the key it delivered for, while the state that declares it stays active, is a circle, one defect: what the step changed is kept, the declaration’s change and that of every event the step handles after it alike, what it has live goes on, and it is taken to be asked for what its `args` now gives, so it is asked again only when a later step gives something else. So is a step that would ask again a declaration whose asking led to the one delivered, through any number of declarations. It would ask again where a field the declaration is asked from changed, its `each` still gives that key, and its `args` gives something to ask for that is not what the key was asked with. The defect names the declaration, the fields the step changed against what the same run of its state held as the step began, the declaration whose delivery led to it where that is another, and the fix: set the field in the `done` of a call. Where the step changed none of them, it says that `args` gave something else for the same fields, and that it should read only them.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.circle-kept',
+    says: 'A delivery whose step asks its own declaration nothing again under that key is no circle, whatever field it sets: one after which `args` asks for nothing, `null`, `undefined` or `false`, and what the key has live is ended; one after which `args` gives what it gave, a declaration with no `args` among them; one that drops its own key; one that adds another key or asks another key again; and one after which `each` or `args` throws, which is the defect of asking it. A call’s `done` is heard by a step of its own, which hears no follow or load, so a field it sets asks again as any change does: the fix a circle names where the step changed a field the declaration is asked from. A started state’s report delivers nothing, so what its handler sets asks again too.',
+    from: 'legacy src/kernel.ts, settle, as the owner approved for apack’s uses',
     needs: BEHAVIOUR,
   },
   {
@@ -1096,6 +1102,12 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'door.circle-at-compile',
+    says: 'A follow’s `updated` and a load’s `done` and `progress`, written through the door, do not compile where their types prove the kernel reports them as a circle: the change they may return surely sets a field the declaration surely names in `from`, with no move or a move to a state inside the one that declares it, its `args` gives neither `null`, `undefined` nor `false`, and it is not declared for each key. What it says names the declaration, by its kind and the name it is written under, the field, and what to write instead: set the field in the done of a call, which a later step takes. The one change refused that the kernel takes with no defect sets the field to what it held, or leaves `args` giving what it gave. A field that may be left out, as a `Partial` helper gives, an `args` that may ask for nothing, a declaration with no `args`, a declaration for each key, the field `each` names, an edit of a draft, an internal event the delivery raises, a move that may leave the state and a `from` the types cannot read all compile, as they do without the rule, and excess fields and a draft’s types are checked as they are without it. Every follow and load apack declares compiles as it is written.',
+    from: 'round 2, the circle rule caught before run time',
+    needs: TYPES,
+  },
+  {
     id: 'door.package-types',
     says: 'The package gives the types a program reads a state by: `ShapeOf`, `EventsOf` and `AsksOf`, each exactly what the state declares, `AnyState`, `StateContract`, `Read`, `HandleOf`, `ChildOf` and `BoundTo`.',
     from: 'apack’s imports from the root entry',
@@ -1178,6 +1190,12 @@ export const CLAIMS = [
   {
     id: 'graph.exits',
     says: 'The command fails under `--check` only for a defect, and under `--strict` for a defect, what is uncertain, a graph that is not complete, a definition skipped and a file with none. An advisory fails neither.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.circle-said',
+    says: 'Where a follow’s `updated` or a load’s `done` or `progress` may make its own declaration ask again, which the kernel reports as a circle, the analyser says so: a defect where it reads the change setting a field `from` surely names, with no move out of the state, the `args` it reads giving something whatever it is given, and, for a declaration for each key, the field `each` names surely left alone; uncertain where it cannot read the change, the move, the fields, whether `args` may ask for nothing, or whether a change of a declaration for each key drops the key it was delivered for. What it says names the declaration, the field and what to write instead. A change that sets another field, a move that leaves the state, a declaration with no `args`, the field `each` names alone and an `args` that may ask for nothing say nothing.',
     from: GRAPH,
     needs: ANALYSED,
   },

@@ -32,6 +32,7 @@ import {
   type ArgsGiven,
   type StartGiven,
   type Asking,
+  type Circling,
   type KeyOf,
   type KeysField,
   type Nameable,
@@ -607,6 +608,86 @@ export type Next<R, H extends string> =
         ? { readonly at: P; readonly data?: Partial<Givable<DataAt<R, P>>> | Edit<R, H> }
         : { readonly at: P; readonly data: Givable<Needed<R, P, H>> & Partial<Givable<DataAt<R, P>>> }
     }[Paths<R>]
+
+// ---- What a declaration's own delivery may not set ----
+
+declare const NAMED: unique symbol
+/**
+ * The name an entry of `follows` or `loads` is written under. Its builder learns it from where the entry is written,
+ * to say it in what it refuses; an entry made where its name is not to be seen is called by its kind alone.
+ */
+export interface WrittenAs<K> {
+  readonly [NAMED]?: K
+}
+
+/**
+ * A table of entries a builder makes, by name, written as one of two: the table, which is what an entry is checked
+ * against, or the same table with each entry's name beside it, which is where a builder learns what it is called.
+ */
+type NamedTable<T, Names> = T | (T & { readonly [K in keyof Names]: WrittenAs<K> })
+
+/** A declaration as what the door refuses names it: its kind, and its name where its builder learned one. */
+type Titled<Kind extends string, Name extends string> = string extends Name ? `this ${Kind}` : `${Kind} ${Name}`
+
+/** Why a declaration's own delivery may not set the field `K`, with what to write instead. */
+export type Circle<
+  D extends string,
+  K extends string,
+> = `${D} is asked from the field '${K}', so what it delivers may not set '${K}' while its state stays active, which the kernel reports as a circle and does not ask it again for: set '${K}' in the done of a call instead, which a later step takes`
+
+/** Whether a move to `P` leaves the state at `H` active: it goes to a state inside it, and the root is never left. */
+type Stays<P extends string, H extends string> = H extends '' ? true : P extends `${H}.${string}` ? true : false
+
+/** The fields a change of fields `T` surely sets: each it has that may not be left out. */
+type SurelySet<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T]
+
+/**
+ * Which of the fields `C` a change `N` that a handler of the state at `H` returns surely sets while that state stays
+ * active: fields it gives and may not leave out, with no move or a move to a state inside it. An edit, a field that
+ * may be left out, and a move that leaves the state or may, surely set none.
+ */
+type SurelySets<N, H extends string, C extends string> = N extends { readonly data: infer X }
+  ? (N extends { readonly at: infer P extends string } ? Stays<P, H> : true) extends true
+    ? Extract<SurelySet<X>, C>
+    : never
+  : never
+
+/**
+ * Whether an `args` written as `A` asks for something whatever it is given: it gives neither `null`, `undefined` nor
+ * `false`, `void` standing for `undefined` too. One typed `any` may give any of them. One not written asks for the same
+ * each time, which asks nothing again.
+ */
+type AlwaysAsks<A> = A extends (...given: never) => infer G
+  ? [Extract<G, null | false | void>] extends [never]
+    ? true
+    : false
+  : false
+
+/**
+ * What refuses a handler of a delivery of the declaration `D` of the state at `H`, a follow's `updated` or a load's
+ * `done` or `progress`, that returns `N`: a change that surely sets one of the fields `C` it is asked from while its
+ * state stays active, where its `args`, written as `A`, always asks. That is a change the kernel reports as a circle,
+ * but for one that sets the field to what it held or leaves `args` giving what it gave. Anything else is the graph's
+ * to read: an edit, a field that may be left out, an `args` that may ask for nothing, and a declaration for each key,
+ * whose `C` is none.
+ */
+type Circles<N, H extends string, C extends string, A, D extends string> =
+  AlwaysAsks<A> extends true
+    ? [SurelySets<N, H, C>] extends [never]
+      ? unknown
+      : Refused<Circle<D, SurelySets<N, H, C> & string>>
+    : unknown
+
+/**
+ * A handler of a delivery of the declaration `D`, handed `T` and the scope `S`, that returns `N`, a change of the state
+ * at `H`, and is refused where that change is a circle.
+ */
+type Delivering<T, S, N, H extends string, C extends string, A, D extends string> = ((
+  this: void,
+  given: T,
+  scope: S,
+) => N) &
+  Circles<N, H, C, A, D>
 
 // ---- What is called, set and read again by name ----
 
@@ -1259,12 +1340,32 @@ type StartsWithin<D, S> = (D extends { readonly starts: (...given: never) => inf
       : unknown
     : unknown)
 
-interface Follow<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, Args, Rows> {
-  readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args>
+interface Follow<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  From,
+  Many,
+  Args,
+  Rows,
+  Name extends string,
+  A,
+  N,
+> {
+  readonly args?: A & ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<Args>)
   readonly feature: string
   readonly view: string
-  /** A step for the rows the runtime has, each time it has them. */
-  readonly updated: (this: void, rows: Rows, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
+  /** A step for the rows the runtime has, each time it has them. It surely sets no field the follow is asked from. */
+  readonly updated: Delivering<
+    Rows,
+    Keyed<R, H, E, I, KeyOf<Many>>,
+    N,
+    H,
+    NoInfer<Circling<From, Many>>,
+    A,
+    NoInfer<Titled<'follow', Name>>
+  >
 }
 
 interface FollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
@@ -1273,35 +1374,88 @@ interface FollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEv
     Rows = unknown,
     K extends keyof DataAt<R, H> & string = never,
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    const From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    Name extends string = string,
+    A = unknown,
+    N extends Next<R, H> | void = Next<R, H> | void,
   >(
-    follow: Asking<From, Many> & Follow<R, H, E, I, From, Many, Args, Rows>,
-  ): Built<'follow'>
+    follow: Asking<From, Many> & Follow<R, H, E, I, From, Many, Args, Rows, Name, A, N>,
+  ): Built<'follow'> & WrittenAs<Name>
 }
 
-interface Load<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, In, Out, P> {
-  readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<In>
+interface Load<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  From,
+  Many,
+  In,
+  Out,
+  P,
+  Name extends string,
+  A,
+  Done,
+  Reported,
+> {
+  readonly args?: A & ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<In>)
   readonly work: Work<In, Out, P, NetOf<R>>
-  readonly done: (this: void, outcome: Outcome<Out>, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
-  readonly progress?: (this: void, update: P, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
+  /** Each surely sets no field the load is asked from. */
+  readonly done: Delivering<
+    Outcome<Out>,
+    Keyed<R, H, E, I, KeyOf<Many>>,
+    Done,
+    H,
+    NoInfer<Circling<From, Many>>,
+    A,
+    NoInfer<Titled<'load', Name>>
+  >
+  readonly progress?: Delivering<
+    P,
+    Keyed<R, H, E, I, KeyOf<Many>>,
+    Reported,
+    H,
+    NoInfer<Circling<From, Many>>,
+    A,
+    NoInfer<Titled<'load', Name>>
+  >
 }
 
 /** A view the net names: what it is given and the rows it has are the net's to say. */
-type NetFollow<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, F, W, V> = {
+type NetFollow<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  From,
+  Many,
+  F,
+  W,
+  V,
+  Name extends string,
+  A,
+  N,
+> = {
   readonly feature: F
   readonly view: W
-  /** A step for the rows the runtime has, each time it has them. */
-  readonly updated: (
-    this: void,
-    rows: V extends { readonly rows: infer Rows } ? Rows : never,
-    scope: Keyed<R, H, E, I, KeyOf<Many>>,
-  ) => Next<R, H> | void
+  /** A step for the rows the runtime has, each time it has them. It surely sets no field the follow is asked from. */
+  readonly updated: Delivering<
+    V extends { readonly rows: infer Rows } ? Rows : never,
+    Keyed<R, H, E, I, KeyOf<Many>>,
+    N,
+    H,
+    NoInfer<Circling<From, Many>>,
+    A,
+    NoInfer<Titled<'follow', Name>>
+  >
 } & (TakesNothing<ArgsOf<V>> extends true
   ? {
-      readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<V> | Read<ArgsOf<V>>>
+      readonly args?: A &
+        ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<V> | Read<ArgsOf<V>>>)
     }
   : {
-      readonly args: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<V> | Read<ArgsOf<V>>>
+      readonly args: A &
+        ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<V> | Read<ArgsOf<V>>>)
     })
 
 interface NetFollowBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, V extends Net['views']> {
@@ -1310,25 +1464,59 @@ interface NetFollowBuilder<R, H extends string, E extends AnyEvent, I extends An
     W extends keyof V[F] & string,
     K extends keyof DataAt<R, H> & string = never,
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    const From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    Name extends string = string,
+    A = unknown,
+    N extends Next<R, H> | void = Next<R, H> | void,
   >(
-    follow: Asking<From, Many> & NetFollow<R, H, E, I, From, Many, F, W, V[F][W]>,
-  ): Built<'follow'>
+    follow: Asking<From, Many> & NetFollow<R, H, E, I, From, Many, F, W, V[F][W], Name, A, N>,
+  ): Built<'follow'> & WrittenAs<Name>
 }
 
 /**
  * A load that asks: what `args` makes is the ask's arguments, and `done` is handed how the ask ended. `progress` is
  * handed what its answer reports while it is worked out.
  */
-type AskingLoad<R, H extends string, E extends AnyEvent, I extends AnyEvent, From, Many, Q> = {
-  readonly done: (this: void, ended: AskEnded<Shaped<Q>>, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
-  readonly progress?: (this: void, update: ProgressOf<Q>, scope: Keyed<R, H, E, I, KeyOf<Many>>) => Next<R, H> | void
+type AskingLoad<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  From,
+  Many,
+  Q,
+  Name extends string,
+  A,
+  Done,
+  Reported,
+> = {
+  /** Each surely sets no field the load is asked from. */
+  readonly done: Delivering<
+    AskEnded<Shaped<Q>>,
+    Keyed<R, H, E, I, KeyOf<Many>>,
+    Done,
+    H,
+    NoInfer<Circling<From, Many>>,
+    A,
+    NoInfer<Titled<'load', Name>>
+  >
+  readonly progress?: Delivering<
+    ProgressOf<Q>,
+    Keyed<R, H, E, I, KeyOf<Many>>,
+    Reported,
+    H,
+    NoInfer<Circling<From, Many>>,
+    A,
+    NoInfer<Titled<'load', Name>>
+  >
 } & (TakesNothing<ArgsOf<Q>> extends true
   ? {
-      readonly args?: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<Q> | Read<ArgsOf<Q>>>
+      readonly args?: A &
+        ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<Q> | Read<ArgsOf<Q>>>)
     }
   : {
-      readonly args: (this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<Q> | Read<ArgsOf<Q>>>
+      readonly args: A &
+        ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<ArgsOf<Q> | Read<ArgsOf<Q>>>)
     })
 
 /** An ask whose shape nothing says: any arguments, any answer, any kind of refusal, any progress. */
@@ -1362,10 +1550,14 @@ interface OwnLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent> 
     P = never,
     K extends keyof DataAt<R, H> & string = never,
     Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-    From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    const From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    Name extends string = string,
+    A = unknown,
+    Done extends Next<R, H> | void = Next<R, H> | void,
+    Reported extends Next<R, H> | void = Next<R, H> | void,
   >(
-    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P> & Pace<Many>,
-  ): Built<[Many] extends [string] ? 'load each' : 'load single'>
+    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P, Name, A, Done, Reported> & Pace<Many>,
+  ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
 }
 
 /** Loads that ask, by whom they ask and what: in a net, a name of it and an ask that answers; with none, any. */
@@ -1373,36 +1565,52 @@ type AskLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent, N ext
   ? <
       Fields extends keyof DataAt<R, H> & string = never,
       Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-      From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
+      const From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
       T extends string | Peer = string | Peer,
+      Name extends string = string,
+      A = unknown,
+      Done extends Next<R, H> | void = Next<R, H> | void,
+      Reported extends Next<R, H> | void = Next<R, H> | void,
     >(
       to: T,
       name: string,
-      load: Asking<From, Many> & AskingLoad<R, H, E, I, From, Many, AnyAsk> & Pace<Many>,
-    ) => Built<[Many] extends [string] ? 'load each' : 'load single'>
+      load: Asking<From, Many> & AskingLoad<R, H, E, I, From, Many, AnyAsk, Name, A, Done, Reported> & Pace<Many>,
+    ) => Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
   : {
       <
         K extends NameIn<N>,
         Q extends keyof AsksNamed<N, K> & string,
         Fields extends keyof DataAt<R, H> & string = never,
         Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-        From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
+        const From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
+        Name extends string = string,
+        A = unknown,
+        Done extends Next<R, H> | void = Next<R, H> | void,
+        Reported extends Next<R, H> | void = Next<R, H> | void,
       >(
         to: Single<K>,
         name: Q,
-        load: Asking<From, Many> & AskingLoad<R, H, E, I, From, Many, AsksNamed<N, K>[Q]> & Pace<Many>,
-      ): Built<[Many] extends [string] ? 'load each' : 'load single'>
+        load: Asking<From, Many> &
+          AskingLoad<R, H, E, I, From, Many, AsksNamed<N, K>[Q], Name, A, Done, Reported> &
+          Pace<Many>,
+      ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
       <
         K extends keyof PeersOf<N> & string,
         Q extends keyof AsksOfPeer<N, K> & string,
         Fields extends keyof DataAt<R, H> & string = never,
         Many extends KeysField<DataAt<R, H>> | undefined = undefined,
-        From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
+        const From extends Nameable<DataAt<R, H>, Fields, Many> | undefined = Unwritten<Fields, Many>,
+        Name extends string = string,
+        A = unknown,
+        Done extends Next<R, H> | void = Next<R, H> | void,
+        Reported extends Next<R, H> | void = Next<R, H> | void,
       >(
         to: { readonly peer: Single<K> },
         name: Q,
-        load: Asking<From, Many> & AskingLoad<R, H, E, I, From, Many, AsksOfPeer<N, K>[Q]> & Pace<Many>,
-      ): Built<[Many] extends [string] ? 'load each' : 'load single'>
+        load: Asking<From, Many> &
+          AskingLoad<R, H, E, I, From, Many, AsksOfPeer<N, K>[Q], Name, A, Done, Reported> &
+          Pace<Many>,
+      ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
     }
 
 /** A load is own work, or an ask of a state or a peer. */
@@ -1810,14 +2018,17 @@ type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
 ]
   ? {
       /** Standing reads, by name, under no name its shape gives a call or a read above or below it. */
-      readonly loads?: (
+      readonly loads?: <Names>(
         this: void,
         load: LoadBuilder<R, H, E, I>,
-      ) => Readonly<Record<string, Built<'load single'> | Built<'load each'>>> & {
-        readonly [
-          K in FreeLoadsNot<R, H, S>
-        ]?: Refused<`load ${K} is declared as a call, or as a read by a state above or below this one, and a name is declared alike wherever it is`>
-      }
+      ) => NamedTable<
+        Readonly<Record<string, Built<'load single'> | Built<'load each'>>> & {
+          readonly [
+            K in FreeLoadsNot<R, H, S>
+          ]?: Refused<`load ${K} is declared as a call, or as a read by a state above or below this one, and a name is declared alike wherever it is`>
+        },
+        Names
+      >
     }
   : [Why<'load', R, H, keyof Declares<S, 'loads'> & string, 'pending'>] extends [never]
     ? {
@@ -1825,9 +2036,10 @@ type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
         readonly loads: (
           this: void,
           load: LoadBuilder<R, H, E, I>,
-        ) => {
-          readonly [K in keyof Declares<S, 'loads'>]: Built<`load ${Declares<S, 'loads'>[K] & string}`>
-        }
+        ) => NamedTable<
+          { readonly [K in keyof Declares<S, 'loads'>]: Built<`load ${Declares<S, 'loads'>[K] & string}`> },
+          Declares<S, 'loads'>
+        >
       }
     : { readonly loads: Why<'load', R, H, keyof Declares<S, 'loads'> & string, 'pending'> }
 
@@ -1904,10 +2116,10 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
     readonly write?: (this: void, write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
     readonly run?: (this: void, run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
     /** Views of the store this one follows, by name. */
-    readonly follows?: (
+    readonly follows?: <Names>(
       this: void,
       follow: [NetOf<R>] extends [never] ? FollowBuilder<R, H, E, I> : NetFollowBuilder<R, H, E, I, NetOf<R>['views']>,
-    ) => Readonly<Record<string, Built<'follow'>>>
+    ) => NamedTable<Readonly<Record<string, Built<'follow'>>>, Names>
     readonly setup?: (this: void, scope: Scope<R, H, E, I>) => undefined
     /**
      * A step of its own, run once the step that entered the state has handled what it had: it may change the data

@@ -637,7 +637,7 @@ export const declared = [
         from: ['page'],
         args: (data) => data.page,
         work: (page: number, { progress }: { progress: (update: number) => void }) => (progress(page), [String(page)]),
-        progress: (update, { data }) => ({ data: { page: data.page + update } }),
+        progress: (update, { data }) => ({ data: { rows: [...data.rows, update.toFixed()] } }),
         done: (outcome) => (outcome.ok ? { data: { rows: outcome.value } } : undefined),
       }),
     }),

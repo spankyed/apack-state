@@ -80,6 +80,45 @@ export type Nameable<D, K extends string, Many> = readonly Exclude<[K] extends [
 /** What `from` is where it was not written: nothing, or, where the fields were given outright, those fields. */
 export type Unwritten<K extends string, Many> = [K] extends [never] ? undefined : readonly Exclude<K, Many>[]
 
+// ---- What its own delivery may not set ----
+
+/** `F` where it is one of `All` and `All` has no other: one name, and not one of several. */
+type Alone<F, All = F> = F extends unknown ? ([All] extends [F] ? F : never) : never
+
+/** `F` where it is one field's name, and `never` where it is several, any text, `any` or no name at all. */
+type OneField<F> = 0 extends 1 & F ? never : [F] extends [string] ? (string extends F ? never : Alone<F>) : never
+
+/**
+ * The fields a list names whatever it holds: each element of a list of fixed length whose type is one field. A list
+ * that may be of any length, `undefined` and an element that may be one of several fields name none for certain.
+ */
+type Listed<T> = T extends readonly unknown[]
+  ? number extends T['length']
+    ? never
+    : { [I in keyof T]: OneField<T[I]> }[number]
+  : never
+
+/** Whether one of the lists `From` may be does not name the field `F`. */
+type Lacks<From, F> = From extends unknown ? (F extends Listed<From> ? never : true) : never
+
+/** Each field of `Named` that every list `From` may be names. */
+type Shared<From, Named> = Named extends string ? ([Lacks<From, Named>] extends [never] ? Named : never) : never
+
+/**
+ * The fields `from` names whatever it is: those every list it may be names. A `from` written out is one list, so all
+ * its fields; one that may be one list or another names those they share; one that may be `undefined`, any list or
+ * `any` names none for certain.
+ */
+type SurelyFrom<From> = Shared<From, Listed<From>>
+
+/**
+ * The fields a declaration is surely asked from, as its types say: what `from` names for certain. A declaration for
+ * each key, `Many` naming the field it is declared for, has none here: a change that sets a field it is asked from may
+ * drop the key whose delivery it handles too, which the types cannot say, and the graph reads instead. Where the types
+ * cannot say a field is one, it is not here either, and the graph says what it reads.
+ */
+export type Circling<From, Many> = [Many] extends [undefined] ? SurelyFrom<From> & string : never
+
 // ---- What it is made into ----
 
 type Table = Readonly<Record<string, unknown>>

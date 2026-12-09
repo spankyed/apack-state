@@ -46,7 +46,7 @@ export interface GraphOptions {
 
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
-  /** `'defect'` for proven dead states/timers and events or asks nothing takes; `'uncertain'` for constructs the analyser could not read statically; `'advisory'` for non-blocking structural nudges. */
+  /** `'defect'` for proven dead states/timers, events or asks nothing takes, and a delivery that sets a field its declaration is asked from while its `args` always asks (a circle); `'uncertain'` for constructs the analyser could not read statically, a circle that may be among them; `'advisory'` for non-blocking structural nudges. */
   readonly kind: 'defect' | 'uncertain' | 'advisory'
   /** Absolute resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
