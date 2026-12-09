@@ -31,6 +31,14 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | 220 | `calls`, keyed timers, typed `pending` and `armed`, call-as-ask progress, load `concurrency` and `every`, typed `reload` | Merged |
 | 221 | A step never begins what it ends itself | Merged |
 | 222 | The inference parity table below; optional `peers`; `args` left out | Merged |
+| 223 | This file, rewritten for parity | Merged |
+| 224 | An ask or a view that takes nothing declares no `args`, and what a state is refused for carried as `State`'s `R` | Merged |
+| 225 | One child form, `Started`, everywhere; a call that works out whom it asks; a net's name handed on as `{ root }` | Merged |
+| 226 | Three lifecycle forms, `entered`, `exit` and `effect`, with `onExit` and `defer` kept where they acquire | Merged |
+| 227 | The circle rule: `legacy`'s on both kernels, refused by the door where the types know and reported by the graph | Merged |
+
+224 to 227 are the four author-facing changes the owner approved on 2026-12-08 against `master` a557f53; 224 and 226
+depart from `legacy` where the owner said so, and the rows they change say **replaced**.
 
 Each was merged with CI green and no finding from clean-room left open, with these exceptions in how they landed:
 
@@ -40,6 +48,8 @@ Each was merged with CI green and no finding from clean-room left open, with the
   11b3078, listed one shared defect, how deep an input may be nested, settled in 204 and in `core/` by f0ef1bf and
   d2d8c76, which landed through 203.
 - 203 has no review or comment on GitHub.
+- 227's last review on GitHub is at 80ac6c6, with one finding in this file. d50bed7 answered it, and clean-room
+  confirmed it closed by message, not on GitHub.
 - 222's branch had d632051 pushed while `npm run check` failed lint on an unused import. c52135c removed it, and every
   later commit passed the check before it was pushed. The PR merged at f5348ee.
 
@@ -51,14 +61,14 @@ kernel's branch.
 
 | Stage | Needs | Open |
 |---|---|---|
-| 1, the contract and the reference | 101 | 0 |
-| 2, exemplars and the typed door | 159 | 0 |
-| 3, models | 183 | 0 |
-| 4, the kernel and the simulated host | 291 | 0 |
-| 5, the runtime | 326 | 0 |
-| 6, apack moves | 340 | 0 |
+| 1, the contract and the reference | 105 | 0 |
+| 2, exemplars and the typed door | 167 | 0 |
+| 3, models | 191 | 0 |
+| 4, the kernel and the simulated host | 303 | 0 |
+| 5, the runtime | 340 | 0 |
+| 6, apack moves | 355 | 0 |
 
-`npm run gate -- 1` to `-- 6` each say every need is held, at `master` 78c27c0. A stage's needs are its own and those
+`npm run gate -- 1` to `-- 6` each say every need is held, at `master` 7b8ab02. A stage's needs are its own and those
 of the stages before it, so each count includes the one above it.
 
 Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mjs` holds `core/` to the reference
@@ -76,9 +86,9 @@ mutation-tested on a copy.
 
 | Item | On `master` | PR |
 |---|---|---|
-| The graph analyser | `@apackdev/state/graph` reads builders, `Started`, peers, `calls`, keyed `arms`, `effect`, `entered`, `awaits`, `exit`, draft moves and ask loads (design.md, The graph analyser) | 219 |
+| The graph analyser | `@apackdev/state/graph` reads builders, `Started`, peers, `calls`, keyed `arms`, `effect`, `entered`, `awaits`, `exit`, draft moves and ask loads (design.md, The graph analyser) | 219, 225, 226, 227 |
 | `calls` with a readable `pending` | `calls` are a declaration of the contract: `single`, `each`, `many`, `whenPending`, `concurrency`, `call`, `cancel`; `Value.pending` | 220 |
-| Children typed | `Shape.starts` types `child(name, key)`, and `tell`, `ask` and `read` of one | 216 |
+| Children typed | `Shape.starts` types `child(name, key)`, and `tell`, `ask` and `read` of one | 216, 225 |
 | Keyed timers | `Arm.each`; `arm(name, key, ms?)`, `disarm(name, key?)`; `expired` is handed the key | 220 |
 | Typed `pending` | `pending` and `armed` typed from `Shape.calls`, `Shape.loads`, `Shape.arms` | 220 |
 | The step log | `sent`, `cause`, `origin`, `since`; `Changed` says `pending` and `armed` | 217, 220 |
@@ -106,6 +116,19 @@ mutation-tested on a copy.
   Order: the SDK and the pack generator; then the host, server, renderer and test kit beside the built-in pack's
   features, templates and fixture packs; then the cross-feature specs and one chain run. apack's two pack validators
   (`validate-graphs.ts`, `validate-machine-handlers.ts`) move to `@apackdev/state/graph`.
+- A `{ ref }` is not typed from its text against a system's states, which the owner asked for. What blocks it is outside
+  the package: apack sends through a `System` held to no net (`apack-sdk/src/runtime/fe-host.ts:63`,
+  `apack-sdk/src/fe/navigation.ts:19`, `apack-sdk/src/fe/shell.ts:111`,
+  `apack-host/src/features/application/fe/machine.ts:145`), so there is no root to check a name against, and a net's
+  `here` gives each state's events and asks but not its shape, so a `<name>/<key>` has no `starts` to be checked
+  against. These are the lines at apack's `feat/state-cutover-hardening` 1b6afd4. Typing it needs apack to hold its
+  window system to a declared set of roots and a net to carry each root's shape; a root such as `host/application` holds
+  a `/`, so the whole text is tried as a root first. None of it lengthens a use. A ref that names no running state is
+  reported as undeliverable, naming it (`package.undeliverable-is-reported`).
+- Found in review and not fixed, being on `master` before these changes: in a `stateIn` with calls or keyed timers, a
+  `forward` to a peer resolves the peer's name twice (`pack/pack/svc`), on both kernels; a state of the net is resolved
+  once, since 225 hands it on as `{ root }`. And the graph lists what a handler or an `entered` that always throws
+  calls, arms or tells as made, though its throw undoes the step. No case pins either.
 
 ## Decided for the owner
 
