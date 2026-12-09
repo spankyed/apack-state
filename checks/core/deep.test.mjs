@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { define } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { freeze, Refused } from '../../core/value.ts'
+import { reference } from '../../reference/index.ts'
 
 const DEEP = 200_000
 
@@ -240,4 +241,32 @@ test('freeze skips plain values it already froze and verified, while still walki
   })
   throws(() => freeze(liar), Refused)
   throws(() => freeze(liar), Refused)
+})
+
+test('a lying Proxy revealing nested getters on pass 2 is refused in the same DFS order as the reference', () => {
+  const getter = (name) => Object.defineProperty({}, name, { get: () => 1, enumerable: true })
+  const makeLying = (target) => {
+    let looks = 0
+    return new Proxy(target, {
+      getOwnPropertyDescriptor(t, k) {
+        if (looks < 2) {
+          looks++
+          return { value: 1, writable: true, enumerable: true, configurable: true }
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k)
+      },
+    })
+  }
+  const defectOf = (kernel, make) => {
+    const started = kernel.step(kernel.create(), { at: 1, kind: 'start', ref: 's', state }).config
+    const out = kernel.step(started, { at: 2, kind: 'event', to: 's', event: { type: 'KEEP', in: make() } }).outputs
+    return out.find((o) => o.kind === 'defect')?.message
+  }
+  const case1 = () => makeLying({ first: { under: getter('deeper') }, second: getter('shallower') })
+  const case2 = () =>
+    makeLying({ a: { deep: { under: getter('hiddenDeep') }, top: getter('hiddenShallow') }, b: getter('later') })
+  deepStrictEqual(defectOf(core, case1), defectOf(reference, case1), 'first lying-Proxy case matches reference')
+  ok(defectOf(core, case1)?.includes('reads deeper through a getter'))
+  deepStrictEqual(defectOf(core, case2), defectOf(reference, case2), 'nested lying-Proxy case matches reference')
+  ok(defectOf(core, case2)?.includes('reads hiddenDeep through a getter'))
 })

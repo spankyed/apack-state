@@ -66,7 +66,32 @@ export const freeze = (value: unknown): void => {
     open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
   }
   // Pass 2: freeze every plain object collected and re-verify its own descriptors once frozen, so a Proxy that hid
-  // a getter or swapped in an unfrozen plain value on the first look is still refused or frozen.
+  // a getter or swapped in an unfrozen plain value on the first look is still refused or frozen. Any newly revealed
+  // plain object is walked depth-first immediately so getter reporting order matches a full DFS walk (`reference`).
+  const revealed: object[] = []
+  const freezeDfs = (root: object): void => {
+    seen.add(root)
+    Object.freeze(root)
+    revealed.push(root)
+    const stack: Open[] = [{ value: root, keys: Reflect.ownKeys(root), next: 0 }]
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1] as Open
+      if (top.next === top.keys.length) {
+        stack.pop()
+        continue
+      }
+      const key = top.keys[top.next++] as PropertyKey
+      const held = Object.getOwnPropertyDescriptor(top.value, key)
+      if (held === undefined) continue
+      if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
+      const inner: unknown = held.value
+      if (!walked(inner, seen)) continue
+      seen.add(inner)
+      Object.freeze(inner)
+      revealed.push(inner)
+      stack.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
+    }
+  }
   for (let i = 0; i < found.length; i++) {
     const obj = found[i] as object
     Object.freeze(obj)
@@ -75,13 +100,11 @@ export const freeze = (value: unknown): void => {
       if (held === undefined) continue
       if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
       const inner: unknown = held.value
-      if (walked(inner, seen)) {
-        seen.add(inner)
-        found.push(inner)
-      }
+      if (walked(inner, seen)) freezeDfs(inner)
     }
   }
   for (let i = 0; i < found.length; i++) verifiedFrozen.add(found[i] as object)
+  for (let i = 0; i < revealed.length; i++) verifiedFrozen.add(revealed[i] as object)
 }
 
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
