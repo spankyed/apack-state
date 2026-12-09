@@ -115,6 +115,16 @@
     "why": "A lane's label is only what a schedule prints for it when a failure lists what was run. Nothing decides anything by it, so its words are wording"
   },
   {
+    "key": "src/kernel.ts | ObjectLiteral | const durabilityLane: Lane = { label: `${called}'s durability` } | {}",
+    "original": "{ label: `${called}'s durability` }",
+    "why": "A lane's label is only what a schedule prints for it when a failure lists what was run. Nothing decides anything by it, so its words are wording"
+  },
+  {
+    "key": "src/kernel.ts | StringLiteral | const durabilityLane: Lane = { label: `${called}'s durability` } | ``",
+    "original": "`${called}'s durability`",
+    "why": "A lane's label is only what a schedule prints for it when a failure lists what was run. Nothing decides anything by it, so its words are wording"
+  },
+  {
     "key": "src/kernel.ts | StringLiteral | for (const window of [...down]) safely('what is sent to a window', () => window.tell(target, event, how)) | \"\"",
     "original": "'what is sent to a window'",
     "why": "The words naming the place that threw, in a DEFECT line. The line is still a DEFECT and still says what was thrown; which words name the place is wording, not behaviour"

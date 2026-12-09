@@ -457,6 +457,12 @@ export function memory(
       for (const s of commitOrder) {
         if (commitStates.get(s) === 'not_yet') commitStates.set(s, 'lost')
       }
+      // Restore live tables to the durable prefix, matching hardwood crash recovery on reopen.
+      const durableTables = commitSnapshots.get(durableWatermark)
+      if (durableTables && undo === undefined) {
+        tables.clear()
+        for (const [name, rows] of durableTables) tables.set(name, new Map(rows))
+      }
       epoch++
       place = 0
       settleWaiters()
