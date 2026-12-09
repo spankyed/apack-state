@@ -2477,11 +2477,10 @@ const through = (
 
 /**
  * The same definition, with what a handler calls and sets handed to a kernel as the contract takes it. A handler
- * names a key first, as a shape reads; the contract takes it last, after what is optional for every kind. Each step
- * is handed its scope with no `onExit`, as `through` hands it, unless `passes` says what is made of it will pass
- * through `through` again.
+ * names a key first, as a shape reads; the contract takes it last, after what is optional for every kind. It is
+ * given what `naming` made, which hands each step its scope with no `onExit` already.
  */
-const byKind = (def: Def, passes = false): Def => {
+const byKind = (def: Def): Def => {
   // A name is declared alike wherever it is, or the definition is not started: so its kind is the name's
   const each = new Set<string>()
   const keyed = new Set<string>()
@@ -2499,7 +2498,7 @@ const byKind = (def: Def, passes = false): Def => {
   }
   read(def)
   // What declares no call and no timer for each key hands on what a handler names as it is
-  if (!calls && keyed.size === 0) return passes ? def : through(def, same)
+  if (!calls && keyed.size === 0) return def
   return through(def, (fn, at) => (...handed: unknown[]): unknown => {
     const scope = handed[at] as StepScope
     handed[at] = {
@@ -2509,8 +2508,12 @@ const byKind = (def: Def, passes = false): Def => {
         const input = aimed.has(name) ? { ref: scope.ref, given: box } : box
         return each.has(name) ? scope.call(name, input, rest[0] as string) : scope.call(name, input)
       },
+      // A timer for each key is named with its key first; one that is not is handed on as it was armed, a key
+      // included, for the kernel to refuse as it would where nothing is declared for each key
       arm: (name: string, ...rest: unknown[]) =>
-        keyed.has(name) ? scope.arm(name, rest[1] as number, rest[0] as string) : scope.arm(name, rest[0] as number),
+        keyed.has(name)
+          ? scope.arm(name, rest[1] as number, rest[0] as string)
+          : scope.arm(name, ...(rest as [ms?: number, key?: string])),
     }
     return fn(...handed)
   })
@@ -2525,7 +2528,7 @@ export const state =
   <D extends Typed<S, '', S, E, A, I>>(
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D> & EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>> =>
-    define(naming(byKind(forms(plain(def as Table))), undefined, NO_PEERS)) as State<
+    define(handedOn(forms(plain(def as Table)), undefined, NO_PEERS)) as State<
       S,
       E,
       A,
@@ -2534,6 +2537,15 @@ export const state =
 
 /** The peers of a definition that says nothing of its net: none, so text is an address and nothing is a peer by name. */
 const NO_PEERS: ReadonlySet<string> = new Set()
+
+/**
+ * A definition as a kernel is handed it: its names, by `naming`, and then what it calls and arms, by `byKind`. Each
+ * hands every answer a copy of what it gave, and `naming` knows what `forward` made, whose name is resolved already,
+ * by being handed that very value, so it is the layer next to the definition: under one that copied it, the forward's
+ * ask would be taken as any work's and its name resolved again (`door.resolved-once`).
+ */
+const handedOn = (def: Def, resolve: ((name: string) => string) | undefined, peers: ReadonlySet<string>): Def =>
+  byKind(naming(def, resolve, peers))
 
 // ---- A definition that says what it can reach ----
 
@@ -2716,11 +2728,11 @@ export const stateIn =
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>> => {
     const [given] = options
-    const made = byKind(forms(plain(def as Table)), true)
+    const made = forms(plain(def as Table))
     // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
     const listed = Object.entries((given?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
     const resolve = given?.resolve ?? ((name: string) => name)
-    const state = define(naming(made, resolve, new Set(listed)))
+    const state = define(handedOn(made, resolve, new Set(listed)))
     peersListed.set(state, Object.freeze(listed.map(resolve)))
     return state as State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
   }

@@ -1,6 +1,7 @@
 // Every exemplar: something apack needs, written the way apack would write it, with a run that says what it must do.
 import type { Kernel } from '../contract/index.ts'
 import { run as flowRuns } from './flow-runs.ts'
+import { run as forwarding } from './forwarding.ts'
 import { run as listing } from './listing.ts'
 import { run as openFiles } from './open-files.ts'
 import { run as saving } from './saving.ts'
@@ -31,4 +32,9 @@ export const exemplars: readonly Exemplar[] = [
   { name: 'a call for each file, one at a time, and a call that a newer one replaces', run: staging },
   // holds: door.call-to-worked-out
   { name: 'a save asked of the tab for its file, and a push asked of the remote the data names', run: saving },
+  // holds: door.resolved-once
+  {
+    name: 'an editor that saves each note after a pause, and passes on what it is asked to the system it names bare',
+    run: forwarding,
+  },
 ]

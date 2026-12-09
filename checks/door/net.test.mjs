@@ -593,6 +593,104 @@ for (const [name, kernel] of kernels) {
     equal(asked, [{ root: 'pack/notes' }], 'as does what a two-phase answer’s done awaits')
   })
 
+  test(`${name}: a name is resolved once, whatever the state declares`, async () => {
+    // A state may declare calls, timers for each key, both or neither, and each changes how the door hands its
+    // handlers to a kernel
+    const declares = {
+      neither: {},
+      calls: { calls: ({ single }) => ({ go: single({ work: () => 1 }) }) },
+      'timers for each key': { arms: ({ each }) => ({ t: each({ after: 1 }) }) },
+      both: {
+        calls: ({ single }) => ({ go: single({ work: () => 1 }) }),
+        arms: ({ each }) => ({ t: each({ after: 1 }) }),
+      },
+    }
+    for (const [declared, more] of Object.entries(declares)) {
+      const resolved = []
+      const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`), peers: { svc: true } })()
+      const asked = []
+      const scope = { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), { ok: true, value: 3 }) }
+      const asks = async ({ ask }) => [await ask('svc', 'GET'), await ask({ peer: 'svc' }, 'GET')]
+      const def = define({
+        data: {},
+        ...more,
+        on: {
+          TELL: (_event, { tell }) => (tell('svc', { type: 'BY_NAME' }), tell({ peer: 'svc' }, { type: 'AS_PEER' })),
+        },
+        answers: {
+          BY_NAME: (_args, { forward }) => forward('svc'),
+          AS_PEER: (_args, { forward }) => forward({ peer: 'svc' }),
+          ROOT: (_args, { forward }) => forward('log'),
+          THEN: (_args, { awaits }) =>
+            awaits(
+              () => 1,
+              (_value, { forward }) => forward('svc'),
+            ),
+          AWAITS: (_args, { awaits }) => awaits(asks),
+          WORK: { work: (_input, given) => asks(given), done: (outcome) => outcome },
+        },
+      })
+      const b = bench(kernel)
+      b.start('pack/s', def)
+      /** What the work a step launches asks, and the names resolved from the step on. */
+      const asking = async (stepped) => {
+        asked.length = 0
+        resolved.length = 0
+        const launch = only(stepped(), 'launch')
+        await launch.fn(launch.input, scope)
+        return [[...asked], [...resolved]]
+      }
+      const peer = { peer: 'pack/svc' }
+      equal(
+        await asking(() => b.ask('pack/s', 'BY_NAME', 'me')),
+        [[peer], ['svc']],
+        `${declared}: a forward to a peer by its name asks that peer at the name resolved, resolved once`,
+      )
+      equal(
+        await asking(() => b.ask('pack/s', 'AS_PEER', 'me')),
+        [[peer], ['svc']],
+        `${declared}: and one to it as { peer }`,
+      )
+      equal(
+        await asking(() => b.ask('pack/s', 'ROOT', 'me')),
+        [[{ root: 'pack/log' }], ['log']],
+        `${declared}: and one to a state of the net asks it as a root`,
+      )
+      const then = only(b.ask('pack/s', 'THEN', 'me'), 'launch').work
+      equal(
+        await asking(() => b.settle(then, { ok: true, value: 1 })),
+        [[peer], ['svc']],
+        `${declared}: as does one that what runs when awaited work settles gives`,
+      )
+      equal(
+        await asking(() => b.ask('pack/s', 'AWAITS', 'me')),
+        [
+          [peer, peer],
+          ['svc', 'svc'],
+        ],
+        `${declared}: what an answer awaits asks the peer by its name and as { peer }, each at the name resolved once`,
+      )
+      equal(
+        await asking(() => b.ask('pack/s', 'WORK', 'me')),
+        [
+          [peer, peer],
+          ['svc', 'svc'],
+        ],
+        `${declared}: as does work`,
+      )
+      resolved.length = 0
+      equal(
+        of(b.event('pack/s', 'TELL'), 'send').map((sent) => [sent.peer, sent.event.type]),
+        [
+          ['pack/svc', 'BY_NAME'],
+          ['pack/svc', 'AS_PEER'],
+        ],
+        `${declared}: and a tell to the peer by its name and as { peer } tells it at the name resolved`,
+      )
+      equal(resolved, ['svc', 'svc'], `${declared}: each told once`)
+    }
+  })
+
   test(`${name}: a definition given no resolve tells the names it wrote`, () => {
     const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
     const gave = []

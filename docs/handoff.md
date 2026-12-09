@@ -125,10 +125,8 @@ mutation-tested on a copy.
   window system to a declared set of roots and a net to carry each root's shape; a root such as `host/application` holds
   a `/`, so the whole text is tried as a root first. None of it lengthens a use. A ref that names no running state is
   reported as undeliverable, naming it (`package.undeliverable-is-reported`).
-- Found in review and not fixed, being on `master` before these changes: in a `stateIn` with calls or keyed timers, a
-  `forward` to a peer resolves the peer's name twice (`pack/pack/svc`), on both kernels; a state of the net is resolved
-  once, since 225 hands it on as `{ root }`. And the graph lists what a handler or an `entered` that always throws
-  calls, arms or tells as made, though its throw undoes the step. No case pins either.
+- Found in review and not fixed, being on `master` before these changes: the graph lists what a handler or an
+  `entered` that always throws calls, arms or tells as made, though its throw undoes the step. No case pins it.
 
 ## Decided for the owner
 
