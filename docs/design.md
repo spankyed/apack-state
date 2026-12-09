@@ -1235,8 +1235,8 @@ What it reads:
   that never returns sets nothing; a throw on a condition, one a `catch` swallows, a call of a function typed to return,
   an async function and an `effect` keep what came before. An answer, `prepare` or `done` that always returns a refusal
   bare is thrown, and makes nothing too. A handler or an `entered` that always moves into a state that fails as it is
-  entered, one whose `entered` never returns or always moves where that fails, makes nothing and moves nowhere, since
-  the move fails it (`failingIn`), and a `prepare` that never hands its work on launches no work and runs no `done`.
+  entered, one whose `entered` never returns or always moves where that fails, or each child it may start in does, makes
+  nothing and moves nowhere (`failingIn`); a `prepare` that never hands its work on launches none and runs no `done`.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is an
   edge that names its target, and whether that is a state of this system, a peer of it or, for a call that works out

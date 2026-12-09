@@ -65,14 +65,14 @@ kernel's branch.
 | Stage | Needs | Open |
 |---|---|---|
 | 1, the contract and the reference | 105 | 0 |
-| 2, exemplars and the typed door | 167 | 0 |
-| 3, models | 191 | 0 |
-| 4, the kernel and the simulated host | 303 | 0 |
-| 5, the runtime | 340 | 0 |
-| 6, apack moves | 356 | 0 |
+| 2, exemplars and the typed door | 168 | 0 |
+| 3, models | 192 | 0 |
+| 4, the kernel and the simulated host | 304 | 0 |
+| 5, the runtime | 341 | 0 |
+| 6, apack moves | 357 | 0 |
 
-`npm run gate -- 1` to `-- 6` each say every need is held, at the head of 229. A stage's needs are its own and those
-of the stages before it, so each count includes the one above it.
+`npm run gate -- 1` to `-- 6` each say every need is held, at 229's head with `master` beb1e0c merged. A stage's needs
+are its own and those of the stages before it, so each count includes the one above it.
 
 Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mjs` holds `core/` to the reference
 input by input, `gate.test.mjs` the two gates, and `host.test.mjs` the simulated host under every order. Each mark

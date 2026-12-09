@@ -182,13 +182,14 @@ const unnamed = (graph: StateGraph, from: string, on: string, to: string | undef
 }
 /**
  * A source's last state `g` as the tool reads it, and as each kernel runs it, created with `setup`: started, then sent
- * each of `send`, an event by its type or an ask with no args (`{ ask }`). Each run is what the kernel did, in order:
+ * each of `send`, an event by its type, an ask with no args (`{ ask }`), or every work launched and not yet settled settling
+ * with `1`, in the order it was launched (`{ settle: 'launched' }`). Each run is what the kernel did, in order:
  * each timer it set or cleared (`timer`, `untimer`), each work it launched or aborted (`launch`, `abort`), each defect,
  * and each answer to an ask it was sent (`answered`, or `refused` and the kind).
  */
 export const onBothKernels = async (
   source: string,
-  send: readonly (string | { readonly ask: string })[],
+  send: readonly (string | { readonly ask: string } | { readonly settle: 'launched' })[],
   setup: Setup = {},
 ): Promise<{ readonly graph: StateGraph; readonly runs: Record<'reference' | 'core', readonly string[]> }> => {
   const work = mkdtempSync(join(tmpdir(), 'apack-graph-kernels-'))
@@ -207,11 +208,13 @@ export const onBothKernels = async (
     const runOn = (kernel: Kernel): string[] => {
       let config = kernel.create(setup)
       const did: string[] = []
+      let launched: number[] = []
       const step = (input: Record<string, unknown>): void => {
         const { config: next, outputs } = kernel.step(config, { ...input, at: 0 } as Input)
         config = next
         for (const output of outputs) {
           if (['timer', 'untimer', 'launch', 'abort'].includes(output.kind)) did.push(output.kind)
+          if (output.kind === 'launch') launched.push(output.work)
           if (output.kind === 'defect') did.push(`defect ${output.message}`)
           if (output.kind === 'answer')
             did.push(output.outcome.ok ? 'answered' : `refused ${output.outcome.failure.kind}`)
@@ -219,11 +222,13 @@ export const onBothKernels = async (
       }
       step({ kind: 'start', ref: 'g', state: mod.g })
       for (const each of send)
-        step(
-          typeof each === 'string'
-            ? { kind: 'event', to: 'g', event: { type: each } }
-            : { kind: 'ask', to: 'g', name: each.ask, args: {}, from: 'the check' },
-        )
+        if (typeof each === 'string') step({ kind: 'event', to: 'g', event: { type: each } })
+        else if ('ask' in each) step({ kind: 'ask', to: 'g', name: each.ask, args: {}, from: 'the check' })
+        else {
+          const settling = launched
+          launched = []
+          for (const work of settling) step({ kind: 'settled', work, outcome: { ok: true, value: 1 } })
+        }
       return did
     }
     return { graph, runs: { reference: runOn(reference), core: runOn(core) } }

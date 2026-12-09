@@ -647,7 +647,7 @@ export const g = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: number 
   ],
   // holds: graph.sure-throw-makes-nothing
   [
-    'a handler or an entered every run of which moves into a state that fails as it is entered makes nothing, its move included, as both kernels undo it: one whose `entered` throws, one around it, one it starts in, or one whose `entered` surely moves into such a state; a move that may go elsewhere, a handler that may stay, an `entered` that may return, and one whose move one around it may make first, keep what they make',
+    'a handler or an entered every run of which moves into a state that fails as it is entered makes nothing, its move included, as both kernels undo it: one whose `entered` throws, one around it, one it starts in, every child it may start in, or one whose `entered` surely moves into such a state; a move that may go elsewhere, a handler that may stay, an `entered` that may return, and one whose move one around it may make first, keep what they make',
     async () => {
       // `GO` in `idle` is the step, or moves to `s`, whose `entered` is. The step calls `x`, arms `t`, raises `UP`, which
       // calls `y`, and moves where it is given.
@@ -673,6 +673,8 @@ type Shape = {
     quiet: { states: { in: {} } }
     cover: { states: { in: {} } }
     heard: { states: { in: {} } }
+    pick: { states: { a: {}; b: {} } }
+    both: { states: { a: {}; b: {} } }
     ping: {}
     pong: {}
     got: {}
@@ -696,6 +698,14 @@ export const g = state<Shape, { type: 'GO' }, {}, { type: 'UP' }>()({
     quiet: { entered: () => {}, initial: 'in', states: { in: { entered: () => ({ at: 'bad' }) } } },
     cover: { entered: () => ({ at: 'got' }), initial: 'in', states: { in: { entered: () => fail() } } },
     heard: { on: { GO: () => ({ at: 'got' }) }, initial: 'in', states: { in: { entered: () => ({ at: 'bad' }) } } },
+    pick: {
+      initial: (data) => (data.k ? 'a' : 'b'),
+      states: { a: { entered: () => fail() }, b: {} },
+    },
+    both: {
+      initial: (data) => (data.k ? 'a' : 'b'),
+      states: { a: { entered: () => fail() }, b: { entered: () => fail() } },
+    },
     ping: { entered: () => ({ at: 'pong' }) },
     pong: { entered: () => ({ at: 'ping' }) },
     got: {},
@@ -715,11 +725,14 @@ export const g = state<Shape, { type: 'GO' }, {}, { type: 'UP' }>()({
         [to('quiet'), false, false],
         [to('cover'), false, false],
         [to('heard'), false, false],
+        // A state that starts in either of its children fails as it is entered only where each of them does.
+        [to('both'), false, false],
         [`if (data.k) ${to('bad')}; ${to('hop')}`, false, false],
         [to('maybe'), true, true],
         [to('wrap'), true, true],
         [to('wrap.in'), true, true],
         [to('got'), true, true],
+        [to('pick'), true, true],
         [`if (data.k) ${to('bad')}; ${to('got')}`, true, true],
         // One that may stay is read as written: a run of it that moves fails, and the graph names more than is made.
         [`if (data.k) return; ${to('bad')}`, true, false],
@@ -905,19 +918,40 @@ export const g = state<Shape, never, Asks>()({
         true,
         exit,
       )
-      // A done that refuses bare arms nothing; one that gives its refusal beside a change, or may answer, arms.
-      for (const [done, arms] of [
-        [`arm('t'); ${refused}`, false],
-        [`arm('t'); if (data.k) ${refused}; return 1`, true],
-        [`arm('t'); return answered(refuse('no', 'kept'))`, true],
+      // A done that refuses bare arms nothing and moves nowhere, as each kernel throws its refusal once the work settles;
+      // one that gives its refusal beside a change, or may answer, arms and moves.
+      for (const [done, makes, ran] of [
+        [`arm('t'); ${refused}`, false, ['launch', 'launch', 'refused no']],
+        [
+          `arm('t'); if (data.k) ${refused}; return answered(1, { at: 'got' })`,
+          true,
+          ['launch', 'launch', 'timer', 'answered'],
+        ],
+        [
+          `arm('t'); return answered(refuse('no', 'kept'), { at: 'got' })`,
+          true,
+          ['launch', 'launch', 'timer', 'refused no'],
+        ],
       ] as const) {
         const source = program(prepared('return 1', done).replace('{ arm, refuse }', '{ arm, refuse, data }'))
         deepStrictEqual(typeErrorsIn(source), [], done)
-        const [graph] = graphsIn(source)
+        const { graph, runs } = await onBothKernels(source, [{ ask: 'GET' }, { settle: 'launched' }])
+        const shown = `${done}\n${messages(graph).join('; ')}`
         strictEqual(
-          graph!.arms.some((each) => each.name === 't'),
-          arms,
-          `${done}\n${messages(graph!).join('; ')}`,
+          graph.arms.some((each) => each.name === 't'),
+          makes,
+          shown,
+        )
+        strictEqual(
+          graph.moves.some((each) => each.to.includes('got')),
+          makes,
+          shown,
+        )
+        deepStrictEqual(runs.core, runs.reference, done)
+        deepStrictEqual(
+          runs.reference.filter((each) => !each.startsWith('defect')),
+          ran,
+          `${done}\n${runs.reference.join('; ')}`,
         )
       }
     },
