@@ -2483,4 +2483,172 @@ for (const [name, kernel] of kernels) {
     equal(sys.read({ ref: 'p/kid' }).data.n, 2, 'still running')
     equal(defects.length - before, 2, `each stop a defect: ${defects.slice(before).join('; ')}`)
   })
+
+  // ---- Unified work, shorthand holds, and key-less two-phase answers ----
+
+  test(`${name}: unified work runs with frozen data by default, supports cancel abort vs settle, and rejects conflicts`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    let abortSignal
+    let abortSawFrozen = false
+    const abortState = state()({
+      data: { label: 'hello', out: '', ticks: [] },
+      initial: 'working',
+      states: {
+        working: {
+          work: (work) =>
+            work({
+              run: async (data, { signal, progress, defer }) => {
+                abortSignal = signal
+                abortSawFrozen = Object.isFrozen(data) && data.label === 'hello'
+                defer(() => {})
+                progress('half')
+                await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+              },
+              progress: (u, { data }) => ({ data: { ticks: [...data.ticks, u] } }),
+              done: (outcome) => ({ data: { out: outcome.ok ? 'ok' : 'no' } }),
+            }),
+          on: { LEAVE: () => ({ at: 'idle' }) },
+        },
+        idle: {},
+      },
+    })
+    const h = sys.start('a', abortState)
+    await new Promise((r) => setTimeout(r, 15))
+    equal(abortSawFrozen, true, 'work without args receives frozen state data')
+    equal(sys.read(h).data.ticks, ['half'])
+    equal(abortSignal.aborted, false)
+    await sys.send(h, { type: 'LEAVE' })
+    await sys.settled()
+    equal(abortSignal.aborted, true, 'default cancel: abort aborts signal on exit')
+    equal(sys.read(h).data.out, '', 'aborted work drops done')
+
+    // cancel: 'settle' desugars to write and completes even when state exits
+    let releaseSettle
+    let settleRan = false
+    const settleState = state()({
+      data: { path: '/doc', saved: 0 },
+      initial: 'saving',
+      states: {
+        saving: {
+          work: (work) =>
+            work({
+              cancel: 'settle',
+              args: (data) => data.path,
+              run: async (path) => {
+                await new Promise((r) => (releaseSettle = r))
+                settleRan = true
+                return path.length
+              },
+              done: (outcome) => ({ at: 'done', data: { saved: outcome.ok ? outcome.value : -1 } }),
+            }),
+        },
+        done: {},
+      },
+    })
+    const s = sys.start('s', settleState)
+    await new Promise((r) => setTimeout(r, 10))
+    releaseSettle()
+    await sys.settled()
+    equal(settleRan, true)
+    equal(sys.read(s).at, 'done')
+    equal(sys.read(s).data.saved, 4)
+
+    throws(
+      () =>
+        state()({
+          work: (work) => work({ run: async () => 1 }),
+          run: (run) => run({ work: async () => 1 }),
+        }),
+      /both work and run\/write/,
+    )
+    throws(
+      () =>
+        state()({
+          work: (work) => work({ cancel: 'invalid', run: async () => 1 }),
+        }),
+      /work\.cancel/,
+    )
+    equal(defects, [])
+  })
+
+  test(`${name}: shorthand holds support multiple named holds, raise/tell/report, defer LIFO, and omit onExit`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const order = []
+    let hadOnExit = true
+    const peerEvents = []
+    const log = state()({
+      data: { lines: [] },
+      on: { LINE: (ev, { data }) => ({ data: { lines: [...data.lines, ev.text] } }) },
+    })
+    const worker = stateIn({ peers: { git: true } })()({
+      data: { n: 0 },
+      initial: 'active',
+      on: {
+        TICK: (_ev, { data }) => ({ data: { n: data.n + 1 } }),
+        STOP: () => ({ at: 'idle' }),
+      },
+      states: {
+        active: {
+          holds: (hold) => ({
+            first: hold((scope) => {
+              hadOnExit = 'onExit' in scope
+              scope.defer(() => order.push('first-defer-1'))
+              scope.defer(() => order.push('first-defer-2'))
+              scope.raise({ type: 'TICK' })
+              scope.tell('log', { type: 'LINE', text: 'from-first' })
+              scope.tell('git', { type: 'SYNC' })
+              return () => order.push('first-return')
+            }),
+            second: hold(({ raise, defer }) => {
+              raise({ type: 'TICK' })
+              defer(() => order.push('second-defer'))
+            }),
+          }),
+        },
+        idle: {},
+      },
+    })
+    sys.peer('git', { tell: (_name, ev) => peerEvents.push(ev) })
+    const logH = sys.start('log', log)
+    const wH = sys.start('worker', worker)
+    await sys.settled()
+    equal(hadOnExit, false, 'shorthand hold omits redundant onExit')
+    equal(sys.read(wH).data.n, 2, 'both shorthand holds raised events')
+    equal(sys.read(logH).data.lines, ['from-first'])
+    equal(peerEvents, [{ type: 'SYNC' }])
+    await sys.send(wH, { type: 'STOP' })
+    await sys.settled()
+    equal(
+      order.filter((x) => x.startsWith('first-')),
+      ['first-return', 'first-defer-2', 'first-defer-1'],
+      'returned cleanup runs first, then defers LIFO',
+    )
+    ok(order.includes('second-defer'))
+    equal(defects, [])
+  })
+
+  test(`${name}: key-less two-phase answers work with and without prepare`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const svc = state()({
+      data: { total: 0 },
+      answers: (answer) => ({
+        SAVE: answer({
+          prepare: (args, { data }) => ({ bytes: args.text.length, prev: data.total }),
+          work: async ({ bytes, prev }) => bytes + prev,
+          done: (outcome) =>
+            outcome.ok ? answered({ total: outcome.value }, { data: { total: outcome.value } }) : { total: -1 },
+        }),
+        DIRECT: answer({
+          work: async (args) => args.n * 2,
+          done: (outcome) => (outcome.ok ? outcome.value : 0),
+        }),
+      }),
+    })
+    const h = sys.start('svc', svc)
+    equal(await sys.ask(h, 'SAVE', { text: 'abc' }), { ok: true, value: { total: 3 } })
+    equal(await sys.ask(h, 'SAVE', { text: 'de' }), { ok: true, value: { total: 5 } })
+    equal(await sys.ask(h, 'DIRECT', { n: 21 }), { ok: true, value: 42 })
+    equal(sys.read(h).data.total, 5)
+    equal(defects, [])
+  })
 }

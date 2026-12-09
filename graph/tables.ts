@@ -94,6 +94,11 @@ export const STATE_KEYS = {
     built: true,
     options: { steps: { acquired: 0, failed: 1 }, ofData: ['args'], outside: ['acquire', 'release'], values: [] },
   },
+  work: {
+    holds: 'entry',
+    built: true,
+    options: { steps: { done: 1, progress: 1 }, ofData: ['args'], outside: ['run'], values: ['cancel'] },
+  },
   write: { holds: 'entry', built: true, options: OWN_WORK },
   run: { holds: 'entry', built: true, options: OWN_WORK },
   starts: {
