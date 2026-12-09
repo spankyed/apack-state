@@ -36,6 +36,7 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | 225 | One child form, `Started`, everywhere; a call that works out whom it asks; a net's name handed on as `{ root }` | Merged |
 | 226 | Three lifecycle forms, `entered`, `exit` and `effect`, with `onExit` and `defer` kept where they acquire | Merged |
 | 227 | The circle rule: `legacy`'s on both kernels, refused by the door where the types know and reported by the graph | Merged |
+| 229 | The graph reads a step that never returns as making nothing, and a draft edit by where its runs go | Open |
 
 224 to 227 are the four author-facing changes the owner approved on 2026-12-08 against `master` a557f53; 224 and 226
 depart from `legacy` where the owner said so, and the rows they change say **replaced**.
