@@ -334,7 +334,6 @@ export const edited = (data: object, edit: (draft: unknown) => unknown): Table =
   const onStack = new Set<object>([data])
   const reachesDirty = new Set<object>()
   const holdsProxy = new Set<object>()
-  const directProxy = new Set<object>()
   let hasCycle = false
 
   const makeFrame = (u: object): Frame => {
@@ -365,7 +364,6 @@ export const edited = (data: object, edit: (draft: unknown) => unknown): Table =
     if (typeof raw !== 'object' || raw === null) continue
     if (byProxy.has(raw) || byCopy.has(raw)) {
       top.proxyHit = true
-      directProxy.add(top.u)
     }
     const child = canon(raw)
     if (typeof child !== 'object' || child === null || !isPlain(child)) continue
@@ -418,11 +416,8 @@ export const edited = (data: object, edit: (draft: unknown) => unknown): Table =
   // Step 3: Allocate AT MOST ONE output object `out.get(u)` per canonical node `u`.
   // A canonical node enters `out` iff:
   //   (a) it is in `reachesDirty` (mutated or reaches a mutated node), OR
-  //   (b) it directly holds a proxy/copy reference (`directProxy`), OR
-  //   (c) it is a locked/non-extensible fresh object reaching a proxy (`holdsProxy`).
-  // Note: if a fresh non-extensible container enters `out` via (b)/(c), its ancestors must also rewrite their edge to it,
-  // which is already guaranteed because any fresh object was assigned into a `changedDirty` node (so every ancestor of
-  // a fresh object is already in `reachesDirty`, and any locked parent between them is in `holdsProxy`).
+  //   (b) it is in `holdsProxy` (holds or reaches a draft proxy/copy reference, through frozen or unfrozen containers).
+  // Both sets are upward-closed over the canonical graph, so every edge into `out` is rewritten and no proxy can survive.
   const out = new Map<object, Table>()
   const inPlace = new Set<object>()
 
@@ -437,10 +432,7 @@ export const edited = (data: object, edit: (draft: unknown) => unknown): Table =
 
   // First decide which canonical nodes need an entry in `out`
   const needOut = new Set<object>(reachesDirty)
-  for (const u of directProxy) needOut.add(u)
-  for (const u of holdsProxy) {
-    if (!Object.isExtensible(repOf(u))) needOut.add(u)
-  }
+  for (const u of holdsProxy) needOut.add(u)
 
   // Allocate each output object once: only `changedDirty` copies (allocated by `materialize`) may be reused in place,
   // and only when no locked (non-writable, non-configurable) field needs remapping. Untouched original ancestors and
@@ -471,9 +463,9 @@ export const edited = (data: object, edit: (draft: unknown) => unknown): Table =
         }
       }
     } else {
-      // An untouched input ancestor from `data` never holds a draft proxy; only `changedDirty` copies and fresh
-      // containers reaching a proxy may carry edit-applied freeze/seal/descriptor locks that should be preserved.
-      const preserveLocks = changedDirty.has(u) || directProxy.has(u) || holdsProxy.has(u)
+      // Only `changedDirty` copies and containers reaching a proxy may carry edit-applied freeze/seal/descriptor locks
+      // that should be preserved on the rewritten output.
+      const preserveLocks = changedDirty.has(u) || holdsProxy.has(u)
       for (const key of Reflect.ownKeys(rep)) {
         if (Array.isArray(rep) && key === 'length') continue
         const desc = Reflect.getOwnPropertyDescriptor(rep, key)

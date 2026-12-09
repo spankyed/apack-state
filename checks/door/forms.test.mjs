@@ -285,6 +285,44 @@ test('a draft propagates cross-edges into cyclic SCCs, unwraps proxies in frozen
       'frozen box holding root keeps shared identity',
     )
   }
+
+  // Frozen box holding an untouched draft inside an unfrozen array or object resolves to the original input object
+  {
+    const input = { r1: { n: 1 } }
+    const inArr = edited(input, (d) => {
+      d.z = [Object.freeze({ box: d.r1 })]
+    })
+    ok(inArr.z[0].box === input.r1 && Object.isFrozen(inArr.z[0]), 'frozen box inside new array reuses original')
+
+    const inObj = edited(input, (d) => {
+      d.z = { w: Object.freeze({ box: d.r1 }) }
+    })
+    ok(inObj.z.w.box === input.r1 && Object.isFrozen(inObj.z.w), 'frozen box inside new object reuses original')
+
+    const assigned = edited(input, (d) => {
+      d.z = {}
+      d.z.w = Object.freeze({ box: d.r1 })
+    })
+    ok(
+      assigned.z.w.box === input.r1 && Object.isFrozen(assigned.z.w),
+      'frozen box assigned onto new object reuses original',
+    )
+
+    const nested = edited(input, (d) => {
+      d.z = [Object.freeze({ w: { box: d.r1 } })]
+    })
+    ok(
+      nested.z[0].w.box === input.r1 && Object.isFrozen(nested.z[0]),
+      'draft through mixed frozen/unfrozen containers reuses original',
+    )
+
+    const A = {}
+    A.self = A
+    const cyc = edited({ r1: A }, (d) => {
+      d.f1 = [Object.freeze({ box: d.r1 })]
+    })
+    ok(cyc.f1[0].box === A && Object.isFrozen(cyc.f1[0]), 'self-cycle boxed inside new array reuses original')
+  }
 })
 
 test('differential fuzz: lazy draft matches eager canonical oracle across 500 seeded cyclic/shared graphs', () => {
@@ -594,6 +632,111 @@ test('differential fuzz: lazy draft matches eager canonical oracle across 500 se
     if (!eA) {
       const diff = isomorphic(rA, rB, wA.nodes, wB.nodes)
       equal(diff, null, `seed ${seed}: ${diff}`)
+    }
+  }
+})
+
+test('differential fuzz: lazy draft matches structuredClone direct-edit model across 1000 seeded graphs', () => {
+  const mulberry32 = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const freezeAll = (value, seen = new Set()) => {
+    if (typeof value !== 'object' || value === null || seen.has(value)) return
+    seen.add(value)
+    Object.freeze(value)
+    for (const k of Object.keys(value)) freezeAll(value[k], seen)
+  }
+  const canonicalize = (value) => {
+    const ids = new Map()
+    const encode = (x) => {
+      if (typeof x !== 'object' || x === null) return x
+      if (ids.has(x)) return { $ref: ids.get(x) }
+      const id = ids.size
+      ids.set(x, id)
+      const out = { $id: id, $arr: Array.isArray(x) }
+      for (const k of Object.keys(x)) out[k] = encode(x[k])
+      return out
+    }
+    const res = {}
+    for (const k of Object.keys(value)) res[k] = encode(value[k])
+    return JSON.stringify(res)
+  }
+  const walkTo = (root, path) => {
+    let cur = root
+    for (const k of path) {
+      if (typeof cur !== 'object' || cur === null || !(k in cur)) return undefined
+      cur = cur[k]
+    }
+    return cur
+  }
+  const runOps = (ops) => (target) => {
+    for (const op of ops) {
+      const at = walkTo(target, op.path)
+      if (typeof at !== 'object' || at === null) continue
+      const key = Array.isArray(at) ? String(Math.min(op.v % 3, at.length)) : op.key
+      if (op.kind === 'set') at[key] = op.v
+      else if (op.kind === 'alias') {
+        const other = walkTo(target, op.path2)
+        if (other !== undefined) at[key] = other
+      } else if (op.kind === 'push') {
+        if (Array.isArray(at)) at.push(op.v)
+        else at[key] = [op.v]
+      } else if (op.kind === 'freeze') Object.freeze(at)
+      else if (op.kind === 'define') {
+        Object.defineProperty(at, key, { value: op.v, writable: true, enumerable: true, configurable: true })
+      } else if (op.kind === 'box') {
+        at[key] = Object.freeze({ box: walkTo(target, op.path2) })
+      } else if (op.kind === 'arrBox') {
+        at[key] = [Object.freeze({ box: walkTo(target, op.path2) })]
+      } else if (op.kind === 'objBox') {
+        at[key] = { w: Object.freeze({ box: walkTo(target, op.path2) }) }
+      }
+    }
+  }
+  const kinds = ['set', 'set', 'alias', 'push', 'freeze', 'define', 'box', 'arrBox', 'objBox']
+  const pathKeys = ['r0', 'r1', 'f0', 'f1', 'f2', '0', '1', '2']
+  const srcKeys = ['r0', 'r1', 'f0', 'f1', '0', '1']
+  const propKeys = ['f0', 'f1', 'n', 'z']
+  for (let seed = 1; seed <= 1000; seed++) {
+    const rng = mulberry32(seed)
+    const pick = (xs) => xs[Math.floor(rng() * xs.length)]
+    const objs = Array.from({ length: 2 + Math.floor(rng() * 6) }, () => (rng() < 0.25 ? [] : {}))
+    for (const o of objs) {
+      const count = 1 + Math.floor(rng() * 3)
+      for (let j = 0; j < count; j++) {
+        const v = rng() < 0.5 ? pick(objs) : Math.floor(rng() * 10)
+        if (Array.isArray(o)) o.push(v)
+        else o[`f${j}`] = v
+      }
+    }
+    const input = { r0: objs[0], r1: pick(objs), n: 1 }
+    const model = structuredClone(input)
+    freezeAll(input)
+    const ops = Array.from({ length: 1 + Math.floor(rng() * 4) }, () => ({
+      kind: pick(kinds),
+      path: Array.from({ length: Math.floor(rng() * 4) }, () => pick(pathKeys)),
+      path2: Array.from({ length: Math.floor(rng() * 3) }, () => pick(srcKeys)),
+      v: Math.floor(rng() * 100),
+      key: pick(propKeys),
+    }))
+    let got, gotErr, want, wantErr
+    try {
+      got = { ...input, ...edited(input, runOps(ops)) }
+    } catch (e) {
+      gotErr = e
+    }
+    try {
+      runOps(ops)(model)
+      want = model
+    } catch (e) {
+      wantErr = e
+    }
+    equal(Boolean(gotErr), Boolean(wantErr), `seed ${seed}: throw parity`)
+    if (!gotErr) {
+      equal(canonicalize(got), canonicalize(want), `seed ${seed}: content and sharing parity`)
     }
   }
 })

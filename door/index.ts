@@ -2438,13 +2438,12 @@ const plain = (typed: Table, along: readonly string[] = []): Def => {
 }
 
 /**
- * The same definition, with each handler given the scope `scoped` makes of the one it is given at the place `at`
- * names, with no `onExit`, each work made by `worked`, and each follow by `followed`. What an answer awaits is made
- * the same way: what runs when it settles, with its work made by `awaited`.
+ * The same definition, with each handler wrapped once by `scoped` (receiving its scope index `at` and, for answers,
+ * the `relay` function that wraps any returned `Awaits`), each work made by `worked`, and each follow by `followed`.
  */
 const through = (
   def: Def,
-  scoped: (fn: Fn, at: number) => Fn,
+  scoped: (fn: Fn, at: number, relay: ((gave: unknown) => unknown) | undefined) => Fn,
   options: {
     readonly worked?: (fn: Fn) => Fn
     readonly followed?: (follow: Table) => Table
@@ -2453,15 +2452,8 @@ const through = (
 ): Def => {
   const { worked = same, followed = same, awaited = (made: Awaits): unknown => made.work } = options
   /** A handler whose scope is the argument at `at`. One that answers has what it awaits made the same way. */
-  const step = (fn: unknown, at: number, answers = false): unknown => {
-    if (typeof fn !== 'function') return fn
-    return scoped((...given: unknown[]): unknown => {
-      const { onExit: _onExit, ...scope } = given[at] as Table
-      given[at] = scope
-      const gave = (fn as Fn)(...given)
-      return answers ? relay(gave) : gave
-    }, at)
-  }
+  const step = (fn: unknown, at: number, answers = false): unknown =>
+    typeof fn === 'function' ? scoped(fn as Fn, at, answers ? relay : undefined) : fn
   const work = (fn: unknown): unknown => (typeof fn === 'function' ? worked(fn as Fn) : fn)
   /** What an answer awaits, with its work and what runs when it settles made as the answer is. */
   const awaiting = (made: Awaits): Awaits =>
@@ -2527,54 +2519,6 @@ const through = (
 }
 
 /**
- * The same definition, with what a handler calls and sets handed to a kernel as the contract takes it. A handler
- * names a key first, as a shape reads; the contract takes it last, after what is optional for every kind. It is
- * given what `naming` made, which hands each step its scope with no `onExit` already.
- */
-const byKind = (def: Def): Def => {
-  // A name is declared alike wherever it is, or the definition is not started: so its kind is the name's
-  const each = new Set<string>()
-  const keyed = new Set<string>()
-  // A call whose ask works out whom it asks is handed the address of the state that calls it
-  const aimed = new Set<string>()
-  let calls = false
-  const read = (state: Def): void => {
-    for (const [name, entry] of Object.entries(state.calls ?? {})) {
-      calls = true
-      if (entry?.kind === 'each') each.add(name)
-      if (typeof entry?.args === 'function' && TARGETED.has(entry.args)) aimed.add(name)
-    }
-    for (const [name, entry] of Object.entries(state.arms ?? {})) if (entry?.each === true) keyed.add(name)
-    for (const inner of Object.values(state.states ?? {})) read(inner)
-  }
-  read(def)
-  // What declares no call and no timer for each key hands on what a handler names as it is
-  if (!calls && keyed.size === 0) return def
-  return through(def, (fn, at) => (...handed: unknown[]): unknown => {
-    const scope = handed[at] as StepScope
-    handed[at] = {
-      ...scope,
-      // A call for each key is named with its key first; one that is not is handed on as it was called, a key
-      // included, for the kernel to refuse as it would a key given to any call not for each key
-      call: (name: string, ...rest: unknown[]) => {
-        const box = each.has(name) ? rest.slice(1) : rest
-        const input = aimed.has(name) ? { ref: scope.ref, given: box } : box
-        return each.has(name)
-          ? scope.call(name, input, rest[0] as string)
-          : scope.call(name, input, ...(rest.slice(1) as [key?: string]))
-      },
-      // A timer for each key is named with its key first; one that is not is handed on as it was armed, a key
-      // included, for the kernel to refuse as it would where nothing is declared for each key
-      arm: (name: string, ...rest: unknown[]) =>
-        keyed.has(name)
-          ? scope.arm(name, rest[1] as number, rest[0] as string)
-          : scope.arm(name, ...(rest as [ms?: number, key?: string])),
-    }
-    return fn(...handed)
-  })
-}
-
-/**
  * Defines a state against the shape of its data `S`, the events it takes `E`, the asks it answers `A` and the
  * events it raises for itself `I`.
  */
@@ -2592,15 +2536,6 @@ export const state =
 
 /** The peers of a definition that says nothing of its net: none, so text is an address and nothing is a peer by name. */
 const NO_PEERS: ReadonlySet<string> = new Set()
-
-/**
- * A definition as a kernel is handed it: its names, by `naming`, and then what it calls and arms, by `byKind`. Each
- * hands every answer a copy of what it gave, and `naming` knows what `forward` made, whose name is resolved already,
- * by being handed that very value, so it is the layer next to the definition: under one that copied it, the forward's
- * ask would be taken as any work's and its name resolved again (`door.resolved-once`).
- */
-const handedOn = (def: Def, resolve: ((name: string) => string) | undefined, peers: ReadonlySet<string>): Def =>
-  byKind(naming(def, resolve, peers))
 
 // ---- A definition that says what it can reach ----
 
@@ -2649,20 +2584,40 @@ const whom = (
 }
 
 /**
- * The same definition, with what `child` gives an address and no text, which a handler tells, reads and forwards to
- * and its work asks as the address it holds. In a net, every name a handler tells, every name its work asks and
- * every feature it follows is handed through `resolve` first; a definition with no net is given none, and its text
- * is the address it spells.
+ * Compiles a definition in a single pass for the kernel: strips `onExit`, wraps `child`/`tell`/`read`/`forward` and
+ * work's `ask` (resolving names once in a net, `door.resolved-once`), and adapts key-first `call`/`arm` arguments when
+ * any call or keyed timer is declared. Each handler invocation allocates one flat scope object.
  */
-const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers: ReadonlySet<string>): Def => {
+const handedOn = (def: Def, resolve: ((name: string) => string) | undefined, peers: ReadonlySet<string>): Def => {
+  // Scan once for call/timer kinds declared anywhere in the tree
+  const each = new Set<string>()
+  const keyed = new Set<string>()
+  // A call whose ask works out whom it asks is handed the address of the state that calls it
+  const aimed = new Set<string>()
+  let calls = false
+  const readKinds = (node: Def): void => {
+    for (const [name, entry] of Object.entries(node.calls ?? {})) {
+      calls = true
+      if (entry?.kind === 'each') each.add(name)
+      if (typeof entry?.args === 'function' && TARGETED.has(entry.args)) aimed.add(name)
+    }
+    for (const [name, entry] of Object.entries(node.arms ?? {})) if (entry?.each === true) keyed.add(name)
+    for (const inner of Object.values(node.states ?? {})) readKinds(inner)
+  }
+  readKinds(def)
+  const adaptKinds = calls || keyed.size > 0
+
   const resolving = resolve ?? ((name: string): string => name)
   // A definition in a net is given how it names; one with none is given nothing, and its text is an address
   const net = resolve !== undefined
-  /** A handler whose scope is the argument at `at`, given a scope that resolves what it tells. */
+  /** What `forward` made: whom it asks is resolved already. */
+  const forwarded = new WeakSet<Awaits>()
+
   const scoped =
-    (fn: Fn, at: number): Fn =>
+    (fn: Fn, at: number, relay: ((gave: unknown) => unknown) | undefined): Fn =>
     (...given: unknown[]): unknown => {
-      const scope = given[at] as Pick<StepScope, 'tell' | 'child' | 'read'> & Partial<AnswerScopePlain>
+      const { onExit: _onExit, ...rest } = given[at] as StepScope & Partial<AnswerScopePlain>
+      const scope = given[at] as StepScope & Partial<AnswerScopePlain>
       // A name that is refused has failed the handler, whether or not the handler caught it
       let refused: { readonly error: unknown } | undefined
       const named = (name: string): string => {
@@ -2673,35 +2628,48 @@ const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers
           throw error
         }
       }
-      given[at] = {
-        ...scope,
+      const adapted: Record<string, unknown> = {
+        ...rest,
         tell: (to: string | Peer | Pick<Started, 'started'>, event: AnyEvent) =>
           scope.tell(whom(to, named, peers, net), event),
         child: (name: string, key?: string) => Object.freeze({ started: scope.child(name, key) }),
         // Text read is an address, which no name is resolved to
         read: (to: unknown) => scope.read(address(to)),
-        ...forwarding(scope.forward, named),
+        ...(scope.forward === undefined
+          ? {}
+          : {
+              forward: (to: unknown) => {
+                const made = (scope.forward as AnswerScopePlain['forward'])(whom(to, named, peers, net))
+                forwarded.add(made)
+                return made
+              },
+            }),
+        ...(adaptKinds
+          ? {
+              // A call for each key is named with its key first; one that is not is handed on as it was called, a key
+              // included, for the kernel to refuse as it would a key given to any call not for each key
+              call: (name: string, ...args: unknown[]) => {
+                const box = each.has(name) ? args.slice(1) : args
+                const input = aimed.has(name) ? { ref: scope.ref, given: box } : box
+                return each.has(name)
+                  ? scope.call(name, input, args[0] as string)
+                  : scope.call(name, input, ...(args.slice(1) as [key?: string]))
+              },
+              // A timer for each key is named with its key first; one that is not is handed on as it was armed, a key
+              // included, for the kernel to refuse as it would where nothing is declared for each key
+              arm: (name: string, ...args: unknown[]) =>
+                keyed.has(name)
+                  ? scope.arm(name, args[1] as number, args[0] as string)
+                  : scope.arm(name, ...(args as [ms?: number, key?: string])),
+            }
+          : {}),
       }
+      given[at] = adapted
       const gave = fn(...given)
       if (refused !== undefined) throw refused.error
-      return gave
+      return relay === undefined ? gave : relay(gave)
     }
-  /** What `forward` made: whom it asks is resolved already. */
-  const forwarded = new WeakSet<Awaits>()
-  /** An answer scope's `forward`, resolving whom it forwards to here, once: its work asks that as it is. */
-  const forwarding = (
-    forward: AnswerScopePlain['forward'] | undefined,
-    named: (name: string) => string,
-  ): { forward?: AnswerScopePlain['forward'] } =>
-    forward === undefined
-      ? {}
-      : {
-          forward: (to) => {
-            const made = forward(whom(to, named, peers, net))
-            forwarded.add(made)
-            return made
-          },
-        }
+
   /** Work, given a way to ask that resolves whom it asks. */
   const work =
     (fn: Fn): Fn =>
@@ -2732,6 +2700,7 @@ const naming = (def: Def, resolve: ((name: string) => string) | undefined, peers
       // What work gave to be awaited is handed on with its failure, so that nothing it rejects with is left unheard
       return later ? (gave as PromiseLike<unknown>).then(failing) : failing(gave)
     }
+
   return through(def, scoped, {
     worked: work,
     ...(resolve === undefined
