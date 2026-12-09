@@ -70,6 +70,27 @@ export interface Peer {
 }
 
 /**
+ * A state of this system an input started, by the address it runs at. Told or asked so, it is reached only where the
+ * state that runs there is one an input started: one another started at the same address is not it, and what is
+ * told it is a defect and what is asked of it `unavailable`.
+ */
+export interface Root {
+  readonly root: string
+}
+
+/**
+ * Whom a host's work asks that is no address, read once: a peer by its name, read first, or a `Root`, each text.
+ * What is neither, a peer or a root that is no text among them, is nothing, and the ask is refused.
+ */
+export const targetOf = (to: unknown): Peer | Root | undefined => {
+  if (to === null || typeof to !== 'object') return undefined
+  const peer: unknown = (to as { readonly peer?: unknown }).peer
+  if (peer !== undefined) return typeof peer === 'string' ? { peer } : undefined
+  const root: unknown = (to as { readonly root?: unknown }).root
+  return typeof root === 'string' ? { root } : undefined
+}
+
+/**
  * What a step's handler may do. Every member is dead once the handler has returned, before the change it returned
  * is made: nothing that change calls, an `initial`, an `args` or a `setup`, can use it.
  */
@@ -97,8 +118,11 @@ export interface StepScope {
   readonly onExit: (fn: Exit) => void
   /** Sends this running state an event, handled later in this step. */
   readonly raise: (event: AnyEvent) => void
-  /** Tells a state of this system, handled later in this step, or a peer, which is sent it when the step leaves. */
-  readonly tell: (to: string | Peer, event: AnyEvent) => void
+  /**
+   * Tells a state of this system, by its address or as a `Root`, handled later in this step, or a peer, which is sent
+   * it when the step leaves.
+   */
+  readonly tell: (to: string | Peer | Root, event: AnyEvent) => void
   /**
    * Sets a timer declared under `arms` on this state or one above it. `ms` is needed where it declares no `after`.
    * `key` names which of a timer declared for each key, and is given to no other.
@@ -208,7 +232,7 @@ export interface AnswerScope extends StepScope {
    * What to return to answer with the answer of another: the same ask, by name and args, of a state of this
    * system or of a peer. Its answer is this one's, and so is a refusal, of the kind it was refused as.
    */
-  readonly forward: (to: string | Peer) => Awaits
+  readonly forward: (to: string | Peer | Root) => Awaits
   /** `awaits`, beside the ask it answers, so that a door can type it by that ask. */
   readonly awaits: typeof awaits
 }
@@ -247,7 +271,7 @@ export interface WorkScope extends Signalled {
    * asks with `{}`; what is given, `undefined` included, is handed on as it is.
    */
   readonly ask: (
-    to: string | Peer,
+    to: string | Peer | Root,
     name: string,
     args?: unknown,
     progress?: (updates: readonly unknown[]) => void,
@@ -307,7 +331,7 @@ export const isAwaits = (value: unknown): value is Awaits =>
 
 /** What forwarding asks: the same ask of another. */
 interface Forwarded {
-  readonly to: string | Peer
+  readonly to: string | Peer | Root
   readonly name: string
   readonly args: unknown
 }
@@ -329,7 +353,7 @@ const FORWARDED = (value: unknown): unknown => {
 }
 
 /** What `forward` gives: a kernel builds it with the ask it answers, `to` and `args` frozen already. */
-export const forwarding = (to: string | Peer, name: string, args: unknown): Awaits =>
+export const forwarding = (to: string | Peer | Root, name: string, args: unknown): Awaits =>
   Object.freeze({
     [AWAITS]: true as const,
     work: FORWARD,
@@ -722,6 +746,8 @@ export type Input = {
     | {
         readonly kind: 'ask'
         readonly to: string
+        /** Asked as a `Root`: only a state an input started that runs at `to` answers it. */
+        readonly root?: true
         readonly name: string
         readonly args: unknown
         readonly from: string

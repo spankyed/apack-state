@@ -202,7 +202,25 @@ What a system adds for a program, each held by a claim:
   function**: `peer` and `attach` alike call its members as its methods, so a port written as a class is one, and
   `Port`'s members declare no `this`.
 - **`stop` takes only what an input started.** `address` makes the address of a state another started, `at` gives
-  for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it.
+  for one a handle its starter owns, as a component's `child` does, and `stop` does not compile with it. A handle
+  made from text, `{ ref }` or `at(text)`, is no owned handle, so `stop` compiles with it. At run time, on both
+  kernels, a stop of a state another started stops nothing and is reported as a defect naming it:
+  "`p/kid` was started by `p`, which alone stops it".
+- **A program's send or stop that reaches nothing is reported, unless it may be a place a state ran or will run.**
+  `send` and `stop` take an address in one of three cases (`package.undeliverable-is-reported`).
+  - A state runs there, and it is taken.
+  - Nothing runs there, but a state could have. An input started one there, now or before, or a state an input
+    started declares it in its `starts`: on any path of its definition, with a key where it starts one for each.
+    Here the send or stop is taken as a no-op, and the send is traced as ignored, as the kernel traces a tell to an
+    address nothing runs at. It is correct because a handle names a place, not one run of it
+    (`handle.is-an-address`): what ran there may have stopped, a keyed child may have left its starter's data, and
+    a child may not have started yet.
+  - What could run is read from the definitions the kernel took. A start the kernel refuses, as it refuses one
+    where a state runs already, changes none of it: what the running state may start, and what a state it starts is
+    held to, stay that state's. A start the kernel has yet to take counts as one that may run, until it is taken.
+  - No state could ever run there, so nothing it was sent was ever deliverable. It is a defect naming the address,
+    "`<ref>` was sent `<type>`" or "`<ref>` was stopped", "and no state was ever started there or could be". The
+    send or stop goes no further. A closed system takes nothing, and reports nothing for it.
 - **There is no hook after a step commits.** `legacy` had `afterTransact` because a send made while a store ran
   what waited on a commit entered the kernel inside the step, so apack queued such sends and flushed them on a
   microtask. Here a send made while a step runs waits its turn: the host takes it after that step and before the
@@ -517,7 +535,7 @@ Settled in it, each a claim in [claims.md](claims.md):
   two-phase answer's is.
 - **`forward(to)` answers with another's answer**: it awaits work that asks `to` the same name with the same
   arguments, and answers with the outcome, a refusal kept with its kind and what it carries. What is neither an
-  address nor a peer fails the handler.
+  address, a root nor a peer fails the handler.
 - **The log says where each handler's input came from.** An entry names, by its place, the entry of the handler that
   raised, told or reported what it handled in the same step (`cause`). An event or an ask may be given an `origin`,
   which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: a
@@ -556,10 +574,34 @@ Reconciling, in the contract and the reference:
 - **A declaration that cannot be asked** (its `each` or `args` throws, gives keys that are not text or one twice,
   gives what could be awaited, or gives a state what is not its fields) is one defect; what it has live goes on, and
   it is not asked again for the same values. A reload that cannot be asked launches nothing again.
-- **A circle.** A delivery of a declaration, `updated`, `done` or `progress`, that sets a field the declaration is
-  asked from while its state stays active is refused: nothing it did is kept, what the declaration has live is ended,
-  and it asks for nothing more until its state is entered again. The rest of a batch of progress it was found in is
-  not handed over.
+- **A circle.** A step that hears a delivery of a declaration, a follow's `updated` or a load's `done` or `progress`,
+  and would ask that declaration again for the key it delivered while its state stays active, is a circle. The whole
+  step hears it: the delivery's change and that of every event the step handles after it, an internal event the
+  handler raises among them. So is a step that would ask again a declaration whose asking led to the one delivered:
+  what each read was begun or asked by is kept with it (`because`), so a declaration asked from `x` that sets `y`,
+  beside one asked from `y` that sets `x`, is a circle where it would close. Asking again is what the reconcile does
+  where a field the declaration is asked from changed and `args` now gives something other than what the key was
+  asked with (`Object.is` of the fields, `same` of what `args` gives). A circle is one defect, which names the
+  declaration, the fields the step changed, against what the same run of the state held as the step began, the
+  delivery that led to it where that is another's, and the fix: set the field in the `done` of a call, which a later
+  step takes and so hears nothing (`reconcile.circle-kept`). Where the step changed none of them, its `args` gave
+  something else for the same fields, reading what it is not asked from, and the defect says to make it read only
+  those. What the step changed is kept, what the declaration has live goes on, and it is taken to be asked for what
+  `args` now gives, so it is asked again only when a later step gives something else. A change that leaves `args`
+  giving `null`, `undefined` or `false` ends what it has, as it would anywhere; one that drops the key from `each`
+  ends that key's; one where `each` or `args` throws is a declaration that cannot be asked. A start delivers nothing,
+  so it is never one. This is legacy's rule (`settle`, whose `hearing` is the delivery until the step ends and whose
+  `because` follows what led to what), which apack's uses need: a reword cleared where its message could not be read,
+  a flow cleared where it was deleted, a tab dropped where its thread is gone. It departs from legacy in one way,
+  which is strictly more permissive and changes no behaviour: a change after which `args` gives what it gave, as a
+  declaration with no `args` always does, is no defect, where legacy reported one for any change to a field the
+  declaration is asked from. Legacy kept that change too and did not ask again for it, so only the defect differs. It
+  is kept because the reconcile compares what `args` gives and never asks the same again, so nothing could go round,
+  and reporting it would mean comparing the fields beside `args` for a defect that names nothing to fix. None of
+  apack's declarations relies on it: every one that sets a field it is asked from, as `type-tests/circle-apack.ts`
+  writes it, is kept with no defect under legacy's reporting as under this. The door refuses at compile time each
+  circle its types can see, and the graph says what it can read of the rest (The door and the exemplars; The graph
+  analyser).
 - **A reload** asks `args` again and launches the read again once the step has handled everything; with a key, that
   key alone. Several of one read in one step are one. A read the step itself launched has not begun to run, so a
   reload leaves it be. A handler that fails takes its reload with it.
@@ -643,15 +685,49 @@ contract's definition back, having checked it. The shape says the fields of each
   peer left out would be a name told as a state of the system and fail where it is run. A net that names one name
   both as a state and as a peer is refused, since it says nothing of which is meant. The name is resolved the same
   way whichever it is.
-- **An address `child` gave is not a name, and is no text.** In a net `child` gives a `Started`, a value that holds
-  the address as `started`, which a field may hold, an event may carry and any handler may tell; it takes any
-  event, since an address does not carry its definition. Text is always a name, whoever is handed it and however
-  it is spelled, so the two are told apart by what they are and never by how they read. Only `child` makes one:
-  its type has a key no handler can write. A state with no net is given the address as text, as before. Where the
-  shape says what the state starts, the address is typed as that state, by the shape alone, in a net or outside one
-  (`StartedText`, text that carries the same types, outside one): what is told it is held to its events, what work
-  asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape says
-  nothing, it takes any event, since an address does not carry its definition.
+- **An address `child` gave is not a name, and is no text, in a net or outside one.** `child` gives a `Started`, a
+  value that holds the address as `started`, which a field may hold, an event may carry and any handler may tell, and
+  it gives the same value whether the state has a net or not. Text is a name in a net, whoever is handed it and
+  however it is spelled, so at the door the two are told apart by what they are and never by how they read. At run
+  time a name is handed to the kernel as a `{ root }` at the address it spells, so a name of the net that spells a
+  child's address never reaches the child, as the boundary below says. Only `child` makes
+  one: its type has a key no handler can write. Where the shape says what the state starts, the address is typed as
+  that state, by the shape alone, `Started<shape, events, asks, name>`: what is told it is held to its events, what
+  work asks of it and what `forward` hands it to its asks, and what reading it gives to its value. Where the shape
+  says nothing, it takes any event, since an address does not carry its definition.
+- **Where a child is meant, text is refused; where an address is meant, text may be one.** The boundary, exactly:
+  - In a definition, what holds a child holds only what `child` gave. Text assigned to it, and a child given where
+    text is typed, do not compile.
+  - Outside a net, a definition's `tell`, `read`, `forward` and work's `ask` take any text as an address held to
+    nothing. That is how a definition writes its own system's addresses and other states' (`tell('s/kid', …)`, a
+    system's `tell(handle, …)`). Text that spells a child's address is taken too, and reaches that child, held to
+    nothing: what it is told is not held to the child's events, and reading it gives any value. A program that means
+    a child's address as text writes `child('kid').started`.
+  - In a net, text is a name of the net, and a name of the net reaches a root, a state an input started, and nothing
+    else. A net's names are text, so one may spell a child's address, `'p/kid'`, and a definition held to that net
+    tells, asks and forwards to it by that name, typed by what the net says of it. The door hands the kernel each
+    such name as a target of its own, `{ root: 'p/kid' }`, which both kernels deliver only to a state an input
+    started that runs at that address. Where a state another started runs there, a tell is a defect, "`p/kid` was
+    told SEE as a state an input started, and `p` started it, so it was not taken", and an ask, the work's or a
+    `forward`'s, is `unavailable` saying the same; the child takes nothing. A root is never started under or over a
+    running state, "`q` and `q/kid` would share the addresses under one of them" or "`p/kid`: a state runs there
+    already", so a name an input started is never a running child's address, and what reaches a child by a net's
+    name is only ever a name an input has not started. The kernel does not fall back to the child because the
+    contract says whom a name means: text alone cannot, and a name that reached a child silently would be a
+    different state from the one the net types it as. Names holding a `/` are not refused, because apack's are
+    `<packId>/<featureId>`, each a root an input started, so its text reaches what it always reached.
+  - At run time the door adds no refusal of its own. Outside a net, text is handed to the kernel as it is, which
+    takes it as the address it spells; in a net, as a root. A tell to an address nothing runs at is ignored and
+    traced, and an ask of one is `unavailable`, whichever it was handed as.
+  - On a program's side, `sys.child` and a window's `child` give a child's handle typed by the shape that started
+    it, and `sys.at(address(…), of)` one typed by the definition `of` names, which `stop` does not compile with.
+    Text reaches a child there too, by three routes, each typed by the caller: a handle is any `{ ref }`, its brand
+    being optional, so `{ ref: 'p/kid' }` is a handle of whatever type it is given; `sys.at(text, of)` is typed by
+    the `of` named with it, and by no state without one; and `address` takes text for both its parts, so
+    `sys.at(address(text, text), of)` is typed by `of` too, though `stop` refuses it. Sent to, read or asked
+    through any of them, the child is reached on both kernels. `stop`'s types refuse only the third, and a stop
+    through either of the others stops nothing and is reported as a defect naming the child. A send or stop through
+    any of them, to an address no state could ever run at, is a defect too, as "The runtime" says.
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
@@ -864,6 +940,63 @@ What reading apack for them found:
   declaration of it (`door/from.ts`): `each` a function of the data giving the field's keys, `from` that field and
   the ones named, and `args` given the data and the key as the kernel calls it. A function as `each` is not taken at
   the door.
+- **What a follow or a load delivers may not surely set a field it is asked from, where its `args` always asks.** The
+  kernel reports a step that asks its own declaration again as a circle (A circle, above), and the door refuses the
+  delivery its types can say surely does: the change a follow's `updated` or a load's `done` or `progress` returns, a
+  load that asks included, has among the required keys of its `data` a field the declaration's `from` names, with no
+  move, a move inside the declaring state, or any move of a declaration of the root, which is never left; and the
+  `args` written returns a type that holds none of `null`, `undefined`, `false` and `void` (`AlwaysAsks`). A move
+  that leaves, or enters the declaring state again, is not held to it: entering asks anew. Nor is a declaration for
+  each key (`Circling` is none where `each` is written): a change that sets a field it is asked from may drop the key
+  it was delivered for too, as `({ keys: keys.filter((k) => k !== key), page: page + 1 })` does, which the kernel
+  keeps with no defect, and the types cannot tell it from one that keeps the key; the graph reads it. The error names
+  the declaration by its kind and the key it is written under, the field, and the fix: `Refused<"follow rows is asked
+  from the field 'page', so what it delivers may not set 'page' while its state stays active, which the kernel
+  reports as a circle and does not ask it again for: set 'page' in the done of a call instead, which a later step
+  takes">`. The name is read off the table the builder's entry is written in (`WrittenAs`), and a builder called
+  outside one is named `this follow` or `this load`. The handler's return is inferred and the verdict sits beside it
+  (`Delivering`, `Circles`), so what a change may hold is checked as it was, excess fields refused, and a draft is
+  typed as it was. `type-tests/circle.ts` holds each form, and what the message names.
+- **Everything else compiles, since the kernel may take it.** A change whose field may be left out, a `Partial`
+  helper's included; a draft edit; an `args` that may ask for nothing, or none written; a declaration for each key; a
+  change that drops or adds a key of `each`, which `from` does not name and which the reconcile asks or ends by
+  itself; a change to another field, or to a field another declaration is asked from; a move that leaves or enters
+  again; a call whose `done` sets the field, which is the fix the door names; and an internal event the delivery
+  raises whose handler sets the field, which the kernel reports as a circle, since the step that heard the delivery
+  handles it, and which neither the door nor the graph follows. The kernel keeps such a change, reporting it where it
+  asks the declaration again by value, which no type says. `type-tests/circle-apack.ts` writes each of apack's
+  follows and loads asked from a field through the door, every one compiling, and `checks/door/circle.test.mjs` runs
+  those whose delivery sets that field on the reference and on `core/`, which keep it with no defect.
+- **The door refuses no more than the kernel reports, but for two programs**: a change that gives a field it is asked
+  from the very value it has, and one whose `args` gives what it gave though the field changed. The kernel takes both
+  with no defect, since neither asks anything new (the one departure from legacy, A circle, above). The types cannot
+  tell one value from another, so refusing the field is the only way to refuse every other value, and leaving out a
+  change that asks nothing new loses nothing. A declaration for each key is not a third: the door refuses none, so
+  the change that drops the key it was delivered for compiles. `checks/door/circle.test.mjs` runs each program of
+  `type-tests/circle.ts` on the reference and on `core/`: the kernel reports as a circle what the door refuses, but
+  for those two, keeping what the step changed, and takes what it takes with no defect.
+- **Where the types cannot say, the door takes the program and the graph says it.** A `from` that may be `undefined`,
+  may be one list or another, is a list whose length is not fixed or is typed `any`, or has a place typed to be one
+  field or another, or any text, as data whose fields are any text gives; fields given outright as type arguments,
+  which leave `args` unread; an `args` typed `any`; a change typed `any`, cast to a type without the field, or given
+  by a `Partial` helper that sets it; a draft written, or cast to `any`; an `args` whose return type swallows the
+  `false` beside it, as `{} | false` is `{}`; and a declaration for each key. Each compiles, and the kernel reports
+  what of it asks again. `@apackdev/state/graph` says it where it can read it (The graph analyser). Refusing these by
+  their types would refuse programs the kernel takes, which no program may be.
+- **Nothing else delivers what could be a circle.** A start delivers nothing: what its state reports is an event, and
+  that event's handler may set what the start is asked from, which starts it anew in the same step. What ends that is
+  the step's budget: a state whose setup reports `X`, and whose parent handles `X` by setting `x` to `x + 1` with no
+  guard, is started again and reports again within the one step until the step has run `limits.budget` handlers, 1000
+  unless `create` is given another, and is halted, a defect that says how many it ran. Each round is two handlers,
+  the start and the event, so `x` has risen by about 500 when it halts. A call is called, not asked from fields, so
+  its `done` and `progress` may set what its `args` read. Holds, `write`, `run` and timers are asked from no field.
+  An `args` that reads the data whole asks nothing again where there is no `from`: a follow's or a load's is given
+  only what `from` names, and a start's reads its starter's data once. The door refuses none of them, and the graph
+  says none.
+- **TypeScript 7 says an ask load's circle as the error of its last overload.** A load that asks is two overloads, a
+  system's and a peer's, and TypeScript 7 reports a circle in either as "No overload matches this call" with the last
+  overload's error, which is the peer's. TypeScript 6 names the circle under the overload it is of. The refusal is
+  the same; only the message is the compiler's.
 - **The type arguments after a builder's own are legacy's**: the fields that may be named, then the field of keys,
   then what `from` was written as. A view the net names is `follow<Feature, View, Fields, Each>`, and a read of the
   state's own `load<In, Out, Progress, Fields, Each>`, each as legacy wrote it. A view of a definition that says
@@ -897,17 +1030,33 @@ What reading apack for them found:
   starts the shape says, where it says them.
 - **`calls` and `arms` are written through builders**, `({ single, each, many }) => ...` and `({ single, each }) =>
   ...`, chosen by the shape. A call's own work takes what `args` gives, or the input it was called with; one written as
-  an ask names the peer and the ask, and its `done` is given the ask's answer or how it failed. Whom it asks is named as
-  the definition is built, where there is no `child`, so it never asks a state another started; text that carries one's
-  types is refused there, as by every address held to nothing. Work's `ask` passes on what the ask reports, so a call
-  written as one has a `progress`, typed as the ask's progress. Each update reaches it in the order it was reported, in
-  one step for each batch the host hands on, so a host with a frame gives one step a frame, and each is handed on as it
-  was reported, `undefined` included. The ask's progress is its `progress` as `Required` reads it: marking it optional
-  adds no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is kept as declared. An ask that
-  names none, or names only `undefined`, reports nothing and gives its call no `progress`. A call has no `from` and no
-  `each` field: it is asked by a handler rather than by a field changing, and its key is what the handler names, so its
-  `args` reads the data whole, through `Read`, and what it was called with as read too.
-  `pending` and `armed` are typed by the shape: a reader of a state that declares none sees neither.
+  an ask names whom it asks and the ask, and its `done` is given the ask's answer or how it failed. Whom it asks is
+  named as the definition is built, or worked out as the call is made (below). Work's `ask` passes on what the ask
+  reports, so a call written as one has a `progress`, typed as the ask's progress. Each update reaches it in the order
+  it was reported, in one step for each batch the host hands on, so a host with a frame gives one step a frame, and each
+  is handed on as it was reported, `undefined` included. The ask's progress is its `progress` as `Required` reads it:
+  marking it optional adds no `undefined`, and a type that includes `undefined`, or is `unknown` or `any`, is kept as
+  declared. An ask that names none, or names only `undefined`, reports nothing and gives its call no `progress`. A call
+  has no `from` and no `each` field: it is asked by a handler rather than by a field changing, and its key is what the
+  handler names, so its `args` reads the data whole, through `Read`, and what it was called with as read too. `pending`
+  and `armed` are typed by the shape: a reader of a state that declares none sees neither.
+- **A call that asks may work out whom it asks as it is made**, `each((from) => from.child('tab', from.key), 'SAVE',
+  { … })`. `from` gives the data as the change of the handler that called it left it, read-only, the key of one for
+  each key, what it was called with where the shape names something, and `child`, which gives what a handler's `child`
+  gives for a state this state or one above it starts. It is worked out with `args`, once the handler has returned and
+  its change is made, in the step that called it, because only a step has the data the handler left; a call that
+  waits for a slot asks whom it worked out then. What it gives is asked as a fixed `to` is, so one naming nothing
+  running is `unavailable`, as any ask of nothing is; `child` given a name none starts, and a `to` that throws, fail
+  the handler that called it, as an `args` that throws does. The ask is typed against every target `to` may give: its
+  name is one each of them answers, what it is given a value each takes, and it ends and reports as any of them does,
+  so two children of different shapes, or two peers, may both be asked what both answer. What would be unsound is
+  refused, as it is for a fixed `to`: a child beside text or a peer outside a net, where one target carries types and
+  the other none, and in a net text that may be any text, which is no name of it. A fixed `to` is written as before.
+  **A target whose asks are `any` is held to nothing**, as `any` is anywhere: what it is asked, with what and for
+  what answer is not checked. Beside a typed target it does not loosen what the typed one takes while the targets
+  stay a union. But TypeScript reduces the type of a `? :` by subtypes, and `any` makes two targets each the other's
+  subtype, so where it folds them into the `any` one the typed target is no target at all, and a value it does not
+  take compiles. That reaches only through an `any` in a definition's asks; the typing is left as it is.
 - **A name is declared alike wherever it is**, at the door as in the kernel: a shape that declares a call, load or
   timer a state above it declares, or declares one name as two kinds, does not compile, and says which. Loads beside
   each other that share a name as one and for each key compile, and `pending` types that name as either. Loads on a
@@ -1037,14 +1186,18 @@ What it reads:
   it is. A load that asks, `load(to, ASK, { … })`, however often it asks again and however many keys it reads at once,
   is an ask edge, and its `done` moves as any load's does. What `child` gives is the address of a state this one
   started, told and forwarded to as one, and a `read` of it is no edge. In a net, a name its `peers` lists is a peer's,
-  told and asked bare as by `{ peer }`. `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
+  told and asked bare as by `{ peer }`, and every other name is a root's, told and asked as by `{ root }`.
+  `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
   and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
   whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose
   every return a run can end at is one. What it returns in more than one place is each read, and an entry written the
   same way in two is listed once. A `return` no run ends at is not read, as below. An entry of `calls` and of `arms`
   is read where the helper the builder is handed makes it: `single`, `each` or `many` with its options, or for a call
-  that asks, `single(to, ASK, options)`, whose ask is an edge. An `each` timer is keyed.
+  that asks, `single(to, ASK, options)`, whose ask is an edge. One whose `to` is a function asks each target the type
+  of what it gives allows: a name or a peer, an edge to it, and a state this one starts, an edge to that child by the
+  name it starts it under, which composing leaves inside the state. One whose type allows what names none, as text
+  that may be any text, is an edge with no target, said as uncertain. An `each` timer is keyed.
 - **What `call` and `arm` name**: a call's `args`, `progress` and `done` run once something that can run calls it,
   and a timer's `expired` once something arms it, named as the shape names them; `cancel` and `disarm` reach the call
   or the timer and make nothing run. A call or a timer named by a value that could not be read may be any the state
@@ -1072,10 +1225,34 @@ What it reads:
   written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n: number` reads both.
   A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
-  `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is
-  an edge that names its target, and whether that is a state of this system or a
-  peer of it (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a backend, and the backend
-  wired as `<name>` from a window.
+  `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is an
+  edge that names its target, and whether that is a state of this system, a peer of it or, for a call that works out
+  whom it asks, a state this one starts (`targetKind`). Composed, a peer is the state wired as `surface:<name>` from a
+  backend, and the backend wired as `<name>` from a window.
+- **A circle** (`graph/circle.ts`): a follow's `updated` and a load's `done` and `progress` that set a field the
+  declaration is asked from while its state stays active, where its `args` asks for something whatever it is given,
+  which the kernel reports as a circle. Read as written, it is a `defect`, which fails `--check`, said as the door
+  says it, by the declaration (`load list in a`), the field and the fix. What it reads as written: each value a
+  handler returns, through `?:`, `&&`, `||`, `??` and `,`, past a cast or `any`, and a handler held in a name by the
+  type it returns; a spread by the type it has; a draft's field assigned, counted, deleted, or changed in place by a
+  method of a list, a map or a set; a `from` written out, held in a constant nothing writes, or of a tuple type; and
+  a move inside the declaring state, or any move of the root's. A change that gives a field its own value is one, as
+  at the door. A declaration for each key is one where the change surely leaves the field `each` names alone. What
+  may be a circle is `uncertain`, saying what could not be read: a `from` that may name the field or not, a change
+  whose type may hold the field or not, a draft handed on or written at a key worked out where it runs, a method on a
+  draft's field not known to leave it as it is, an `at` that may stay or leave, an `args` whose type does not say
+  what it gives, and a declaration for each key whose change may set the field `each` names, or whose `each` could
+  not be read, and so may drop the key it was delivered for. Of an `args` that may give `null`, `undefined` or
+  `false`, read by its type and, where it is written there, by each value it returns, and of a declaration with none,
+  it says nothing: whether the kernel reports the change is the value it gives, which no reading of the program has.
+  Nor of the field `each` names alone, whose keys the reconcile asks and ends by itself. It reads the handler of a
+  delivery alone: an event that handler raises and a second declaration whose delivery asks this one again are the
+  kernel's to report. A circle finding leaves the graph as complete as it was, since it says what is set and not
+  where a handler goes. `checks/graph/graph-circle.test.mts` holds a case of each, and reads `type-tests/circle.ts`:
+  each program there the types cannot see, it says, nothing the kernel takes is a defect, and of one the kernel
+  reports by a value, or by an event raised, it says nothing. It reads `type-tests/circle-apack.ts` too, where it
+  finds apack's one change it cannot read, the open folder's, `uncertain`: `folderShown` is typed `Partial` of every
+  field.
 
 **What it says is complete is sound.** A graph that says it is complete names every move the kernel can make of its
 definition, as long as the program's values are what their types say. What it cannot read it says, as an `uncertain`
@@ -1188,15 +1365,24 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **A state is a declaration's own only where that declaration started it.** A second declaration that gives the
   same address is a defect and holds nothing. It is one that could not be started, so it is asked again when what
   it is asked from changes, and not when the address is free.
-- **In a net, what `child` gives is a value of its own and not text.** An address and a name are both text to a
-  kernel, and no rule over the text tells a state's address from a name once one is handed to another state: the
-  door would resolve a sibling's address. So the door gives a handler in a net the address in a value only `child`
-  makes, and resolves all text. A state with no net is given text.
+- **What `child` gives is a value of its own and not text, in a net and outside one.** An address and a name are
+  both text to a kernel, and no rule over the text tells a state's address from a name once one is handed to another
+  state: the door would resolve a sibling's address. So the door gives a handler the address in a value only `child`
+  makes, and in a net resolves all text. Outside a net no text is resolved, but text given for a child would let text
+  stand where a child is meant, and a definition would hold another value for the same child once it moved into a
+  net. One value everywhere costs a definition with no net a copy of its scope for each handler run, as a net's does.
 - **Addresses are compared by what they hold.** `child` makes a value each time it is asked, so two of one state
   are equal by `started` and not by `===`. One value for each address would hold only for as long as nothing
   copied it, and what an event carries to another system is a copy.
-- **What is told is an address or a peer, and anything else fails the handler.** A kernel took whatever was not
-  text as a peer and sent to no name. A state with no net that is handed a net's address is told so, as a defect.
+- **What is told is an address, a root or a peer, and anything else fails the handler.** A kernel took whatever was
+  not text as a peer and sent to no name.
+- **A root is a target of its own, `{ root }`, and reaches only a state an input started.** A net's name is text,
+  which may spell the address of a state another started; handed to the kernel as text it reached that state, which
+  the net types as a different one, and nothing said so. Handed as a root, the kernel holds it to the state an input
+  started there: a tell to a state another started is a defect naming the address and its starter, and an ask is
+  `unavailable` saying the same. The kernel decides it, since only the kernel knows who started what runs at an
+  address; the door decides only that a net's name is a root. apack's names are each a feature an input started, so
+  what they reach is unchanged (`handle.root-is-a-root`).
 - **A name `resolve` refuses fails the work that asked it, as it fails a handler.** A name there is none of is a
   mistake in the definition and no way an ask ends, so it is not an outcome work could take a fallback from: the
   ask throws, and work that catches it has failed all the same once it ends. An ask that was made always ends
@@ -1302,17 +1488,14 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   (`work.signal-aborts-on-close`), so it would be a second name for the same signal on work, and a signal on a step
   would be aborted only after the step left. apack uses it nowhere.
 - **`read` of a started state is typed by its value**, which what `child` gives carries from the shape that started
-  it, a `Started` in a net and `StartedText` outside one, or `undefined`. One whose starter's shape says nothing of it
+  it, a `Started` in a net and outside one, or `undefined`. One whose starter's shape says nothing of it
   reads as the contract's `Value`.
-- **Outside a net, a typed child is text that carries its state's types.** No text is resolved there, so a name and
-  an address are the same text, and the kernel takes it as it is. A value of its own, as in a net, would need every
-  definition without a net to have its scope wrapped and would make `child` give text or a value by what the shape
-  says, which nothing at run time knows. A plain string carries no types, so it is still told and asked as any address.
 - **What `child` gave, beside text or a peer, is refused, even where the state it started would take it.** A call is
   held to one target's types, and `early ? child('kid') : 'x'` is two targets, one of which carries none. A net
   refuses the same union, since none of its overloads takes it, and outside one it is refused rather than taken as
-  any address. Two children are refused as well. A program that means text says so, `child('kid') as string`, and
-  is then held to nothing, as any text is.
+  any address. Two children are refused as well where the form is held to one target, as a tell and a `forward`
+  are; a call that works out whom it asks is held to each of them instead. A program that means text says so,
+  `child('kid').started`, and is then held to nothing, as any text is.
 - **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
   peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
   with no peers need not be given the record, and one given it names none. A record is a value, and one wider than
@@ -1344,6 +1527,14 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   definition.
 - **`Cancelled` is the package's error for what was given up before it finished**, for a program to throw and test
   for. The host does not abort with it: a signal's reason is the platform's.
+- **A circle is legacy's: a step that asks again a declaration whose delivery it heard** (A circle), as the owner
+  approved for apack's uses: the whole step, what led to what, the change kept and the declaration asked again only
+  for a later change. A change that asks for nothing, drops its key, or asks the same is kept with no defect, the
+  last where legacy reported one, since no behaviour differs.
+- **The door refuses only a circle its types say is sure** (The door and the exemplars): a required field the
+  declaration is asked from, where its `args` cannot ask for nothing and it is not declared for each key, as the
+  owner approved. Every follow and load apack declares compiles as it is written. Where the types cannot say, the
+  graph says it, rather than the door refusing programs the kernel takes.
 
 ## Not in the first build
 

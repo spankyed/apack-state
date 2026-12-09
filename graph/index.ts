@@ -46,7 +46,7 @@ export interface GraphOptions {
 
 /** One finding from static graph analysis, with its 1-based source location. */
 export interface GraphFinding {
-  /** `'defect'` for proven dead states/timers and events or asks nothing takes; `'uncertain'` for constructs the analyser could not read statically; `'advisory'` for non-blocking structural nudges. */
+  /** `'defect'` for proven dead states/timers, events or asks nothing takes, and a delivery that sets a field its declaration is asked from while its `args` always asks (a circle); `'uncertain'` for constructs the analyser could not read statically, a circle that may be among them; `'advisory'` for non-blocking structural nudges. */
   readonly kind: 'defect' | 'uncertain' | 'advisory'
   /** Absolute resolved path of the source file containing the finding (may be an imported file when the offending node lives there). */
   readonly file: string
@@ -65,10 +65,11 @@ export interface GraphEdge {
   /** Static target ref, or `undefined` when dynamic or unresolvable (e.g. a handle or variable). */
   readonly target?: string
   /**
-   * Whether `target` names a state of this system (`'system'`) or a peer of it (`'peer'`, written `{ peer }`), which
-   * is a state of another system; omitted for `follow`.
+   * Whether `target` names a state of this system (`'system'`), a peer of it (`'peer'`, written `{ peer }`), which
+   * is a state of another system, or a state this one starts (`'child'`), by the name it starts it under, which a
+   * call that works out whom it asks may ask; omitted for `follow`.
    */
-  readonly targetKind?: 'system' | 'peer'
+  readonly targetKind?: 'system' | 'peer' | 'child'
   /** Event type (`tell`), ask name (`ask`/`load`/`call`), or view name (`follow`), when statically known. */
   readonly name?: string
   /** State path (`''` for root) where this call or declaration appears. */

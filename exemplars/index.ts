@@ -3,6 +3,7 @@ import type { Kernel } from '../contract/index.ts'
 import { run as flowRuns } from './flow-runs.ts'
 import { run as listing } from './listing.ts'
 import { run as openFiles } from './open-files.ts'
+import { run as saving } from './saving.ts'
 import { run as staging } from './staging.ts'
 import { run as surfaceData } from './surface-data.ts'
 import { run as tabs } from './tabs.ts'
@@ -28,4 +29,6 @@ export const exemplars: readonly Exemplar[] = [
   // holds: door.work-defers
   { name: 'flows run one at a time from a queue, each followed and locked while it runs', run: flowRuns },
   { name: 'a call for each file, one at a time, and a call that a newer one replaces', run: staging },
+  // holds: door.call-to-worked-out
+  { name: 'a save asked of the tab for its file, and a push asked of the remote the data names', run: saving },
 ]

@@ -599,7 +599,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.forward',
-    says: '`forward(to)` asks a state of this system or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address nor a peer is refused.',
+    says: '`forward(to)` asks a state of this system, a root or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address, a root nor a peer is refused.',
     from: 'core-kernel parity, item 6',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
@@ -699,8 +699,14 @@ export const CLAIMS = [
   },
   {
     id: 'reconcile.circle-refused',
-    says: 'A declaration whose own delivery changes the field it is asked from is refused as a circle and asks nothing.',
+    says: 'A step that hears a follow’s `updated`, or a load’s `done` or `progress`, and would ask that declaration again under the key it delivered for, while the state that declares it stays active, is a circle, one defect: what the step changed is kept, the declaration’s change and that of every event the step handles after it alike, what it has live goes on, and it is taken to be asked for what its `args` now gives, so it is asked again only when a later step gives something else. So is a step that would ask again a declaration whose asking led to the one delivered, through any number of declarations. It would ask again where a field the declaration is asked from changed, its `each` still gives that key, and its `args` gives something to ask for that is not what the key was asked with. The defect names the declaration, the fields the step changed against what the same run of its state held as the step began, the declaration whose delivery led to it where that is another, and the fix: set the field in the `done` of a call. Where the step changed none of them, it says that `args` gave something else for the same fields, and that it should read only them.',
     from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'reconcile.circle-kept',
+    says: 'A delivery whose step asks its own declaration nothing again under that key is no circle, whatever field it sets: one after which `args` asks for nothing, `null`, `undefined` or `false`, and what the key has live is ended; one after which `args` gives what it gave, a declaration with no `args` among them; one that drops its own key; one that adds another key or asks another key again; and one after which `each` or `args` throws, which is the defect of asking it. A call’s `done` is heard by a step of its own, which hears no follow or load, so a field it sets asks again as any change does: the fix a circle names where the step changed a field the declaration is asked from. A started state’s report delivers nothing, so what its handler sets asks again too.',
+    from: 'legacy src/kernel.ts, settle, as the owner approved for apack’s uses',
     needs: BEHAVIOUR,
   },
   {
@@ -832,7 +838,7 @@ export const CLAIMS = [
   },
   {
     id: 'call.built-by-kind',
-    says: 'A state whose shape names calls defines them, and one that names none defines none. Each is built as its shape names it, `single`, `each` or `many`, as work of the state’s own or as an ask of a state its net names: `whenPending` restarts or ignores and is not on a `many`, `concurrency` is a number and not on a `single`, and `args` is given the key, the input and the data as the kind has them and is needed where the ask does not take the input as it is. Its handlers are given the key only for one for each key, and the input, read-only, only where the shape names one; an ask’s `done` is given how the ask ended, and its `progress` each update the ask reports, in the order reported, in one step for each batch the host hands on, so one step a frame under a frame; each is handed on as reported, `undefined` included; it is typed as the ask’s `progress` as `Required` reads it, so marking that optional adds no `undefined` and a type that includes `undefined` or is `unknown` or `any` is kept as declared, and it is refused where the ask names no progress or names only `undefined`; work with no `args` is given the input. A call is asked by its handler under the key it names, so it names no `from` and no field as `each`.',
+    says: 'A state whose shape names calls defines them, and one that names none defines none. Each is built as its shape names it, `single`, `each` or `many`, as work of the state’s own or as an ask of a state its net names, or of one it works out as it is made (`door.call-to-worked-out`): `whenPending` restarts or ignores and is not on a `many`, `concurrency` is a number and not on a `single`, and `args` is given the key, the input and the data as the kind has them and is needed where the ask does not take the input as it is. Its handlers are given the key only for one for each key, and the input, read-only, only where the shape names one; an ask’s `done` is given how the ask ended, and its `progress` each update the ask reports, in the order reported, in one step for each batch the host hands on, so one step a frame under a frame; each is handed on as reported, `undefined` included; it is typed as the ask’s `progress` as `Required` reads it, so marking that optional adds no `undefined` and a type that includes `undefined` or is `unknown` or `any` is kept as declared, and it is refused where the ask names no progress or names only `undefined`; work with no `args` is given the input. A call is asked by its handler under the key it names, so it names no `from` and no field as `each`.',
     from: 'legacy type-tests, calls.ts and own-work.ts',
     needs: TYPES,
   },
@@ -924,6 +930,12 @@ export const CLAIMS = [
     id: 'handle.is-an-address',
     says: 'A handle names a place, not one run of it: read while nothing runs there it gives nothing, an ask to it ends as unavailable, and it reaches whatever is started there next.',
     from: `${GUARANTEES}, Handle semantics`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'handle.root-is-a-root',
+    says: 'What is told, asked or forwarded to as `{ root }`, as a name of a net is, reaches only a state an input started that runs at that address. Where one another started runs there it reaches nothing: what is told it is a defect naming the address and its starter, and what is asked of it is `unavailable`, saying the same. Where nothing runs there it is as an address is: what is told it is ignored and what is asked of it is `unavailable`. Text reaches whatever runs at its address, as it always has. An ask given to the kernel says it is so with `root: true`, and any other value is no ask.',
+    from: 'clean-room review 6249237549 on pull request 225, and the coordinator’s decision on it',
     needs: BEHAVIOUR,
   },
   {
@@ -1054,6 +1066,12 @@ export const CLAIMS = [
     needs: { ...TYPES, exemplar: 2 },
   },
   {
+    id: 'door.call-to-worked-out',
+    says: 'A call written as an ask may work out whom it asks as it is made, `kind((from) => to, ASK, { … })`: `from` gives the data as the change of the handler that called it left it, read-only, the key of one for each key, what it was called with where the shape names something, and `child(name, key)`, which gives a state this state or one above it starts as a handler’s `child` does, and fails the handler that called it for a name none starts. What it gives is asked as a fixed `to` would be: a child at the address it holds, in a net a name of it or `{ peer }` of one of its peers, and outside one text or a peer, held to nothing. One that names nothing running is answered `unavailable`, as every ask of nothing is. The ask, what it is given, how it ends and what it reports are held to every target `to` may give: an ask each of them answers, a value each takes, and an end and a report as any of them gives. What `child` gave beside text or a peer outside a net is refused, and so is text in a net that may be any text, as for every form held to one target’s types; `from` gives no key to a call that is no `each` and no input to one called with nothing.',
+    from: 'apack’s editor saving a file by asking the tab that holds it, and a pack pushing to the remote its settings name',
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
     id: 'door.draft-edits',
     says: 'Wherever a handler gives a change it may give an edit of a draft instead, `{ data: (draft) => { … } }`, alone or with a move into a state that needs nothing given. The door copies the plain parts of the data, runs the edit and gives the kernel the fields it changed, each sharing every part the edit did not touch with the value it had, at any depth and without the stack; what is not plain is held as it is. An edit that gives something back or removes a field fails its handler. A draft’s fields are typed writable, so a list that was read, which is not, is not assigned into one, though it may be given as a field’s value beside it: a change takes what was read. An object that was read may be assigned, as a read-only object goes wherever a writable one does; it is frozen, so changing it in that edit fails the handler, and a later edit is handed a copy.',
     from: `${API}, data`,
@@ -1085,13 +1103,13 @@ export const CLAIMS = [
   },
   {
     id: 'door.children-typed',
-    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives an address typed as that state, by the shape alone: in a net a `Started`, held apart from a name, and outside one the address as text, which carries the same types. A name typed `any` may be any of them, so it takes a key or none, and gives an address typed as no state in particular. Where the shape names what it starts by an index signature, any text is one of them, of the kind it declares, and takes that kind’s key, typed as text or as `any`. What is told it, what work asks of it, with what and for what answer, and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. What `child` gave beside text or a peer is refused, in a net or outside one, even where that state would take it. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, a name typed `any` included, and so is what each reads; each gives a handle that is its starter’s to stop, which a system’s `stop` refuses. A call or a load written as an ask names whom it asks as the definition is built, where there is no `child`, so neither asks a state another started: in a net whom it asks is a name of the net or a peer, and outside one text that carries a started state’s types is refused there, as by every address held to nothing.',
+    says: 'A shape may say what a state starts, `starts: { name: State | Each<State> }`, and a definition of that shape defines each of them and no other, as the state the shape says and one for each key where it says `Each`. Once any state of a shape says what it starts, one whose own shape says nothing starts nothing; only where no state of it says may any start any. A builder whose result is typed as the table the shape says, and holds another name besides, is not seen by the compiler, and starts that name too. `child(name, key)` then takes only a name started on this state or one above it, a key where it is one of many and none where it is one, and gives a `Started` typed as that state, by the shape alone, in a net and outside one alike: an address held apart from text, which is never put in its place, and whose text a program that means it reads as `started`. A name typed `any` may be any of them, so it takes a key or none, and gives an address typed as no state in particular. Where the shape names what it starts by an index signature, any text is one of them, of the kind it declares, and takes that kind’s key, typed as text or as `any`. What is told it, what work asks of it, with what and for what answer, and what `forward` hands it are held to what that state takes and answers, and what reading it gives to its value. What `child` gave beside text or a peer is refused, in a net or outside one, even where that state would take it. A system’s `sys.child(handle, name, key)` and a window’s `child(name, key)` are typed the same way, a name typed `any` included, and so is what each reads; each gives a handle that is its starter’s to stop, which a system’s `stop` refuses. A load, and a call whose `to` is written as a value, names whom it asks as the definition is built, where there is no `child`, so neither asks a state another started that way: in a net whom it asks is a name of the net or a peer, and outside one what `child` gave is refused there, as beside every address held to nothing; a call asks one by working out whom it asks (`door.call-to-worked-out`).',
     from: `${API}, starts`,
     needs: TYPES,
   },
   {
     id: 'door.names-one-way',
-    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true`. A system runs no name as both, the states that states start included. Where a caller starts a state it is refused, and the start throws: a definition naming a state of the system or its own address as a peer, a state under the name of a peer or of one a running state’s definition says is a peer, and a peer under the name of a running state. A state another started is held to the same in the step that started it, and in each that changed it, since a state may be started again at the address another ran at: as the host takes that step it tells the runtime what the step changed that runs, and the runtime finds its definition through the `starts` of the states on its starter’s path. Its start was the step’s, so it is a defect, and the state a caller started that it runs under is stopped, with everything under it, before the host takes anything else; where one step makes several such stops, they are taken in the order the step changed what was refused under each. A tell or an ask a state makes of a peer under the name of a running state, one made in that same step included, reaches neither: a tell is a defect and an ask is `unavailable`. A state told by its address in the very step that started it is told before the system knows of it.',
+    says: 'In a net a peer is told and asked by its name, as a state of the system is, and the name is resolved the same way; `{ peer }` is taken as well. Every other name of the net names a state an input started, and is told and asked as a root, so a state another started at that address is never reached by it (`handle.root-is-a-root`). What a definition says it can reach names every peer of its net and nothing else, so in a net with no peers it names none, and a name that is both a state of the system and a peer of it is refused. The compiler holds what it sees of the record, a state of the net in it included; a value wider than it sees is held at run time, where a name is a peer only if it is listed as `true`. A system runs no name as both, the states that states start included. Where a caller starts a state it is refused, and the start throws: a definition naming a state of the system or its own address as a peer, a state under the name of a peer or of one a running state’s definition says is a peer, and a peer under the name of a running state. A state another started is held to the same in the step that started it, and in each that changed it, since a state may be started again at the address another ran at: as the host takes that step it tells the runtime what the step changed that runs, and the runtime finds its definition through the `starts` of the states on its starter’s path. Its start was the step’s, so it is a defect, and the state a caller started that it runs under is stopped, with everything under it, before the host takes anything else; where one step makes several such stops, they are taken in the order the step changed what was refused under each. A tell or an ask a state makes of a peer under the name of a running state, one made in that same step included, reaches neither: a tell is a defect and an ask is `unavailable`. A state told by its address in the very step that started it is told before the system knows of it.',
     from: 'apack’s 44 `tell({ peer }, …)` and 10 `broadcast` sites',
     needs: TYPES,
   },
@@ -1099,6 +1117,12 @@ export const CLAIMS = [
     id: 'door.matches',
     says: '`Matches<T, C>` holds a state to a contract both ways: every event the contract names and no other but those it allows, with the same fields; every ask with the same arguments, answer, refusals and progress, and no other; and, where the contract says, what it reports and what it must be given. What does not match is said in a sentence naming each thing that differs, and an ask of either whose arguments are `undefined` or `void` alone in a sentence naming the fix, to declare none. What is no state, a state that takes any event or answers any ask, and a contract of `any` or `never` are each said to be so, and never match. What the states a state starts report is no event of its contract.',
     from: 'legacy type-tests/matches.ts',
+    needs: TYPES,
+  },
+  {
+    id: 'door.circle-at-compile',
+    says: 'A follow’s `updated` and a load’s `done` and `progress`, written through the door, do not compile where their types prove the kernel reports them as a circle: the change they may return surely sets a field the declaration surely names in `from`, with no move or a move to a state inside the one that declares it, its `args` gives neither `null`, `undefined` nor `false`, and it is not declared for each key. What it says names the declaration, by its kind and the name it is written under, the field, and what to write instead: set the field in the done of a call, which a later step takes. The one change refused that the kernel takes with no defect sets the field to what it held, or leaves `args` giving what it gave. A field that may be left out, as a `Partial` helper gives, an `args` that may ask for nothing, a declaration with no `args`, a declaration for each key, the field `each` names, an edit of a draft, an internal event the delivery raises, a move that may leave the state and a `from` the types cannot read all compile, as they do without the rule, and excess fields and a draft’s types are checked as they are without it. Every follow and load apack declares compiles as it is written.',
+    from: 'round 2, the circle rule caught before run time',
     needs: TYPES,
   },
   {
@@ -1159,7 +1183,7 @@ export const CLAIMS = [
   },
   {
     id: 'graph.reaches',
-    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what an effect gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. An `effect` moves nothing: what it raises is its state’s own, whom it tells it reaches, and what it reports is reported, as for a handler of its state. An arm in an `exit`, which the kernel refuses, arms nothing. A call of something else is not one of them.',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what an effect gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. A call that works out whom it asks asks each target the type of what its function gives allows, a state this one starts by the name it starts it under among them, and one whose function may give what names none, as text that may be any text, asks a target that is not read, which is said as uncertain. An `effect` moves nothing: what it raises is its state’s own, whom it tells it reaches, and what it reports is reported, as for a handler of its state. An arm in an `exit`, which the kernel refuses, arms nothing. A call of something else is not one of them.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1184,6 +1208,12 @@ export const CLAIMS = [
   {
     id: 'graph.exits',
     says: 'The command fails under `--check` only for a defect, and under `--strict` for a defect, what is uncertain, a graph that is not complete, a definition skipped and a file with none. An advisory fails neither.',
+    from: GRAPH,
+    needs: ANALYSED,
+  },
+  {
+    id: 'graph.circle-said',
+    says: 'Where a follow’s `updated` or a load’s `done` or `progress` may make its own declaration ask again, which the kernel reports as a circle, the analyser says so: a defect where it reads the change setting a field `from` surely names, with no move out of the state, the `args` it reads giving something whatever it is given, and, for a declaration for each key, the field `each` names surely left alone; uncertain where it cannot read the change, the move, the fields, whether `args` may ask for nothing, or whether a change of a declaration for each key drops the key it was delivered for. What it says names the declaration, the field and what to write instead. A change that sets another field, a move that leaves the state, a declaration with no `args`, the field `each` names alone and an `args` that may ask for nothing say nothing.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1254,6 +1284,12 @@ export const CLAIMS = [
     says: 'A system’s stop takes the handle of a state an input started, or none, and does not compile with the handle of a state another started: the one `at` gives for an address `address` made, and the one a component’s `child` gives. That handle is read, sent to and asked as any other.',
     from: PARITY,
     needs: PACKAGE_TYPES,
+  },
+  {
+    id: 'package.undeliverable-is-reported',
+    says: 'A system’s `send` or `stop` of an address no state could ever run at, one no input started and no state an input started declares among what it starts, is a defect naming that address, and goes no further. One of an address where a state ran or may run, while nothing runs there, is no defect: a send is ignored and a stop has finished. What may run is read from the definitions the kernel took: a start it refused changes none of it, and one it has yet to take counts as one that may run. A stop of a state another started stops nothing and is a defect naming it and its starter. What a state tells, asks or forwards to by a name of its net reaches only a state an input started there: where one another started runs, a tell is a defect naming the address and its starter, and an ask is `unavailable` saying the same (`handle.root-is-a-root`).',
+    from: 'owner’s decision on pull request 225',
+    needs: PACKAGE,
   },
   {
     id: 'package.from-events',

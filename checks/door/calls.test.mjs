@@ -1,12 +1,13 @@
 // What the door's builders of calls and timers hand a kernel, on both kernels: a timer of each kind with and without
-// options, a call's handlers given what it was called with or nothing, and a call written as an ask, whose `done` is
-// given how the ask ended. An `args` that is no function, a call's or any declaration's, is handed on to be refused.
+// options, a call's handlers given what it was called with or nothing, a call written as an ask, whose `done` is given
+// how the ask ended, and one that works out whom it asks as it is made. An `args` that is no function, a call's or any
+// declaration's, is handed on to be refused.
 //
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal } from 'node:assert'
 import { test } from 'node:test'
 import { bench, of, only } from '../../conformance/bench.ts'
-import { define } from '../../contract/index.ts'
+import { define, given } from '../../contract/index.ts'
 import { state } from '../../door/index.ts'
 import { host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
@@ -337,5 +338,210 @@ for (const [name, kernel] of kernels) {
     await h.send('s', { type: 'OPEN' })
     await h.settled()
     equal(seen, [undefined, 5, { ok: true, value: 'open' }], 'an undefined it reports is an update like any other')
+  })
+
+  test(`${name}: a call that works out whom it asks asks the child for its key, the peer its data names, or nothing`, async () => {
+    const ended = []
+    const peers = []
+    const froms = []
+    const h = host({
+      kernel,
+      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      clock: { now: () => 0, after: () => () => {} },
+      outside: {
+        ask: (peer, ask, args, done) => {
+          peers.push([peer, ask, args])
+          done({ ok: true, value: `${ask} of ${peer}` })
+          return () => {}
+        },
+      },
+    })
+    const tab = state()({
+      data: { title: given },
+      answers: {
+        SAVE: {
+          prepare: (args, { data }) => ({ title: data.title, args }),
+          work: (prepared) => prepared,
+          done: (outcome) => outcome.ok && outcome.value,
+        },
+      },
+    })
+    const told = (what) => ({ done: (outcome) => void ended.push([what, outcome]) })
+    const look = (from) => void froms.push(['key' in from, 'input' in from, from.input, Object.isFrozen(from.data)])
+    h.start(
+      's',
+      state()({
+        data: { tabs: { a: 'A', 'x/y': 'XY', '5%': 'P' }, remote: 'github' },
+        starts: (start) => ({
+          tab: start({ each: 'tabs', args: (key, data) => ({ title: data.tabs[key] }), state: tab }),
+        }),
+        calls: ({ single, each }) => ({
+          save: each((from) => (look(from), from.child('tab', from.key)), 'SAVE', {
+            args: (key, n) => ({ key, n }),
+            ...told('save'),
+          }),
+          push: single((from) => (look(from), { peer: from.data.remote }), 'PUSH', told('push')),
+          gone: single((from) => from.child('tab', 'nope'), 'SAVE', told('gone')),
+        }),
+        on: {
+          SAVE: (event, { call }) => call('save', event.key, 3),
+          // The data the call works out whom it asks from is the data as the handler's change left it
+          PUSH: (event, { call }) => (
+            'n' in event ? call('push', event.n) : call('push'),
+            { data: { remote: event.remote } }
+          ),
+          GONE: (_event, { call }) => call('gone'),
+        },
+      }),
+    )
+    await h.settled()
+    for (const event of [
+      { type: 'SAVE', key: 'x/y' },
+      { type: 'SAVE', key: 'a' },
+      { type: 'SAVE', key: '5%' },
+      { type: 'PUSH', remote: 'gitlab', n: 1 },
+      { type: 'PUSH', remote: 'github' },
+      { type: 'GONE' },
+    ]) {
+      await h.send('s', event)
+      await h.settled()
+    }
+    equal(
+      ended,
+      [
+        ['save', { ok: true, value: { title: 'XY', args: { key: 'x/y', n: 3 } } }],
+        ['save', { ok: true, value: { title: 'A', args: { key: 'a', n: 3 } } }],
+        ['save', { ok: true, value: { title: 'P', args: { key: '5%', n: 3 } } }],
+        ['push', { ok: true, value: 'PUSH of gitlab' }],
+        ['push', { ok: true, value: 'PUSH of github' }],
+        ['gone', { ok: false, failure: { kind: 'unavailable', message: 'nothing runs at s/tab/nope to answer SAVE' } }],
+      ],
+      'each asked the child started for its key, the peer the data named as the change left it, or nothing running',
+    )
+    equal(
+      peers,
+      [
+        ['gitlab', 'PUSH', 1],
+        ['github', 'PUSH', {}],
+      ],
+      'asking with what it was called with, or with {} where it was called with nothing, as every ask does',
+    )
+    equal(
+      froms,
+      [
+        [true, true, 3, true],
+        [true, true, 3, true],
+        [true, true, 3, true],
+        [false, true, 1, true],
+        [false, false, undefined, true],
+      ],
+      'and it was given the key for each key alone, what it was called with only where it was, and the data frozen',
+    )
+  })
+
+  test(`${name}: a call that works out a child none starts fails the handler that called it, and launches nothing`, () => {
+    const b = bench(kernel)
+    b.start(
+      's',
+      state()({
+        data: { n: 0 },
+        calls: ({ single }) => ({
+          wrong: single((from) => from.child('nothing'), 'SAVE', { done: () => {} }),
+          throws: single(
+            () => {
+              throw new Error('no one')
+            },
+            'SAVE',
+            { done: () => {} },
+          ),
+        }),
+        on: {
+          WRONG: (_event, { call }) => (call('wrong'), { data: { n: 1 } }),
+          THROWS: (_event, { call }) => (call('throws'), { data: { n: 1 } }),
+        },
+      }),
+    )
+    for (const [type, said] of [
+      ['WRONG', 's: it starts no nothing, and nor does a state above it'],
+      ['THROWS', 'no one'],
+    ]) {
+      const out = b.event('s', type)
+      equal(
+        [of(out, 'launch').length, of(out, 'defect').length, of(out, 'defect')[0]?.message.endsWith(said)],
+        [0, 1, true],
+        `${type}: a defect, which says why`,
+      )
+    }
+    equal(b.read('s')?.data.n, 0, 'and nothing the handler did was kept')
+  })
+
+  test(`${name}: a call works out a child of its own state or one above it, as an address it cannot change`, () => {
+    const gave = []
+    const kid = state()({})
+    const b = bench(kernel)
+    b.start(
+      's',
+      state()({
+        data: { keys: ['a'] },
+        initial: 'outer',
+        starts: (start) => ({ top: start({ state: kid }) }),
+        states: {
+          outer: {
+            starts: (start) => ({ mid: start({ each: 'keys', state: kid }) }),
+            initial: 'inner',
+            states: {
+              inner: {
+                calls: ({ single }) => ({
+                  up: single((from) => (gave.push(from.child('top'), from.child('mid', 'a')), 'nobody'), 'GET', {
+                    done: () => {},
+                  }),
+                }),
+                starts: (start) => ({ low: start({ state: kid }) }),
+                on: { UP: (_event, { call }) => call('up') },
+              },
+            },
+            calls: ({ single }) => ({
+              below: single((from) => from.child('low'), 'GET', { done: () => {} }),
+            }),
+            on: { BELOW: (_event, { call }) => call('below') },
+          },
+        },
+      }),
+    )
+    equal(of(b.event('s', 'UP'), 'launch').length, 1, 'a call inside reaches what the states above it start')
+    equal(
+      [gave, gave.every((address) => Object.isFrozen(address))],
+      [[{ started: 's/top' }, { started: 's/mid/a' }], true],
+      'each the address of that child, frozen',
+    )
+    const below = b.event('s', 'BELOW')
+    equal(
+      [of(below, 'launch').length, of(below, 'defect').length],
+      [0, 1],
+      'and a call above does not reach what a state inside it starts, though that state is active',
+    )
+  })
+
+  test(`${name}: what a call works out that is no address is asked as it is, and the ask fails`, async () => {
+    const ended = []
+    const h = host({
+      kernel,
+      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      clock: { now: () => 0, after: () => () => {} },
+    })
+    h.start(
+      's',
+      state()({
+        calls: ({ single }) => ({ odd: single(() => 5, 'SAVE', { done: (outcome) => void ended.push(outcome) }) }),
+        on: { GO: (_event, { call }) => call('odd') },
+      }),
+    )
+    await h.send('s', { type: 'GO' })
+    await h.settled()
+    equal(
+      ended.map((outcome) => [outcome.ok, outcome.failure?.kind]),
+      [[false, 'failed']],
+      'its done is handed the failure',
+    )
   })
 }

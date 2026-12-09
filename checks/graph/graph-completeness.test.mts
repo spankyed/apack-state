@@ -2791,7 +2791,7 @@ export const s = stateIn<Net>()<Shape, { type: 'SAVE' }>()({
     },
     ready: {
       follows: (follow) => ({
-        docs: follow({ ...followBase, feature: 'docs', view: 'list', updated: (res) => ({ data: { filter: '', items: res } }) }),
+        docs: follow({ ...followBase, feature: 'docs', view: 'list', updated: (res) => ({ data: { items: res } }) }),
       }),
       on: {
         SAVE: (_, { arm }) => {

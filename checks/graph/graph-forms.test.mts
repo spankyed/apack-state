@@ -1,6 +1,7 @@
 // The forms the door writes as the contract's (`door/forms.ts`), as the graph reads them: `entered`, a step on entry
 // whose moves are the state's; an `effect`, which runs outside any step and moves nothing; a change that is an edit of
-// a draft; a load that asks; what `child` gives, as an address; and a name a net says is a peer.
+// a draft; a load that asks; what `child` gives, as an address; a name a net says is a peer; and a call that works
+// out whom it asks.
 //
 //   node --test checks/graph/graph-forms.test.mts
 import { deepStrictEqual, strictEqual } from 'node:assert'
@@ -271,6 +272,79 @@ export const g = stateIn<Net>({ peers: { audit: true } })<{}, { type: 'GO' }>()(
   on: { GO: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
 })`)
       deepStrictEqual(edges(optional!), ['tell peer audit LOG'])
+    },
+  ],
+  // holds: graph.reaches
+  [
+    'a call that works out whom it asks asks each target its function may give: a state this one starts, a peer chosen from the data, and a name of the net; one that may give any text is uncertain',
+    () => {
+      const source = (to: string) => `
+import type { Each, State } from '${door}'
+type Asks = { SAVE: { args: {}; answer: boolean } }
+declare const tab: State<{ data: {} }, never, Asks>
+declare const pane: State<{ data: {} }, never, Asks>
+type Remote = { events: never; asks: Asks }
+type Net = { here: { store: Remote; cache: Remote }; peers: { github: Remote; gitlab: Remote }; views: {} }
+type S = {
+  data: { open: readonly string[]; remote: 'github' | 'gitlab'; which: 'store' | 'cache'; name: string; pane: boolean }
+  starts: { tab: Each<typeof tab>; pane: typeof pane }
+  calls: { save: 'each' }
+}
+export const g = stateIn<Net>({ peers: { github: true, gitlab: true } })<S, { type: 'SAVE'; key: string }>()({
+  data: { open: [], remote: 'github', which: 'store', name: '', pane: false },
+  starts: (start) => ({ tab: start({ each: 'open', state: tab }), pane: start({ state: pane }) }),
+  calls: ({ each }) => ({ save: each(${to}, 'SAVE', { done: () => {} }) }),
+  on: { SAVE: ({ key }, { call }) => void call('save', key) },
+})`
+      const read = (to: string): StateGraph => {
+        const [g] = compiled(source(to))
+        return g!
+      }
+      const children = read(`(from) => (from.data.pane ? from.child('pane') : from.child('tab', from.key))`)
+      deepStrictEqual(edges(children), ['call child pane SAVE', 'call child tab SAVE'])
+      deepStrictEqual(messages(children), [])
+      strictEqual(children.complete, true)
+      const chosen = read(`(from) => ({ peer: from.data.remote })`)
+      deepStrictEqual(edges(chosen), ['call peer github SAVE', 'call peer gitlab SAVE'])
+      deepStrictEqual(messages(chosen), [])
+      const named = read(`(from) => from.data.which`)
+      deepStrictEqual(edges(named), ['call system store SAVE', 'call system cache SAVE'])
+      // A state this one starts is its own, and no state of the system the set must hold, nor one wired by its name
+      const [other] = compiled(`export const other = state<{}, { type: 'SAVE' }>()({ on: { SAVE: () => undefined } })`)
+      const composed = composeGraphs([children, other!], { closed: true, wiring: { app: 'g', tab: other!.title } })
+      deepStrictEqual([composed.findings, composed.links], [[], []])
+      // What two of its forms give is one target, asked once
+      deepStrictEqual(edges(read(`(from) => (from.data.pane ? 'github' : { peer: 'github' as const })`)), [
+        'call peer github SAVE',
+      ])
+      // One that may give any text, which the door refuses in a net, says no target, and that it could not say
+      const [unread] = graphsIn(source(`(from) => from.data.name`))
+      deepStrictEqual(edges(unread!), ['call system ? SAVE'])
+      deepStrictEqual(messages(unread!), ['dynamic target in calls.save (from) => from.data.name'])
+      strictEqual(unread!.complete, false)
+      // Each signature of a function is read, and what any of them gives is asked
+      const overloaded = (gives: string): StateGraph =>
+        graphsIn(
+          source(`pick`).replace(
+            'export const g',
+            `declare const pick: { (from: unknown): 'store'; (from: unknown, more: 1): ${gives} }\nexport const g`,
+          ),
+        )[0]!
+      deepStrictEqual(edges(overloaded(`'cache'`)), ['call system store SAVE', 'call system cache SAVE'])
+      // A peer that may be text other than a name is not read, though some of what it may be is a name
+      const partly = graphsIn(source(`(from) => ({ peer: from.data.name as 'github' | \`x\${string}\` })`))
+      deepStrictEqual(edges(partly[0]!), ['call system ? SAVE'])
+      // What only looks like a child, carrying a brand of another module's, is not one
+      const lookalike = graphsIn(
+        source(`() => fake`).replace(
+          'export const g',
+          `declare const STARTED: unique symbol\ndeclare const fake: { readonly [STARTED]: { readonly name: 'tab' } }\nexport const g`,
+        ),
+      )
+      deepStrictEqual(edges(lookalike[0]!), ['call system ? SAVE'])
+      // And one that gives nothing at all says no target
+      const nothing = graphsIn(source(`(): never => { throw new Error('no one') }`))
+      deepStrictEqual([edges(nothing[0]!), messages(nothing[0]!).length], [['call system ? SAVE'], 1])
     },
   ],
 ])

@@ -500,19 +500,29 @@ export const edges: readonly Case[] = [
       equal(asked(Number.NaN, Number.NaN), [], 'and one that is no number, and then no number, has not')
       equal(asked(1, 1), [], 'as one that holds what it held has not')
 
-      /** What a delivery that sets the field it is asked from to `to` is handled as. */
+      /** What a delivery that sets the field it is asked from, and its args give, to `to` is handled as. */
       const delivered = (one: number, to: number): string[] => {
         const state = define({
           data: { x: one },
           follows: {
-            rows: { feature: 'f', view: 'v', from: ['x'], updated: () => ({ data: { x: to } }) },
+            rows: {
+              feature: 'f',
+              view: 'v',
+              from: ['x'],
+              args: (data) => ({ x: data['x'] }),
+              updated: () => ({ data: { x: to } }),
+            },
           },
         })
         const b = bench(kernel)
         const follow = only(b.start('s', state), 'follow').follow
-        return (logOf(b.step({ kind: 'view', follow, rows: 1 }))?.handled ?? []).map((h) => `${h.name} ${h.outcome}`)
+        const out = b.step({ kind: 'view', follow, rows: 1 })
+        return [
+          ...(logOf(out)?.handled ?? []).map((h) => `${h.name} ${h.outcome}`),
+          ...of(out, 'defect').map(() => 'a circle'),
+        ]
       }
-      equal(delivered(0, -0), ['rows refused'], 'a delivery that sets it to zero below it has set it: a circle')
+      equal(delivered(0, -0), ['rows ok', 'a circle'], 'a delivery that sets it to zero below it has set it: a circle')
       equal(delivered(Number.NaN, Number.NaN), ['rows ok'], 'and one that sets no number where none was has not')
     },
   },
@@ -904,7 +914,7 @@ export const edges: readonly Case[] = [
           equal([b.read('s')?.data, of(out, 'send')], [{ n: 0 }, []], 'so nothing it did is kept or sent')
         }
       }
-      // Whom it tells is an address or a peer, each text
+      // Whom it tells is an address, a peer or a root, each text
       const nobody: readonly unknown[] = [
         undefined,
         null,
@@ -914,6 +924,9 @@ export const edges: readonly Case[] = [
         { peer: 5 },
         { peer: undefined },
         { started: 's' },
+        { root: 5 },
+        { root: undefined },
+        { peer: 5, root: 's' },
       ]
       for (const [at, to] of nobody.entries()) {
         misuse = ({ tell }) => tell(to as never, { type: 'SEE' })
@@ -921,7 +934,7 @@ export const edges: readonly Case[] = [
         equal(
           [logOf(out)?.handled.map((handled) => handled.outcome), of(out, 'defect').length, of(out, 'send')],
           [['threw'], 1, []],
-          `telling what is neither an address nor a peer, the ${at + 1}th of them, fails the handler, and sends nothing`,
+          `telling what is neither an address, a peer nor a root, the ${at + 1}th of them, fails the handler, and sends nothing`,
         )
         equal([b.read('s')?.data, seen], [{ n: 0 }, []], 'so nothing it did is kept, and no state is told')
       }

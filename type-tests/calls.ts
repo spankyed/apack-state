@@ -1610,3 +1610,275 @@ export const askedProgress = [
     }),
   }),
 ]
+
+// ---- A call whose ask works out whom it asks ----
+
+type TabAsks = {
+  SAVE: { args: { text: string }; answer: boolean; progress: number }
+  CLOSE: { args: {}; answer: void }
+  PIN: { args: {}; answer: void }
+}
+type PaneAsks = {
+  SAVE: { args: { text: string; at: number }; answer: string; refuses: 'busy'; progress: string }
+  CLOSE: { args: {}; answer: void }
+}
+/** A state started for each tab, and one pane, which answer some of the same asks in other shapes. */
+declare const tabState: import('../door/index.ts').State<{ data: { title: string } }, { type: 'POKE' }, TabAsks>
+declare const paneState: import('../door/index.ts').State<{ data: { side: string } }, never, PaneAsks>
+type Workspace = {
+  data: { tabs: Readonly<Record<string, string>>; focused: string; pane: boolean; far: 'remote' | 'backup' }
+  starts: { tab: import('../door/index.ts').Each<typeof tabState>; pane: typeof paneState }
+  calls: { saveTab: { each: { text: string } }; save: { single: { text: string } }; close: 'single'; pin: 'each' }
+}
+const workspace = { data: { tabs: {}, focused: '', pane: false, far: 'remote' } } as const
+const outsideAny = state<Workspace>()
+type FarAsks = { GET: { args: { id: number }; answer: string }; PUT: { args: {}; answer: void } }
+type BackupAsks = { GET: { args: { id: number; fresh?: boolean }; answer: number; refuses: 'stale' } }
+type FarNet = {
+  here: { store: { events: never; asks: FarAsks }; cache: { events: never; asks: BackupAsks } }
+  peers: { remote: { events: never; asks: FarAsks }; backup: { events: never; asks: BackupAsks } }
+  views: {}
+}
+type Peering = Workspace & { data: { which: 'store' | 'cache' }; calls: { get: 'single'; put: 'single' } }
+const peering = stateIn<FarNet>({ peers: { remote: true, backup: true } })<Peering>()
+const peered = { data: { ...workspace.data, which: 'store' } } as const
+
+/** Whether two types are each the other. */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+
+// holds: door.call-to-worked-out
+export const workedOut = [
+  outsideAny({
+    ...workspace,
+    starts: (start) => ({ tab: start({ each: 'tabs', state: tabState }), pane: start({ state: paneState }) }),
+    calls: ({ single, each }) => ({
+      // A child by the call's key: its ask, what it is given, how it ends and what it reports are the child's
+      saveTab: each((from) => from.child('tab', from.key), 'SAVE', {
+        args: (key, input, data) => ({ text: `${key}${input.text}${data.focused}` }),
+        progress: (update) => void update.toFixed(),
+        done: (ended) => {
+          const answer: boolean | undefined = ended.ok ? ended.value : undefined
+          const typed: IsAny<typeof ended> = false
+          void [answer, typed]
+        },
+      }),
+      // One of two children of other shapes, from the data: an ask both answer, given a value both take, ends as
+      // either ends it and reports what either reports
+      save: single(
+        (from) => (from.input.text === '' ? from.child('pane') : from.child('tab', from.data.focused)),
+        'SAVE',
+        {
+          args: (input) => ({ text: input.text, at: 1 }),
+          progress: (update) => {
+            const either: Same<typeof update, number | string> = true
+            void either
+          },
+          done: (ended) => {
+            const either: Same<Extract<typeof ended, { readonly ok: true }>['value'], boolean | string> = true
+            void either
+            const answer: boolean | string | undefined = ended.ok ? ended.value : undefined
+            const busy: 'busy' | undefined = !ended.ok && ended.failure.kind === 'busy' ? ended.failure.kind : undefined
+            void [answer, busy]
+          },
+        },
+      ),
+      // What it was called with is read under `input`, where it is called with something
+      close: single((from) => (from.data.pane ? from.child('pane') : from.child('tab', from.data.focused)), 'CLOSE', {
+        done: () => {},
+      }),
+      pin: each((from) => from.child('tab', from.key), 'PIN', { done: () => {} }),
+    }),
+  }),
+  peering({
+    ...peered,
+    starts: (start) => ({ tab: start({ each: 'tabs', state: tabState }), pane: start({ state: paneState }) }),
+    calls: ({ single, each }) => ({
+      saveTab: each((from) => from.child('tab', from.key), 'SAVE', { args: (_k, input) => input, done: () => {} }),
+      save: single((from) => from.child('pane'), 'SAVE', { args: (input) => ({ ...input, at: 0 }), done: () => {} }),
+      close: single((from) => from.child('pane'), 'CLOSE', { done: () => {} }),
+      pin: each((from) => from.child('tab', from.key), 'PIN', { done: () => {} }),
+      // A peer chosen from the data: the ask's args are a value each peer takes, and it ends as either ends it
+      get: single((from) => ({ peer: from.data.far }), 'GET', {
+        args: () => ({ id: 1 }),
+        done: (ended) => {
+          const answer: string | number | undefined = ended.ok ? ended.value : undefined
+          void answer
+        },
+      }),
+      // And a state of the net named from the data, by its name
+      put: single((from) => (from.data.which === 'store' ? from.data.which : 'store'), 'PUT', { done: () => {} }),
+    }),
+  }),
+]
+
+// holds: door.call-to-worked-out
+export const workedOutRefused = [
+  outsideAny({
+    ...workspace,
+    starts: (start) => ({ tab: start({ each: 'tabs', state: tabState }), pane: start({ state: paneState }) }),
+    calls: ({ single, each }) => ({
+      // @ts-expect-error an ask is one every target it may give answers: the pane answers no PIN
+      saveTab: each((from) => (from.data.pane ? from.child('pane') : from.child('tab', from.key)), 'PIN', {
+        args: () => ({}),
+        done: () => {},
+      }),
+      // @ts-expect-error and is given a value every one of them takes: the pane takes no SAVE without `at`
+      save: single((from) => (from.data.pane ? from.child('pane') : from.child('tab', from.data.focused)), 'SAVE', {
+        args: (input) => ({ text: input.text }),
+        done: () => {},
+      }),
+      // @ts-expect-error a call that is no `each` has no key to read
+      close: single((from) => from.child('tab', from.key), 'CLOSE', { done: () => {} }),
+      // @ts-expect-error nor what it was called with, where it is called with nothing
+      pin: each((from) => from.child('tab', String(from.input)), 'PIN', { done: () => {} }),
+    }),
+  }),
+  outsideAny({
+    ...workspace,
+    starts: (start) => ({ tab: start({ each: 'tabs', state: tabState }), pane: start({ state: paneState }) }),
+    calls: ({ single, each }) => ({
+      // @ts-expect-error a child is one the state starts, by the name it starts it under
+      saveTab: each((from) => from.child('tabs', from.key), 'SAVE', { args: (_key, input) => input, done: () => {} }),
+      // @ts-expect-error what is started for each key is named with its key
+      save: single((from) => from.child('tab'), 'SAVE', { done: () => {} }),
+      // @ts-expect-error what `child` gave beside text is held to no one target's types, as for every such form
+      close: single((from) => (from.data.pane ? from.child('pane') : from.data.focused), 'CLOSE', { done: () => {} }),
+      pin: each(
+        (from) => {
+          // @ts-expect-error the data is read and never written
+          from.data.focused = ''
+          return from.child('tab', from.key)
+        },
+        'PIN',
+        { done: () => {} },
+      ),
+    }),
+  }),
+  peering({
+    ...peered,
+    starts: (start) => ({ tab: start({ each: 'tabs', state: tabState }), pane: start({ state: paneState }) }),
+    calls: ({ single, each }) => ({
+      saveTab: each((from) => from.child('tab', from.key), 'SAVE', { args: (_key, input) => input, done: () => {} }),
+      // @ts-expect-error in a net, text that may be any text is no name of it
+      save: single((from) => from.data.focused, 'SAVE', { done: () => {} }),
+      // @ts-expect-error nor is a name that is none of the net's
+      close: single(() => 'nobody', 'CLOSE', { done: () => {} }),
+      pin: each((from) => from.child('tab', from.key), 'PIN', { done: () => {} }),
+      // @ts-expect-error the peers chosen from asks some of them answer: the backup answers no PUT
+      get: single((from) => ({ peer: from.data.far }), 'PUT', { done: () => {} }),
+      // @ts-expect-error and is given what every one of them takes: each takes an `id`
+      put: single((from) => ({ peer: from.data.far }), 'GET', { args: () => ({ fresh: true }), done: () => {} }),
+    }),
+  }),
+]
+
+// Two peers that each answer GO, given args of their own: a `{ peer }` whose name may be either is a target for each
+type GoA = { GO: { args: { a: string }; answer: 'a'; refuses: 'busy' }; ONLY_A: { args: {}; answer: null } }
+type GoB = { GO: { args: { b: number }; answer: 'b'; refuses: 'gone' }; ONLY_B: { args: {}; answer: null } }
+type GoNet = {
+  here: { sa: { events: never; asks: GoA }; sb: { events: never; asks: GoB } }
+  peers: { pa: { events: never; asks: GoA }; pb: { events: never; asks: GoB } }
+  views: {}
+}
+type Going = {
+  data: { which: 'pa' | 'pb'; name: 'sa' | 'sb' }
+  calls: { go: 'single'; named: 'single'; first: 'single'; second: 'single' }
+}
+const going = stateIn<GoNet>({ peers: { pa: true, pb: true } })<Going>()
+
+// holds: door.call-to-worked-out
+export const peerOfSeveral = [
+  going({
+    data: { which: 'pa', name: 'sa' },
+    calls: ({ single }) => ({
+      // Given a value each peer takes, it ends as either ends it, answered or refused
+      go: single((from) => ({ peer: from.data.which }), 'GO', {
+        args: () => ({ a: 'x', b: 1 }),
+        done: (ended) => {
+          const sure: Same<Extract<typeof ended, { ok: true }>['value'], 'a' | 'b'> = true
+          void sure
+          if (!ended.ok) void (ended.failure.kind === 'busy' || ended.failure.kind === 'gone')
+        },
+      }),
+      named: single((from) => from.data.name, 'GO', { args: () => ({ a: 'x', b: 1 }), done: () => {} }),
+      first: single((from) => from.data.name, 'GO', { args: () => ({ a: 'y', b: 2 }), done: () => {} }),
+      second: single((from) => ({ peer: from.data.which }), 'GO', { args: () => ({ a: 'y', b: 2 }), done: () => {} }),
+    }),
+  }),
+]
+
+// holds: door.call-to-worked-out
+export const peerOfSeveralRefused = [
+  going({
+    data: { which: 'pa', name: 'sa' },
+    calls: ({ single }) => ({
+      // @ts-expect-error each peer the name may be is given what it takes: `pb` takes no `{ a }` without `b`
+      go: single((from) => ({ peer: from.data.which }), 'GO', { args: () => ({ a: 'x' }), done: () => {} }),
+      // @ts-expect-error as each state of the net a name may be is
+      named: single((from) => from.data.name, 'GO', { args: () => ({ a: 'x' }), done: () => {} }),
+      // @ts-expect-error whichever of them the other is: `sa` takes no `{ b }` without `a`
+      first: single((from) => from.data.name, 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+      // @ts-expect-error nor does `pa`
+      second: single((from) => ({ peer: from.data.which }), 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+    }),
+  }),
+  going({
+    data: { which: 'pa', name: 'sa' },
+    calls: ({ single }) => ({
+      // @ts-expect-error an ask is one each of them answers: `pb` answers no ONLY_A
+      go: single((from) => ({ peer: from.data.which }), 'ONLY_A', { done: () => {} }),
+      // @ts-expect-error nor `pa` ONLY_B
+      named: single((from) => ({ peer: from.data.which }), 'ONLY_B', { done: () => {} }),
+      // @ts-expect-error nor `sb` ONLY_A, of the names
+      first: single((from) => from.data.name, 'ONLY_A', { done: () => {} }),
+      // @ts-expect-error nor `sa` ONLY_B, even with args that never return, which every args type takes
+      second: single((from) => from.data.name, 'ONLY_B', {
+        args: () => {
+          throw new Error('no')
+        },
+        done: () => {},
+      }),
+    }),
+  }),
+]
+
+// ---- A target whose asks are `any` ----
+
+/** Two states of one shape: one that answers GO given `{ a }`, and one whose asks are `any`. */
+declare const kaState: import('../door/index.ts').State<
+  { data: { s: string } },
+  never,
+  { GO: { args: { a: string }; answer: null } }
+>
+declare const kzState: import('../door/index.ts').State<{ data: { s: string } }, never, any>
+type Loosely = { data: { f: boolean }; starts: { ka: typeof kaState; kz: typeof kzState }; calls: { go: 'single' } }
+const loosely = stateIn<{ here: {}; views: {} }>()<Loosely>()
+
+// holds: door.call-to-worked-out
+export const anyTarget = [
+  loosely({
+    data: { f: false },
+    starts: (start) => ({ ka: start({ state: kaState }), kz: start({ state: kzState }) }),
+    calls: ({ single }) => ({
+      // A target whose asks are `any` holds what it is asked to nothing, as `any` does anywhere
+      go: single((f) => f.child('kz'), 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+    }),
+  }),
+  loosely({
+    data: { f: false },
+    starts: (start) => ({ ka: start({ state: kaState }), kz: start({ state: kzState }) }),
+    calls: ({ single }) => ({
+      // Beside a typed one, given by a `? :` this program's types keep as a union, a value `ka` does not take is
+      // refused. Where TypeScript's subtype reduction folds the two into the `any` one, `ka` is no target at all
+      // @ts-expect-error
+      go: single((f) => (f.data.f ? f.child('ka') : f.child('kz')), 'GO', { args: () => ({ b: 1 }), done: () => {} }),
+    }),
+  }),
+  loosely({
+    data: { f: false },
+    starts: (start) => ({ ka: start({ state: kaState }), kz: start({ state: kzState }) }),
+    calls: ({ single }) => ({
+      go: single((f) => (f.data.f ? f.child('ka') : f.child('kz')), 'GO', { args: () => ({ a: 'x' }), done: () => {} }),
+    }),
+  }),
+]
