@@ -1751,13 +1751,12 @@ function onAway(_: unknown, { raise }: { raise: (event: { type: 'TWO' }) => void
         ['nothing arms t in s', said('s')],
         false,
       ])
-      // One that always throws keeps nothing the move did
-      deepStrictEqual(entered("entered: ({ call }) => { call('x'); throw new Error('no') },"), [
-        [],
-        [],
-        ['nothing arms t in s, so nothing enters late', 'nothing calls x in s, so nothing enters got'],
-        true,
-      ])
+      // One that always throws keeps nothing the move did, and fails the move into s, which is never entered
+      const throwing = "entered: ({ call }) => { call('x'); throw new Error('no') },"
+      deepStrictEqual(entered(throwing), [[], [], [], true])
+      ok(
+        messages(graphsIn(inS("{ type: 'AWAY' }", throwing))[0]!).some((said) => said.startsWith('s is never entered')),
+      )
       // Where one around it moves first and leaves its state, the move it gives is not made
       deepStrictEqual(
         entered(

@@ -5,7 +5,7 @@ import type { GraphEdge, GraphFinding, GraphOptions, StateGraph } from './index.
 import { leadingSuppressDirective } from './directives.ts'
 import { askedFrom, askingOf, circlesOf, type CircleFinding } from './circle.ts'
 import { readInitialWritten, readValueNames, readWritten, type ReadInitialHost } from './declared.ts'
-import { endsOf, isUnreached } from './flow.ts'
+import { endsOf, isUnreached, neverReturns } from './flow.ts'
 import {
   createSpreadCache,
   findFlattenedOption,
@@ -60,6 +60,8 @@ const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
 const ON_EXIT = new Set(['onExit'])
 /** What an answer's scope answers with another's answer by: an ask of the same name, which its work makes. */
 const FORWARD = new Set(['forward'])
+/** What the package marks an answer with that a `prepare` may give instead of what it hands its work. */
+const ANSWERS_ITSELF = ['__@REFUSAL@', '__@ANSWERED@', '__@AWAITS@'] as const
 /**
  * Where what runs as a state is left is written: the state's own site, and what it does there is the site's, but for
  * what leaving the state takes back. Setting a timer there is refused and arms nothing, and a call that the state, or
@@ -364,6 +366,7 @@ const analyseState = (
   source: TS.SourceFile,
   callNode: TS.CallExpression,
   spreadCache: SpreadCache,
+  failing?: ReadonlySet<TS.Node>,
 ): StateGraph => {
   const { ts, checker } = env
   /** The names this definition's net says are peers: a tell or an ask by one of them reaches a peer. */
@@ -819,6 +822,68 @@ const analyseState = (
    * state entered or left in the step raises, by what was raised or postponed before it, or by what a state machine
    * it started sends back, is begun and said uncertain; what no run takes back is begun.
    */
+  /**
+   * The handlers and `entered`s every run of which that returns fails with the move it makes, since a move fails the
+   * handler that made it where a state it enters fails as it is entered: they make nothing, their move included
+   * (`step.whole-or-none`). A state fails as it is entered where its `entered` never returns, or where every move its
+   * `entered` gives fails and no `entered` around it may move first, which would leave it before its move is made; such
+   * a state is never the case, so every move to a state in it enters it. A move enters its target too, again where it is
+   * the case, and the states that starts in, so one whose initial states each fail as they are entered fails as well.
+   * What is not read, a handler that may stay and a state whose initial is not read, is not one.
+   */
+  const failingIn = (): Set<TS.Node> => {
+    const enteredOf = new Map<string, TS.Node>()
+    for (const [node, path] of setupOf) enteredOf.set(path, node)
+    const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('.')))
+    /** Where every run of a handler that returns moves, where that is read: nowhere where no run returns. */
+    const surelyTo = (node: TS.Node): readonly string[] | undefined => {
+      const goes = goesBy.get(node)
+      if (goes?.stays !== false) return undefined
+      const read = handled.find((each) => each.path === goes.path && each.on === goes.on && each.table === goes.table)
+      return read && !read.unknown ? [...read.to] : undefined
+    }
+    /** Whether the `entered` of a state fails whenever it runs. */
+    const enteredFails = (path: string, seen: ReadonlySet<string>): boolean => {
+      const node = enteredOf.get(path)
+      if (!node || [...hiddenPaths].some((hidden) => around(hidden, path))) return false
+      const fn = inlineHandlerFn(node)
+      if (fn && neverReturns(env, fn)) return true
+      const to = surelyTo(node)
+      if (!to || seen.has(path)) return false
+      const first = handled.some(
+        (each) =>
+          each.table === 'entered' &&
+          each.path !== path &&
+          around(each.path, path) &&
+          (each.unknown || each.to.size > 0),
+      )
+      const inner = new Set([...seen, path])
+      return !first && to.every((target) => moveFails(target, inner))
+    }
+    /** Whether a state fails as a move enters it as its target, or as one it starts in. */
+    const enteringFails = (path: string, seen: ReadonlySet<string>): boolean => {
+      if (enteredFails(path, seen)) return true
+      const initial = initialOf.get(path)
+      return Array.isArray(initial) && initial.every((name) => enteringFails(`${path}.${name}`, seen))
+    }
+    /** Whether a move to `target` fails. */
+    const moveFails = (target: string, seen: ReadonlySet<string>): boolean => {
+      if (enteringFails(target, seen)) return true
+      for (let at = parentOf(target); at; at = parentOf(at)) if (enteredFails(at, seen)) return true
+      return false
+    }
+    const found = new Set<TS.Node>()
+    for (const [node, goes] of goesBy) {
+      // One not written out here is read as its type says.
+      if (!inlineHandlerFn(node)) continue
+      const fails =
+        goes.table === 'entered'
+          ? enteredFails(goes.path, new Set())
+          : surelyTo(node)?.every((target) => moveFails(target, new Set()))
+      if (fails) found.add(node)
+    }
+    return found
+  }
   const settleBegun = (): void => {
     const keyOf = (path: string, table: string, on: string): string => `${path}\0${table}\0${on}`
     const handledAt = new Map(handled.map((each) => [keyOf(each.path, each.table, each.on), each]))
@@ -1011,8 +1076,7 @@ const analyseState = (
         const read = entered && handlerAt(entered.path, entered.on, entered.table)
         const outside = read ? [...read.to].filter((target) => !inside(target, declaring)) : []
         // The move an `entered` gives is made once the move has entered everything, and is not made where one an
-        // `entered` around it gave first has left its state. One that never returns, throwing, keeps nothing the
-        // move did
+        // `entered` around it gave first has left its state. One that never returns began nothing (`scanStep`)
         const first = [...enteredMoves].some((path) => path !== setup && around(path, setup))
         if (read && !read.unknown && !first && outside.length === read.to.size && entered.stays === false) continue
         if (surelyTaken(alwaysRaised(by), declaring)) {
@@ -1601,6 +1665,44 @@ const analyseState = (
       scanning = outer
     }
   }
+  /**
+   * Scans what runs in a step, as a handler, an answer, its `prepare` and `done`, a timer's `expired`, what a
+   * declaration hears with, an `entered` or an `exit`: one no run of which returns makes nothing, what it did before it
+   * threw included, since the kernel undoes a handler that throws, and an `entered` that throws fails the move that
+   * entered its state. An `effect` runs outside any step, and is scanned as a handler is (`scanHandler`).
+   */
+  const scanStep = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
+    const fn = inlineHandlerFn(written)
+    if (failing?.has(written) || (fn && makesNothing(fn, fromAsk !== undefined))) return
+    scanHandler(written, at, scopeIndex, fromAsk)
+  }
+  /** What of a type the package marks with `brand`: the property that marks it, where one of its files declares it. */
+  const ofLibrary = (value: TS.Type, brand: string): TS.Symbol | undefined =>
+    value
+      .getProperties()
+      .find((prop) => prop.name.startsWith(brand) && inLibrary(prop.declarations?.[0]?.getSourceFile(), library))
+  /**
+   * Whether a function run in a step makes nothing: no run of it returns (`neverReturns`), or, where it answers an ask
+   * (`answering`), every run that returns gives a refusal bare, which the kernel throws, taking the step back with it.
+   * A refusal given beside a change (`answered`) is kept, and so is the step.
+   */
+  const makesNothing = (fn: TS.FunctionLikeDeclaration, answering: boolean): boolean =>
+    neverReturns(env, fn) || (answering && everyReturn(fn, ['__@REFUSAL@']))
+  /**
+   * Whether every run of a function that returns gives what the package marks with one of `brands`, which holds of one
+   * no run of which returns. An async one gives a promise, which fails a step too, whatever it holds.
+   */
+  const everyReturn = (fn: TS.FunctionLikeDeclaration, brands: readonly string[]): boolean => {
+    const ends = endsOf(env, fn)
+    return Boolean(
+      ends &&
+      !ends.falls &&
+      !ends.bare &&
+      ends.values.every((value) =>
+        members(checker.getTypeAtLocation(value)).every((each) => brands.some((brand) => ofLibrary(each, brand))),
+      ),
+    )
+  }
   const scanHandlerOf = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
     const fn = inlineHandlerFn(written)
     if (!fn) {
@@ -1743,10 +1845,6 @@ const analyseState = (
       )
     }
     // An answer, or what `prepare` hands its work, that comes with a change: the change the door typed it with.
-    const ofLibrary = (value: TS.Type, brand: string): TS.Symbol | undefined =>
-      value
-        .getProperties()
-        .find((prop) => prop.name.startsWith(brand) && inLibrary(prop.declarations?.[0]?.getSourceFile(), library))
     const changes = returned.filter(
       (value) =>
         Boolean(value.getProperty('next')) &&
@@ -1904,6 +2002,9 @@ const analyseState = (
       readWhole.set(key, false)
       handlerAt(path, on, table).unknown = true
       noteUncertain(`could not statically read ${where(path, on)}`, written)
+    } else if (failing?.has(written)) {
+      // Every run of it that returns fails with the move it makes, so it moves nowhere, whatever its type says.
+      readWhole.set(key, true)
     } else if (fn) {
       let whole = true
       readWritten(fn, {
@@ -2065,6 +2166,15 @@ const analyseState = (
         scan(init.arguments[0]!, here)
         const entries = flattenObjectLiteral(env, opts, spreadCache)
         const doneFound = findFlattenedOption(entries, 'done')
+        // A `prepare` that hands nothing on, every run of it that returns answering the ask itself, refusing, with
+        // `answered(..)` or with `awaits(..)`, and one no run of which returns: its work is not launched, and what runs
+        // as that settles, its `done`, does not run.
+        const prepareFound = findFlattenedOption(entries, 'prepare')
+        const prepareFn =
+          prepareFound?.entry.kind === 'prop' && !prepareFound.overwrittenByUnread
+            ? inlineHandlerFn(prepareFound.entry.node)
+            : undefined
+        const launches = !prepareFn || !everyReturn(prepareFn, ANSWERS_ITSELF)
         let hasUnreadOpt = false
         for (const opt of entries) {
           if (opt.kind === 'unread') {
@@ -2075,7 +2185,8 @@ const analyseState = (
             scan(opt.node, here)
             markUnknown(`could not statically read ${where(path, `${label}.${opt.name}`)}`, opt.node)
           } else if (opt === doneFound?.entry || opt.name === 'prepare') {
-            scanHandler(opt.node, here, 1, item.name)
+            if (opt.name === 'done' && !launches) continue
+            scanStep(opt.node, here, 1, item.name)
             // What `prepare` returns may be `prepared(...)` or `answered(...)` with a change, as what `done` returns may.
             if (opt.name === 'prepare' && opt.kind === 'prop') {
               const prepareNode = ts.isPropertyAssignment(opt.node) ? opt.node.initializer : opt.node
@@ -2087,11 +2198,11 @@ const analyseState = (
                 handler(opt.node, here, path, label, name)
               }
             }
-          } else {
+          } else if (opt.name !== 'work' || launches) {
             scan(opt.node, here, undefined, item.name)
           }
         }
-        if (doneFound?.entry.kind === 'prop') {
+        if (doneFound?.entry.kind === 'prop' && launches) {
           const doneNode = ts.isPropertyAssignment(doneFound.entry.node)
             ? doneFound.entry.node.initializer
             : doneFound.entry.node
@@ -2107,7 +2218,7 @@ const analyseState = (
         }
         continue
       }
-      scanHandler(item.node, here, 1, name === 'answers' ? item.name : undefined)
+      scanStep(item.node, here, 1, name === 'answers' ? item.name : undefined)
       handler(item.node, here, path, label, name)
     }
     if (hasUnread) {
@@ -2197,7 +2308,7 @@ const analyseState = (
       const entries = flattenObjectLiteral(env, armOpts, spreadCache)
       let hasAccessor = false
       for (const item of entries) {
-        if (item.kind === 'prop' && item.name === 'expired') scanHandler(item.node, expired, 0)
+        if (item.kind === 'prop' && item.name === 'expired') scanStep(item.node, expired, 0)
         else scan(item.node, expired)
         if (item.kind === 'unread') {
           noteUncertain(unreadPropNote(item.node, where(path, `arms.${entryName}`)), item.node)
@@ -2375,7 +2486,7 @@ const analyseState = (
     let hasAccessor = false
     // What is spread into its options, or put there under a name worked out, may be what it hears with.
     for (const item of entries) {
-      if (item.kind === 'prop' && item.name in heardAt) scanHandler(item.node, here, heardAt[item.name]!)
+      if (item.kind === 'prop' && item.name in heardAt) scanStep(item.node, here, heardAt[item.name]!)
       else scan(item.node, here)
       if (item.kind === 'unread') {
         noteUncertain(unreadPropNote(item.node, entryLabel), item.node)
@@ -2504,7 +2615,8 @@ const analyseState = (
           : undefined
       for (const heard of heardKeys) {
         const found = findFlattenedOption(entries, heard)
-        if (found?.entry.kind !== 'prop') continue
+        // What fails as it runs gives no edit (`failing`).
+        if (found?.entry.kind !== 'prop' || failing?.has(found.entry.node)) continue
         for (const circle of circlesOf(env, spreadCache, {
           declaration,
           heard,
@@ -2704,7 +2816,7 @@ const analyseState = (
         if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         const stepFn = unreadBy(property, at, false, where(path, name))
         if (stepFn) nudges.inspectHandler(stepFn.body!, property, path, name)
-        scanHandler(property, at, 0)
+        scanStep(property, at, 0)
         continue
       }
       if (name === 'entered' || name === 'setup') {
@@ -2714,7 +2826,7 @@ const analyseState = (
         setupOf.set(property, path)
         if (!inlineHandlerFn(property)) raisesInMoves(path).add('*')
         handlerAt(path, 'entered', 'entered')
-        scanHandler(property, here, 0)
+        scanStep(property, here, 0)
         handler(property, here, path, 'entered', 'entered')
         continue
       }
@@ -2878,6 +2990,28 @@ const analyseState = (
       if (around(h, timer.within)) handlerAt(timer.within, `${timer.name} (expired)`, 'arms').unknown = true
   }
 
+  // What fails as it runs is read once where each handler moves is: the definition is read again without it.
+  if (failing === undefined) {
+    const found = failingIn()
+    if (found.size)
+      return analyseState(
+        env,
+        options,
+        title,
+        shape,
+        events,
+        asks,
+        askRefuses,
+        def,
+        literal,
+        library,
+        file,
+        source,
+        callNode,
+        spreadCache,
+        found,
+      )
+  }
   settleBegun()
   const { liveStates, liveTimers, liveCalls } = computeReachability(
     declared,

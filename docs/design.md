@@ -1229,6 +1229,14 @@ What it reads:
   from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value
   written out is always truthy. Any other condition takes either branch, so `if (n)` with `const n: number` reads both.
   A value made by `?:`, `||`, `&&` or `??` is read on each side, as a value is.
+- **What never returns makes nothing** (`graph.sure-throw-makes-nothing`): a function run in a step no run of which
+  returns (`neverReturns`: every run throws, calls what is typed `never` or never ends) calls, arms, tells, raises and
+  moves nowhere, what it did before the throw included, since the kernel undoes a handler that throws, and a draft edit
+  that never returns sets nothing; a throw on a condition, one a `catch` swallows, a call of a function typed to return,
+  an async function and an `effect` keep what came before. An answer, `prepare` or `done` that always returns a refusal
+  bare is thrown, and makes nothing too. A handler or an `entered` that always moves into a state that fails as it is
+  entered, one whose `entered` never returns or always moves where that fails, or each child it may start in does, makes
+  nothing and moves nowhere (`failingIn`); a `prepare` that never hands its work on launches none and runs no `done`.
 - **Who it reaches**: `tell` to a name, to `{ peer }` or to a child it started, an `ask` that work makes, a
   `forward(to)`, which is an ask of the same name as the one it answers, a `reload`, an `arm` and a `disarm`. Each is an
   edge that names its target, and whether that is a state of this system, a peer of it or, for a call that works out

@@ -18,7 +18,7 @@
 // circle only where the change surely leaves the field `each` names alone: one that may set it may drop the key it was
 // delivered for, which asks that key nothing again, so it is uncertain.
 import type * as TS from 'typescript'
-import { endsOf } from './flow.ts'
+import { endsOf, isUnreached, neverReturns } from './flow.ts'
 import { flattenObjectLiteral, isWritten, literalOf, typesAsHeld, type SpreadCache } from './literal.ts'
 import { members, shown, symbolOfExpr, unwrapAssertions, writtenKey, type GraphEnv } from './types.ts'
 
@@ -351,7 +351,11 @@ const around = (env: GraphEnv, node: TS.Node): TS.Node => {
   return top
 }
 
-/** What an edit of a draft writes of it: through each name its first parameter binds, wherever it is read. */
+/**
+ * What an edit of a draft writes of it: through each name its first parameter binds, wherever a run of it reads it. A
+ * statement no run reaches writes nothing (`graph/flow.ts`), and nor does an edit no run of which returns: the change
+ * it is fails with it, and so does the handler that gave it.
+ */
 const draftSets = (env: GraphEnv, fn: TS.FunctionLikeDeclaration): Sets => {
   const { ts } = env
   const sets: Sets = { sure: new Set(), maybe: new Set() }
@@ -364,13 +368,15 @@ const draftSets = (env: GraphEnv, fn: TS.FunctionLikeDeclaration): Sets => {
     sets.maybe = union(sets.maybe, new Set([field]))
   }
   const param = fn.parameters.find((each) => !(ts.isIdentifier(each.name) && each.name.text === 'this'))
-  if (!param || !fn.body) return sets
+  if (!param || !fn.body || neverReturns(env, fn)) return sets
   if (!ts.isIdentifier(param.name)) {
     maybe(ANY, `the draft is taken apart by ${shown(param.name)}, and what it binds may be written through`)
     return sets
   }
   const draft = symbolOfExpr(env, param.name)
   const visit = (node: TS.Node): void => {
+    // The handler that gives the edit is scanned first, which reads each function in it for where its runs go.
+    if (isUnreached(env, node)) return
     if (ts.isIdentifier(node) && node !== param.name && draft && symbolOfExpr(env, node) === draft) read(node)
     ts.forEachChild(node, visit)
   }

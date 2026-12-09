@@ -493,6 +493,35 @@ for (const [name, state, said] of UNCERTAIN)
 for (const [name, state] of NONE)
   test(`no circle: ${name}`, () => deepStrictEqual(circlesIn(state, `${NAMES}${KID}`), []))
 
+// holds: graph.sure-throw-makes-nothing
+test('a draft edit is read by where its runs go: a write no run reaches, after a throw or a return, sets nothing, and nor does an edit that always throws; one whose throw may not happen sets what it writes', () => {
+  const edit = (body: string): string =>
+    atRoot(
+      `loads: (load) => ({ list: load({ from: ['page'], args: ({ page }) => page, work: read, done: () => ({ data: (draft) => ${body} }) }) })`,
+    )
+  for (const body of [
+    "{ throw new Error('no'); draft.page += 1 }",
+    '{ return; draft.page += 1 }',
+    '{ [1].forEach(() => { return; draft.page += 1 }) }',
+    "{ draft.page += 1; throw new Error('no') }",
+    "{ draft.page += 1; if (draft.note) throw new Error('one'); else throw new Error('other') }",
+  ])
+    deepStrictEqual(circlesIn(edit(body)), [], body)
+  for (const body of [
+    "{ draft.page += 1; if (draft.note) throw new Error('no') }",
+    "{ try { draft.page += 1; throw new Error('no') } catch {} }",
+    '{ [1].forEach(() => { draft.page += 1 }) }',
+  ])
+    deepStrictEqual(circlesIn(edit(body)), [defect('load list', 'done', 'page')], body)
+  // One given beside a move into a state that fails as it is entered fails with it, and sets nothing.
+  const moving = (entered: string): string =>
+    atRoot(
+      `loads: (load) => ({ list: load({ from: ['page'], args: ({ page }) => page, work: read, done: () => ({ at: 'b', data: (draft) => { draft.page += 1 } }) }) })`,
+    ).replace('b: {}', `b: { entered: ${entered} }`)
+  deepStrictEqual(circlesIn(moving("() => { throw new Error('no') }")), [])
+  deepStrictEqual(circlesIn(moving('() => {}')), [defect('load list', 'done', 'page')])
+})
+
 test('a defect fails --check, and one that may be does not', () => {
   const checked = (data: string): number =>
     written(
