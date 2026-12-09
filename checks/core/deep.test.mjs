@@ -265,8 +265,28 @@ test('a lying Proxy revealing nested getters on pass 2 is refused in the same DF
   const case1 = () => makeLying({ first: { under: getter('deeper') }, second: getter('shallower') })
   const case2 = () =>
     makeLying({ a: { deep: { under: getter('hiddenDeep') }, top: getter('hiddenShallow') }, b: getter('later') })
+  // Child already discovered in Pass 1 with only its own getter hidden, beside a hidden getter on the parent
+  const liesOnce = (target, key) => {
+    let lied = false
+    return new Proxy(target, {
+      getOwnPropertyDescriptor(t, k) {
+        if (k === key && !lied) {
+          lied = true
+          return { value: 1, writable: true, enumerable: true, configurable: true }
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k)
+      },
+    })
+  }
+  const addGetter = (o, name) => Object.defineProperty(o, name, { get: () => 1, enumerable: true, configurable: true })
+  const case3 = () => {
+    const inner = liesOnce(addGetter({}, 'innerKey'), 'innerKey')
+    return liesOnce(addGetter({ x: inner }, 'topKey'), 'topKey')
+  }
   deepStrictEqual(defectOf(core, case1), defectOf(reference, case1), 'first lying-Proxy case matches reference')
   ok(defectOf(core, case1)?.includes('reads deeper through a getter'))
   deepStrictEqual(defectOf(core, case2), defectOf(reference, case2), 'nested lying-Proxy case matches reference')
   ok(defectOf(core, case2)?.includes('reads hiddenDeep through a getter'))
+  deepStrictEqual(defectOf(core, case3), defectOf(reference, case3), 'pass-1-seen lying child matches reference')
+  ok(defectOf(core, case3)?.includes('reads innerKey through a getter'))
 })

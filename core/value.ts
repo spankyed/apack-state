@@ -34,19 +34,18 @@ interface Open {
 }
 
 /**
- * Freezes a value through its plain objects and arrays, or throws `Refused` for one that reads a key through a
- * getter at any depth and leaves it as it was: all of it is read before any of it is frozen. Each key is looked at
- * again as its value is frozen, so a value made to hide a getter from the first look is refused then. Plain values
- * previously frozen and verified by this function are skipped in O(1), while externally frozen values are still
- * walked so unfrozen children inside them are frozen too. What is still to walk is kept on a list and never on the
- * stack, so depth is unbounded.
+ * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
+ * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is looked at,
+ * whatever it is and whether or not it is listed, and no getter is called to look: one is `Refused`. Plain values
+ * already frozen and verified by `freeze` are skipped in O(1). What is still to walk is kept on a list and not on
+ * the stack, so how deep a value goes is no limit on it.
  */
-export const freeze = (value: unknown): void => {
-  if (typeof value !== 'object' || value === null || verifiedFrozen.has(value) || !plain(value)) return
-  const seen = new Set<object>([value])
-  const found: object[] = [value]
-  // Pass 1: depth-first pre-order descriptor validation without freezing anything, so a getter refuses leaving the
-  // input untouched.
+const walk = (value: unknown, enter: (value: object) => void, collect?: object[]): void => {
+  const seen = new Set<object>()
+  if (!walked(value, seen)) return
+  seen.add(value)
+  enter(value)
+  collect?.push(value)
   const open: Open[] = [{ value, keys: Reflect.ownKeys(value), next: 0 }]
   while (open.length > 0) {
     const top = open[open.length - 1] as Open
@@ -62,49 +61,28 @@ export const freeze = (value: unknown): void => {
     const inner: unknown = held.value
     if (!walked(inner, seen)) continue
     seen.add(inner)
-    found.push(inner)
+    enter(inner)
+    collect?.push(inner)
     open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
   }
-  // Pass 2: freeze every plain object collected and re-verify its own descriptors once frozen, so a Proxy that hid
-  // a getter or swapped in an unfrozen plain value on the first look is still refused or frozen. Any newly revealed
-  // plain object is walked depth-first immediately so getter reporting order matches a full DFS walk (`reference`).
-  const revealed: object[] = []
-  const freezeDfs = (root: object): void => {
-    seen.add(root)
-    Object.freeze(root)
-    revealed.push(root)
-    const stack: Open[] = [{ value: root, keys: Reflect.ownKeys(root), next: 0 }]
-    while (stack.length > 0) {
-      const top = stack[stack.length - 1] as Open
-      if (top.next === top.keys.length) {
-        stack.pop()
-        continue
-      }
-      const key = top.keys[top.next++] as PropertyKey
-      const held = Object.getOwnPropertyDescriptor(top.value, key)
-      if (held === undefined) continue
-      if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-      const inner: unknown = held.value
-      if (!walked(inner, seen)) continue
-      seen.add(inner)
-      Object.freeze(inner)
-      revealed.push(inner)
-      stack.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
-    }
-  }
-  for (let i = 0; i < found.length; i++) {
-    const obj = found[i] as object
-    Object.freeze(obj)
-    for (const key of Reflect.ownKeys(obj)) {
-      const held = Object.getOwnPropertyDescriptor(obj, key)
-      if (held === undefined) continue
-      if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
-      const inner: unknown = held.value
-      if (walked(inner, seen)) freezeDfs(inner)
-    }
-  }
-  for (let i = 0; i < found.length; i++) verifiedFrozen.add(found[i] as object)
-  for (let i = 0; i < revealed.length; i++) verifiedFrozen.add(revealed[i] as object)
+}
+
+const nothing = (): void => {}
+
+/**
+ * Freezes a value through its plain objects and arrays, or throws `Refused` for one that reads a key through a
+ * getter at any depth and leaves it as it was: all of it is read before any of it is frozen. Each key is looked at
+ * again as its value is frozen, so a value made to hide a getter from the first look is refused then, in exact
+ * depth-first order. Plain values previously frozen and verified by this function are skipped in O(1), while
+ * externally frozen values are still walked so unfrozen children inside them are frozen too.
+ */
+export const freeze = (value: unknown): void => {
+  if (typeof value !== 'object' || value === null || verifiedFrozen.has(value)) return
+  walk(value, nothing)
+  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+  const frozen: object[] = []
+  walk(value, Object.freeze, frozen)
+  for (let i = 0; i < frozen.length; i++) verifiedFrozen.add(frozen[i] as object)
 }
 
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
