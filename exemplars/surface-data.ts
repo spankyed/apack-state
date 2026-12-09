@@ -56,7 +56,7 @@ type NotesShape = {
 }
 export const notes = stateIn<Net>()<NotesShape, Surface['events']>()({
   data: { surfaceId: 'notes', rows: [], read: 0, refused: null },
-  setup: ({ tell, data }) => void tell('brain', { type: 'SURFACE_OPENED', surfaceId: data.surfaceId }),
+  entered: ({ tell, data }) => void tell('brain', { type: 'SURFACE_OPENED', surfaceId: data.surfaceId }),
   on: { SHOW: ({ surfaceId }) => ({ data: { surfaceId } }) },
   loads: (load) => ({
     surface: load('brain', 'REQUEST_SURFACE_DATA', {

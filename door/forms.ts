@@ -3,8 +3,9 @@
 // draft, that a hold was an `effect` or that a read was an ask.
 //
 //   `{ data: (draft) => ... }`   the fields the edit changed, on every handler's change
-//   `effect: (scope) => ...`     a hold, acquired once the entering step has left and released as the state is left
-//   `entered: (scope) => ...`    a `setup` that raises an event of its own, and the handler of that event
+//   `effect: (scope) => ...`     a hold, acquired once the entering step has left and released as the state is left,
+//                                and the handler of what it tells and reports through its state
+//   `entered: (scope) => ...`    a `setup`, whose change may be a draft's edit
 //   `defer(fn)` in work          what runs when the work ends or is dropped
 //   `load(to, NAME, options)`    a load whose work asks, and whose `done` is handed how the ask ended
 import {
@@ -27,8 +28,11 @@ type Fn = (...given: unknown[]) => unknown
 
 /** The name of the hold an `effect` is. A hold of that name is the door's to declare. */
 export const EFFECT = '@apackdev/state/effect'
-/** The type of the event an `entered` raises, for the state at `path`. An event of that type is the door's to raise. */
-export const enteredAt = (path: string): string => `@apackdev/state/entered ${path}`
+/**
+ * The type of the event an effect of the state at `path` tells or reports with, handled by its state. An event of that
+ * type is the door's to handle.
+ */
+export const effectSends = (path: string): string => `@apackdev/state/effect ${path}`
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (typeof value === 'object' || typeof value === 'function') &&
@@ -190,11 +194,11 @@ const letGo = ({ left, held }: Effecting): { readonly threw: true; readonly erro
 
 /**
  * An `effect` as the hold it is: acquiring it runs the effect, after the step that enters its state, with the data
- * the state was entered with, a way to raise an event of the state's own, a signal, and two ways to say what to do as
- * it is let go. Releasing it, as the state is left, aborts the signal and runs those, last first, the cleanup the
+ * the state was entered with, ways to raise an event of the state's own and to tell and report through the state, a
+ * signal, and two ways to say what to do as it is let go. Releasing it, as the state is left, aborts the signal and runs those, last first, the cleanup the
  * effect gave first of all. An effect that throws is let go at once, and has failed to be acquired.
  */
-const effectHold = (effect: Fn): Table => ({
+const effectHold = (effect: Fn, sends: string): Table => ({
   args: (data: Data) => data,
   acquire: (data: Data, { report }: { readonly report: (e: AnyEvent) => void }): Effecting => {
     const effecting: Effecting = { left: leaving(), held: cleanups() }
@@ -204,6 +208,8 @@ const effectHold = (effect: Fn): Table => ({
         data,
         signal: effecting.left.signal,
         raise: report,
+        tell: (to: unknown, event: AnyEvent) => report({ type: sends, to, event } as AnyEvent),
+        report: (event: AnyEvent) => report({ type: sends, event } as AnyEvent),
         onExit: (fn: unknown) => void held.add(fn),
         defer: held.add,
       })
@@ -225,6 +231,12 @@ const effectHold = (effect: Fn): Table => ({
   },
 })
 
+/** What the step that handles what an effect sends is given to send it with. */
+interface EffectSending {
+  readonly tell: (to: unknown, event: AnyEvent) => void
+  readonly report: (event: AnyEvent) => void
+}
+
 /** What the door adds to a state at `path` and the states inside it, under the root `root`. */
 const formsOf = (typed: Table, path: string, root: Def): Table => {
   const made: Record<string, unknown> = { ...typed }
@@ -236,21 +248,25 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
   handlers('on')
   handlers('internal')
 
+  if ('setup' in typed) {
+    throw new TypeError(
+      `the state at '${path}' has a setup: what it does as it is entered is its entered, and what it holds outside its effect`,
+    )
+  }
   const entered = typed['entered']
   if (entered !== undefined) {
     delete made['entered']
     if (typeof entered !== 'function') throw new TypeError(`the state at '${path}' is entered with what is no function`)
-    const type = enteredAt(path)
-    const setup = typed['setup']
-    made['setup'] = (scope: { readonly raise: (event: AnyEvent) => void }) => {
-      if (typeof setup === 'function') (setup as Fn)(scope)
-      scope.raise({ type })
+    const entering = (scope: unknown): unknown => {
+      const gave = (entered as Fn)(scope)
+      if (typeof gave === 'function') {
+        throw new TypeError(
+          `the entered of the state at '${path}' gives a function: what is undone as the state is left is given by its effect`,
+        )
+      }
+      return gave
     }
-    const internal = made['internal'] ?? {}
-    if (internal !== null && typeof internal === 'object') {
-      const handler = (_event: unknown, scope: unknown): unknown => (entered as Fn)(scope)
-      made['internal'] = { ...internal, [type]: step(handler, 1, root) }
-    }
+    made['setup'] = step(entering, 0, root)
   }
 
   const answers = typed['answers']
@@ -297,13 +313,24 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
   if (effect !== undefined) {
     delete made['effect']
     if (typeof effect !== 'function') throw new TypeError(`the state at '${path}' has an effect that is no function`)
+    const sends = effectSends(path)
     const holds = made['holds'] ?? {}
-    // A table of holds that is no table is handed on as it is, for the kernel to refuse
-    if (holds !== null && typeof holds === 'object') {
+    const internal = made['internal'] ?? {}
+    // A table of holds or of internal handlers that is no table is handed on as it is, for the kernel to refuse
+    if (holds !== null && typeof holds === 'object' && internal !== null && typeof internal === 'object') {
       if (Object.hasOwn(holds, EFFECT)) {
         throw new TypeError(`the state at '${path}' holds ${EFFECT}, which is the name of its effect`)
       }
-      made['holds'] = { ...holds, [EFFECT]: effectHold(effect as Fn) }
+      if (Object.hasOwn(internal, sends)) {
+        throw new TypeError(`the state at '${path}' handles ${sends}, which is what its effect sends with`)
+      }
+      made['holds'] = { ...holds, [EFFECT]: effectHold(effect as Fn, sends) }
+      // What the effect tells or reports, handled in a step of its own: told as a handler tells, or reported to its starter
+      const sent = (event: { readonly to?: unknown; readonly event: AnyEvent }, scope: EffectSending): void => {
+        if ('to' in event) scope.tell(event.to, event.event)
+        else scope.report(event.event)
+      }
+      made['internal'] = { ...internal, [sends]: sent }
     }
   }
 

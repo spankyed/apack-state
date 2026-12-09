@@ -88,6 +88,43 @@ export const g = state<S, never, {}, { type: 'TICK' }>()({
   ],
   // holds: graph.reaches
   [
+    'whom an `effect` tells is reached, and what it reports is reported, as a handler of its state does',
+    () => {
+      const [g] = compiled(`
+type S = { reports: { type: 'DONE' }; states: { watching: {} } }
+export const g = state<S>()({
+  initial: 'watching',
+  states: {
+    watching: {
+      effect: ({ tell, report }) => {
+        tell('svc', { type: 'PING' })
+        report({ type: 'DONE' })
+      },
+    },
+  },
+})`)
+      strictEqual(g!.complete, true)
+      deepStrictEqual(g!.reaches, ["tell 'svc'"])
+      deepStrictEqual(g!.reportedEvents, ['DONE'])
+      deepStrictEqual(messages(g!), [])
+    },
+  ],
+  // holds: graph.complete-names-every-move
+  [
+    "a `setup`, which the door refuses, is the contract's, which an `entered` is, and is read as the `entered` it is",
+    () => {
+      const [g] = graphsIn(`
+type S = { states: { a: {}; b: {} } }
+export const g = state<S>()({
+  initial: 'a',
+  states: { a: { setup: () => ({ at: 'b' }) }, b: {} },
+})`)
+      deepStrictEqual(g!.moves, [{ from: 'a', on: 'entered', to: ['b'] }])
+      deepStrictEqual(messages(g!), [])
+    },
+  ],
+  // holds: graph.reaches
+  [
     'an `entered` is handed its scope as a handler is: what it arms is armed however the scope is named or typed',
     () => {
       const [g] = compiled(`

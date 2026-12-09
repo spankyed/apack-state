@@ -862,10 +862,10 @@ export interface Scope<R, H extends string, E extends AnyEvent, I extends AnyEve
    */
   readonly read: <T extends string | Started>(ref: T) => Read<ReadOf<T>> | undefined
   /**
-   * Runs `fn` when this handler's state is left, in the step that leaves it: a step, which gives nothing back and
-   * waits for nothing. A handler that fails takes it back.
+   * A step is given no `onExit`: what its state does as it is left is its `exit`, and what is undone outside is given
+   * by its `effect`.
    */
-  readonly onExit: (fn: (this: void, scope: Scope<R, H, E, I>) => undefined) => void
+  readonly onExit?: Refused<NoOnExit>
   /** Queues an event for this state, handled in this step once the handler has returned. */
   readonly raise: (event: Read<E | I>) => void
   readonly tell: Tell<NetOf<R>>
@@ -1203,6 +1203,10 @@ export interface EffectScope<R, H extends string, E extends AnyEvent, I extends 
   readonly signal: Dropped
   /** Hands the state an event, handled in a step of its own, for as long as the state is active. */
   readonly raise: (event: Read<E | I>) => void
+  /** Tells as a handler of the state tells, in a step of its own, for as long as the state is active. */
+  readonly tell: Tell<NetOf<R>>
+  /** Reports to the state that started this one, in a step of its own, for as long as the state is active. */
+  readonly report: (event: Read<Reported<R>>) => void
   /** What to undo as the state is left. */
   readonly onExit: (cleanup: () => unknown) => void
   /** What to undo as the state is left, with a way to take it back. */
@@ -1321,6 +1325,28 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
         readonly [K in keyof StartsOf<S>]: BuiltStart<StartsOf<S>[K], unknown>
       }
     }
+
+/** Why a state has no `setup`. */
+type NoSetup =
+  'a state has no setup: what it does as it is entered is its entered, and what it holds outside its effect'
+/** Why a step is given no `onExit`. */
+type NoOnExit =
+  'a step has no onExit: what its state does as it is left is its exit, and what is undone outside is given by its effect'
+/** Why an `entered` gives no function. */
+type NoEnteredCleanup = 'an entered gives no function: what is undone as the state is left is given by its effect'
+/** A function, which an `entered` may be written to give, so that what refuses it can say why. */
+type Undone = (this: void, ...given: never[]) => unknown
+/** Refuses, on `D` and each state under it, an `entered` that gives a function, where what it gives is known. */
+type EnteredUndoesNothing<D> = (D extends { readonly entered: (...given: never) => infer G }
+  ? 0 extends 1 & G
+    ? unknown
+    : [Extract<G, Undone>] extends [never]
+      ? unknown
+      : { readonly entered: Refused<NoEnteredCleanup> }
+  : unknown) &
+  (D extends { readonly states: infer T }
+    ? { readonly states: { readonly [K in keyof T]: EnteredUndoesNothing<T[K]> } }
+    : unknown)
 
 /**
  * What refuses a definition `D` that starts a state its shape `S` does not say it starts, at the `starts` that does,
@@ -2120,16 +2146,21 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
       this: void,
       follow: [NetOf<R>] extends [never] ? FollowBuilder<R, H, E, I> : NetFollowBuilder<R, H, E, I, NetOf<R>['views']>,
     ) => NamedTable<Readonly<Record<string, Built<'follow'>>>, Names>
-    readonly setup?: (this: void, scope: Scope<R, H, E, I>) => undefined
+    /** A state has no `setup`: what it does as it is entered is its `entered`, and what it holds outside its `effect`. */
+    readonly setup?: Refused<NoSetup>
     /**
-     * A step of its own, run once the step that entered the state has handled what it had: it may change the data
-     * and move, as any handler may. Where the state has been left by then, it does not run.
+     * Run as the state is entered, inside the move that enters it, before the states inside it are entered. It may
+     * raise, tell, arm and call, and give a change: one of the fields alone is made at once, and a move once the move
+     * that entered the state has entered everything, the outermost state's first, and not where a move made so before
+     * it has left the state. A move it gives counts against the step's budget. What it gives is no function: what is
+     * undone as the state is left is given by its `effect`.
      */
-    readonly entered?: Step<R, H, E, I>
+    readonly entered?: (this: void, scope: Scope<R, H, E, I>) => Next<R, H> | void | Undone
     /**
      * What the state does outside while it is active: run once the step that entered it has left, with the data it
-     * was entered with, a way to raise an event of its own, a signal, and ways to say what to undo as it is left,
-     * which is done last first, the function the effect gives first of all.
+     * was entered with, ways to raise an event of its own and to tell and report as a handler does, each handled in
+     * a step of its own, a signal, and ways to say what to undo as it is left, which is done last first, the function
+     * the effect gives first of all.
      */
     readonly effect?: (this: void, scope: EffectScope<R, H, E, I>) => (() => unknown) | undefined
     /** A step run as the state is left, in the step that leaves it: it gives nothing back and waits for nothing. */
@@ -2357,8 +2388,8 @@ const plain = (typed: Table, along: readonly string[] = []): Def => {
 
 /**
  * The same definition, with each handler given the scope `scoped` makes of the one it is given at the place `at`
- * names, each work made by `worked`, and each follow by `followed`. What a handler gives `onExit` is a handler made
- * the same way, and so is what an answer awaits: what runs when it settles, with its work made by `awaited`.
+ * names, with no `onExit`, each work made by `worked`, and each follow by `followed`. What an answer awaits is made
+ * the same way: what runs when it settles, with its work made by `awaited`.
  */
 const through = (
   def: Def,
@@ -2374,11 +2405,8 @@ const through = (
   const step = (fn: unknown, at: number, answers = false): unknown => {
     if (typeof fn !== 'function') return fn
     return scoped((...given: unknown[]): unknown => {
-      const scope = given[at] as { readonly onExit?: unknown }
-      const { onExit } = scope
-      if (typeof onExit === 'function') {
-        given[at] = { ...scope, onExit: (exit: unknown) => (onExit as Fn)(step(exit, 0)) }
-      }
+      const { onExit: _onExit, ...scope } = given[at] as Table
+      given[at] = scope
       const gave = (fn as Fn)(...given)
       return answers ? relay(gave) : gave
     }, at)
@@ -2449,9 +2477,11 @@ const through = (
 
 /**
  * The same definition, with what a handler calls and sets handed to a kernel as the contract takes it. A handler
- * names a key first, as a shape reads; the contract takes it last, after what is optional for every kind.
+ * names a key first, as a shape reads; the contract takes it last, after what is optional for every kind. Each step
+ * is handed its scope with no `onExit`, as `through` hands it, unless `passes` says what is made of it will pass
+ * through `through` again.
  */
-const byKind = (def: Def): Def => {
+const byKind = (def: Def, passes = false): Def => {
   // A name is declared alike wherever it is, or the definition is not started: so its kind is the name's
   const each = new Set<string>()
   const keyed = new Set<string>()
@@ -2469,7 +2499,7 @@ const byKind = (def: Def): Def => {
   }
   read(def)
   // What declares no call and no timer for each key hands on what a handler names as it is
-  if (!calls && keyed.size === 0) return def
+  if (!calls && keyed.size === 0) return passes ? def : through(def, same)
   return through(def, (fn, at) => (...handed: unknown[]): unknown => {
     const scope = handed[at] as StepScope
     handed[at] = {
@@ -2493,7 +2523,7 @@ const byKind = (def: Def): Def => {
 export const state =
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<S, '', S, E, A, I>>(
-    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D>,
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D> & EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>> =>
     define(naming(byKind(forms(plain(def as Table))), undefined, NO_PEERS)) as State<
       S,
@@ -2683,10 +2713,10 @@ export const stateIn =
   ) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
-    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D>,
+    def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>> => {
     const [given] = options
-    const made = byKind(forms(plain(def as Table)))
+    const made = byKind(forms(plain(def as Table)), true)
     // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
     const listed = Object.entries((given?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
     const resolve = given?.resolve ?? ((name: string) => name)

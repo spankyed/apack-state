@@ -313,6 +313,8 @@ export const refused = [
   state<{}, never, Optional>()({ answers: { MAYBE: () => '' } }),
   // @ts-expect-error in a net as well
   stateIn<{ here: {}; views: {} }>()<{}, never, Unset>()({ answers: { UNSET: () => '' } }),
+  // @ts-expect-error what it does as it is entered, and holds outside, changes none of it
+  state<{}, never, Undef>()({ answers: { VOID: () => '' }, entered: () => undefined, effect: () => undefined }),
   // The asks of a state its shape says it starts, one or one for each key, however deep in its shape
   // @ts-expect-error
   state<{ starts: { kid: typeof undefKid } }>()({ starts: (start) => ({ kid: start({ state: undefKid }) }) }),
@@ -350,6 +352,11 @@ export const refused = [
     { C: { args: string | void; answer: 1 }; D: { args: any; answer: 1 }; E: { args: unknown; answer: 1 } }
   >()({}),
   stateIn<Viewed<{ args: { id: string } | undefined; rows: number }>>()<{}>()({}),
+  state<{}, never, { F: { args: string; answer: 1 } }>()({
+    answers: { F: () => 1 },
+    entered: () => undefined,
+    effect: () => undefined,
+  }),
 ]
 
 // Where the type of what is asked was declared outside a definition, it is refused where it is asked by name

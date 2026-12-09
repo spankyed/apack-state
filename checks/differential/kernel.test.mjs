@@ -251,7 +251,10 @@ const hold = {
 }
 const bare = { acquire, release }
 const expired = (scope) => run(scope.data.plan?.expired, scope)
-const setup = (scope) => void run(scope.data.plan?.setup, scope)
+// holds: path.setup-changes
+// holds: path.setup-moves-bounded
+/** A setup does what its state's plan says, and gives the change the program carried: a move is made once all is entered. */
+const setup = (scope) => run(scope.data.plan?.setup, scope)
 /** An exit does what its state's plan says, and gives the change the program carried, which is not looked at. */
 // holds: handler.exit-as-left
 // holds: handler.exit-changes-nothing

@@ -441,11 +441,18 @@ interface Working {
   readonly front: Queued[]
   readonly handled: Handled[]
   readonly changes: Change[]
-  /** How many handlers have run. */
+  /** How many handlers have run, and moves a `setup` gave. */
   count: number
   halted: boolean
   /** Whether the handler now running changed its path. */
   moved: boolean
+  /** How many moves a `setup` gave the handler running now has made: no more than the budget. */
+  setupMoves: number
+  /**
+   * The moves a `setup` gave that the handler running has still to make, the next first, while it makes them: a move
+   * made among them puts what its own entering gave in front, so each is made whole before the next.
+   */
+  setupMoving: SetupMove[] | undefined
   /** The reads handlers asked to launch again, until the step has handled everything. */
   readonly reloads: Reload[]
   /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
@@ -808,8 +815,20 @@ const NO_KEYS: readonly (string | undefined)[] = Object.freeze([])
 const NO_PLACES: readonly number[] = Object.freeze([])
 const NO_EXITS: readonly Exit[] = Object.freeze([])
 
-/** Starts what the state at `depth` declares for as long as it is active, then runs its `setup`. */
-const enter = (w: Working, ref: string, depth: number): void => {
+/** A move a `setup` gave, made once everything its move enters has been entered: by the state it was entered as. */
+interface SetupMove {
+  readonly entry: number
+  /** The state whose `setup` gave it, by its path. */
+  readonly path: string
+  readonly where: string
+  readonly change: Taken
+}
+
+/**
+ * Starts what the state at `depth` declares for as long as it is active, then runs its `setup`. A change of its
+ * fields the `setup` gives is made at once; a move it gives is handed back, to be made once the entering is whole.
+ */
+const enter = (w: Working, ref: string, depth: number): SetupMove | undefined => {
   const r = current(w, ref)
   const level = must(r.levels[depth])
   const node = level.node
@@ -904,7 +923,11 @@ const enter = (w: Working, ref: string, depth: number): void => {
   }
 
   const setup = node.setup
-  if (setup !== undefined) within(w, ref, depth, (scope) => setup(scope))
+  if (setup === undefined) return undefined
+  const change = changeOf(within(w, ref, depth, (scope) => setup(scope)))
+  if (change === undefined) return undefined
+  if (change.at === undefined) return void make(w, ref, change)
+  return { entry: level.entry, path: node.at, where, change }
 }
 
 /**
@@ -922,8 +945,9 @@ const wrote = (w: Working, r: Running, fields: readonly string[], keep: number):
 
 /**
  * Puts a running state on a path: the states at depths up to `keep` stay as they are, those below are left, and
- * `target` is entered from there, on to the state each compound state starts in. Nothing is changed before all of
- * it is known to be allowed.
+ * `target` is entered from there. Nothing is changed before all of that is known to be allowed. Each compound state
+ * then starts in the state its `initial` names, read once that state is entered, so from the fields its `setup`
+ * changed.
  */
 const place = (w: Working, r: Running, root: Node, keep: number, target: readonly string[], give: Data): void => {
   const data: Record<string, unknown> = {}
@@ -951,19 +975,6 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
     node = child
     add(node)
   }
-  while (node.states !== undefined) {
-    const initial = node.initial
-    const name: unknown = typeof initial === 'function' ? initial(Object.freeze({ ...data })) : initial
-    const child = typeof name === 'string' ? node.states[name] : undefined
-    if (child === undefined)
-      throw new Refused(`${whereOf(r.ref, node)} starts in ${String(name)}, which is not one of its states`)
-    node = child
-    add(node)
-  }
-  for (const field of Object.keys(give)) {
-    if (!(field in node.declares)) throw new Refused(`no state on ${whereOf(r.ref, node)} declares the field ${field}`)
-  }
-
   for (let depth = keep + 1; depth < r.levels.length; depth++) {
     const level = must(r.levels[depth])
     if (level.write !== 0) {
@@ -975,21 +986,7 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
     for (const field of must(r.levels[depth]).node.fields) touched.add(field)
   }
   const entered: Level[] = []
-  for (let depth = keep + 1; depth < nodes.length; depth++) {
-    entered.push({
-      node: must(nodes[depth]),
-      entry: nextId(w),
-      timers: empty(),
-      armed: empty(),
-      slots: empty(),
-      holds: [],
-      work: empty(),
-      write: 0,
-      kept: empty(),
-      decls: NO_PLACES,
-      exits: NO_EXITS,
-    })
-  }
+  for (let depth = keep + 1; depth < nodes.length; depth++) entered.push(level(w, must(nodes[depth])))
   Object.freeze(data)
   w.changes.push({ ref: r.ref, fields: [...touched], moved: true })
   w.moved = true
@@ -1005,12 +1002,105 @@ const place = (w: Working, r: Running, root: Node, keep: number, target: readonl
   // What is in flight is shown as it was until the step ends, when what may have changed is made anew
   const { pending, armed } = stays.value
   setRunning(w, { ...stays, levels, data, value: Object.freeze({ at: node.at, data, pending, armed }) })
-  for (let depth = keep + 1; depth < nodes.length; depth++) enter(w, r.ref, depth)
+  const moved: SetupMove[] = []
+  for (let depth = keep + 1; depth < nodes.length; depth++) {
+    const move = enter(w, r.ref, depth)
+    if (move !== undefined) moved.push(move)
+  }
+  while (node.states !== undefined) {
+    const now = current(w, r.ref)
+    const initial = node.initial
+    const name: unknown = typeof initial === 'function' ? initial(now.data) : initial
+    const child = typeof name === 'string' ? node.states[name] : undefined
+    if (child === undefined)
+      throw new Refused(`${whereOf(r.ref, node)} starts in ${String(name)}, which is not one of its states`)
+    node = child
+    const fields: Record<string, unknown> = { ...now.data }
+    for (const field of node.fields) {
+      const value = lists(give, field) ? give[field] : node.defaults[field]
+      if (value === given) throw new Refused(`${whereOf(r.ref, node)} is entered without its field ${field}`)
+      fields[field] = value
+    }
+    Object.freeze(fields)
+    w.changes.push({ ref: r.ref, fields: node.fields, moved: true })
+    setRunning(w, {
+      ...now,
+      levels: [...now.levels, level(w, node)],
+      data: fields,
+      value: Object.freeze({ at: node.at, data: fields, pending: now.value.pending, armed: now.value.armed }),
+    })
+    const move = enter(w, r.ref, now.levels.length)
+    if (move !== undefined) moved.push(move)
+  }
+  for (const field of Object.keys(give)) {
+    if (!(field in node.declares)) throw new Refused(`no state on ${whereOf(r.ref, node)} declares the field ${field}`)
+  }
+  makeSetupMoves(w, r.ref, moved)
 }
 
-/** Makes the change a handler returned, or throws `Refused` having made none of it. */
-const apply = (w: Working, ref: string, next: Next | void): void => {
-  if (next === undefined) return
+/** A state on a path as it is entered, owning nothing yet. */
+const level = (w: Working, node: Node): Level => ({
+  node,
+  entry: nextId(w),
+  timers: empty(),
+  armed: empty(),
+  slots: empty(),
+  holds: [],
+  work: empty(),
+  write: 0,
+  kept: empty(),
+  decls: NO_PLACES,
+  exits: NO_EXITS,
+})
+
+/**
+ * Makes the moves the `setup`s of the states a move entered gave, the outermost first: one an earlier move left is
+ * not made. They are made from a list rather than by recursion, so the budget, and not the stack, bounds how many:
+ * a move made among them puts what its own entering gave in front, and so is made whole before the next.
+ */
+const makeSetupMoves = (w: Working, ref: string, moved: SetupMove[]): void => {
+  if (w.setupMoving !== undefined) {
+    w.setupMoving.unshift(...moved)
+    return
+  }
+  w.setupMoving = moved
+  try {
+    for (let next = moved.shift(); next !== undefined; next = moved.shift()) {
+      const { entry, path, where, change } = next
+      if (!current(w, ref).levels.some((each) => each.entry === entry)) {
+        w.out.push({
+          kind: 'trace',
+          about: 'dropped',
+          line: `${where}: the move its setup gave was not made, since a move given as the states were entered left it first`,
+        })
+        continue
+      }
+      if (w.setupMoves >= w.s.limits.budget) {
+        throw new Refused(
+          `the states it entered moved as they were entered ${w.setupMoves} times, the step's budget, and ${where} would move again`,
+        )
+      }
+      w.setupMoves++
+      w.count++
+      // Logged as an exit is, by the state whose setup gave it, before what making it enters gives: a move that fails
+      // fails the handler that made it, which takes this back with the rest
+      w.handled.push({ ref, kind: 'setup', name: path, outcome: 'ok' })
+      make(w, ref, change)
+    }
+  } finally {
+    w.setupMoving = undefined
+  }
+}
+
+/** A change a handler returned, read and frozen: where it moves, if it moves, and the fields it gives. */
+interface Taken {
+  readonly at: unknown
+  readonly give: Data
+}
+
+/** Reads the change a handler returned and makes it the kernel's, or throws `Refused`: nothing is made of it yet. */
+const changeOf = (next: Next | void): Taken | undefined => {
+  if (next === undefined) return undefined
   if (typeof next !== 'object' || next === null || Array.isArray(next) || thenable(next)) {
     throw new Refused('a handler returns a change or nothing, and is synchronous')
   }
@@ -1021,9 +1111,20 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
   if (!table(give)) throw new Refused('the data of a change is its fields')
   // What a handler returns is the kernel's from here, whether or not the change is made
   freeze(give)
+  return { at: next.at, give: give as Data }
+}
+
+/** Makes the change a handler returned, or throws `Refused` having made none of it. */
+const apply = (w: Working, ref: string, next: Next | void): void => {
+  const change = changeOf(next)
+  if (change !== undefined) make(w, ref, change)
+}
+
+/** Makes a change that was taken, or throws `Refused` having made none of it. */
+const make = (w: Working, ref: string, { at, give }: Taken): void => {
   const r = current(w, ref)
 
-  if (next.at === undefined) {
+  if (at === undefined) {
     const fields = Object.keys(give)
     if (fields.length === 0) return
     const leaf = leafOf(r)
@@ -1045,8 +1146,8 @@ const apply = (w: Working, ref: string, next: Next | void): void => {
     return
   }
 
-  if (typeof next.at !== 'string') throw new Refused('the at of a change is a path')
-  const target = next.at === '' ? [] : next.at.split('.')
+  if (typeof at !== 'string') throw new Refused('the at of a change is a path')
+  const target = at === '' ? [] : at.split('.')
   if (target.length === 0) throw new Refused('the root is left only by a stop')
   // The names of the path are the last name of each state on it
   const names = leafOf(r).at === '' ? [] : leafOf(r).at.split('.')
@@ -1650,15 +1751,19 @@ const handle = (
   failed?: (error: unknown) => void,
 ): void => {
   w.count++
-  const outer = { doing: w.doing, moved: w.moved }
+  const outer = { doing: w.doing, moved: w.moved, setupMoves: w.setupMoves, setupMoving: w.setupMoving }
   const doing: Cause = { step: w.number, count: w.count }
   w.doing = doing
+  w.setupMoves = 0
+  w.setupMoving = undefined
   try {
     run(w, record, body, failed)
   } finally {
     // A handler run inside another, an exit inside the one that moved, leaves the outer as it found it
     w.doing = outer.doing
     w.moved = outer.moved
+    w.setupMoves = outer.setupMoves
+    w.setupMoving = outer.setupMoving
   }
   w.places[doing.count] = w.handled.length - 1
 }
@@ -3354,6 +3459,8 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     count: 0,
     halted: false,
     moved: false,
+    setupMoves: 0,
+    setupMoving: undefined,
     reloads: [...cfg.reloads],
     since: cfg.ids,
     begun: cfg,

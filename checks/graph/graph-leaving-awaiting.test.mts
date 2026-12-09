@@ -1,6 +1,6 @@
 // What a state does as it is left, and where an answer that awaits work goes once that work settles: an `exit`, and
-// what a handler gives `onExit`, reach whom they tell and arm nothing, since setting a timer there is refused; and an
-// answer's `awaits` moves where its `then` and its `failed` move, however the answer is written.
+// what an effect gives `onExit`, reach whom they tell, and an exit arms nothing, since setting a timer there is
+// refused; and an answer's `awaits` moves where its `then` and its `failed` move, however the answer is written.
 //
 //   node --test checks/graph/graph-leaving-awaiting.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
@@ -25,16 +25,10 @@ export const left = stateIn<Net>({ peers: { audit: true } })<Shape, { type: 'GO'
         arm('late')
         return undefined
       },
-      on: {
-        GO: (_, { onExit }) => {
-          onExit(({ tell, arm }) => {
-            tell('svc', { type: 'PING' })
-            arm('later')
-            return undefined
-          })
-          return { at: 'b' }
-        },
+      effect: ({ tell, onExit }) => {
+        onExit(() => tell('svc', { type: 'PING' }))
       },
+      on: { GO: () => ({ at: 'b' }) },
     },
     b: {},
   },
@@ -66,7 +60,7 @@ run([
   // holds: graph.reaches
   // holds: graph.dead-is-said
   [
-    'an exit, and what a handler gives onExit, reach whom they tell and arm nothing',
+    'an exit, and what an effect gives onExit, reach whom they tell, and an exit arms nothing',
     () => {
       const graph = only(leaving)
       strictEqual(graph.complete, true, messages(graph).join('; '))

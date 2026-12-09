@@ -130,8 +130,8 @@ const UNREAD = {
     `run: (run) => run({ work: async () => {}, done() {} })`,
     `write: (write) => write({ work: async () => {}, done() {} })`,
     `holds: (hold) => ({ held: hold({ acquire: async () => 1, release: () => {}, acquired() {}, failed() {} }) })`,
-    `setup: () => undefined`,
-    `setup() { return undefined }`,
+    `entered: () => undefined`,
+    `entered() { return undefined }`,
     `loads: (load) => ({ got: load({ work: async () => {}, done() {} }) })`,
     `follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated: () => {} }) })`,
   ],
@@ -146,8 +146,7 @@ const UNREAD = {
     `on: { GO: (_, { arm }) => { arm(anyName()) } }`,
     `on: { GO: (_, { tell, raise, ...rest }) => { rest.arm('side') } }`,
     `internal: { GO: quiet }`,
-    `setup: heard`,
-    `setup: flag ? heard : heard`,
+    `entered: heard`,
     `run: (run) => run({ work: async () => {}, done: quiet })`,
   ],
   moves: [
@@ -163,6 +162,7 @@ const UNREAD = {
     `answers: anyTable`,
     `on: { ...({} as Record<string, () => void>) }`,
     `on: { GO: flag ? () => {} : () => ({ at: 'far' as const }) }`,
+    `entered: flag ? heard : heard`,
     `on: { GO: typedVoid }`,
     `on: { GO: chosen }`,
     `on: { GO: ambient }`,
@@ -179,7 +179,7 @@ const UNREAD = {
     `loads: ({ ...helpers }: any) => ({ got: helpers({ work: async () => {}, done: () => {} }) })`,
     `follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated: typedVoid }) })`,
   ],
-  held: [`...({} as {})`, `[anyName()]: 1`, `get setup() { return () => undefined }`],
+  held: [`...({} as {})`, `[anyName()]: 1`, `get entered() { return () => undefined }`],
 } as const
 
 run([
@@ -366,12 +366,12 @@ export const branch = state<Shape, { type: 'GO' } | { type: 'A' } | { type: 'DEE
         findingsIn(`
 const quiet = (): void => {}
 const heard = (_scope: unknown): undefined => undefined
-export const bySetup = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single(${timer()}) }), setup: heard })
+export const byEntered = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single(${timer()}) }), entered: heard })
 export const byLoadDone = state<{ arms: { t: 'single' } }, never>()({
   arms: ({ single }) => ({ t: single(${timer()}) }),
   loads: (load) => ({ got: load({ work: async () => {}, done: quiet }) }),
 })
-export const written = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single(${timer()}) }), setup: () => undefined })
+export const written = state<{ arms: { t: 'single' } }, never>()({ arms: ({ single }) => ({ t: single(${timer()}) }), entered: () => undefined })
 // The expired of a timer runs once the timer is armed: written elsewhere, it hides nothing until then.
 export const byExpired = state<{ arms: { t: 'single'; u: 'single' } }, { type: 'GO' }>()({ arms: ({ single }) => ({ t: single(({ after: 100, expired: (quiet) })), u: single(${timer()}) }), on: { GO: (_, { arm }) => { arm('t') } } })
 export const byExpiredOption = state<{ arms: { t: 'single'; u: 'single' } }, { type: 'GO' }>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: quiet }), u: single(${timer()}) }), on: { GO: (_, { arm }) => { arm('t') } } })
@@ -379,7 +379,7 @@ export const byExpiredUnarmed = state<{ arms: { t: 'single'; u: 'single' } }, ne
 export const byExpiredOptionUnarmed = state<{ arms: { t: 'single'; u: 'single' } }, never>()({ arms: ({ single }) => ({ t: single({ after: 100, expired: quiet }), u: single(${timer()}) }) })
 `),
         [
-          ['could not statically read which timers setup arms'],
+          ['could not statically read which timers entered arms'],
           ['could not statically read which timers got (done) arms'],
           ['nothing arms t'],
           ['could not statically read which timers t (expired) arms'],
@@ -696,10 +696,9 @@ export const half = stateIn<Net>()<Shape, { type: 'GO' }, { GET: { args: {}; ans
         `holds: (hold) => ({ held: hold({ acquire: async () => 1, release: () => {}, acquired(): void; }) }),`,
         `loads: (load) => ({ got: load({ work: async () => {}, done(): void; }) }),`,
         `follows: (follow) => ({ docs: follow({ feature: 'docs', view: 'all', updated(): void; }) }),`,
+        `entered(): undefined;,`,
       ])
         deepStrictEqual(half(`${t} ${top}`), [], top)
-      // What a `setup` returns is not where the state goes, written or not.
-      deepStrictEqual(half(`${t} setup(): undefined;,`), [unentered])
       // And the `expired` of a timer does so once the timer is armed, as one that is written does what it is written to.
       const armed = `on: { GO: (_, { arm }) => { arm('t') } }`
       deepStrictEqual(half(`arms: { t: { after: 100, expired(): void; } },`), [unentered, unarmed])
@@ -805,7 +804,7 @@ export const nothing = stateIn<Net>()<Shape, { type: 'GO' } | { type: 'ARM' }, {
         `run: undefined,`,
         `write: undefined,`,
         `holds: undefined,`,
-        `setup: undefined,`,
+        `entered: undefined,`,
         `run: (run) => run({ work: async () => {}, done: () => {}, progress: undefined }),`,
         `run: (run) => run({ work: async () => {}, done: undefined }),`,
         `holds: (hold) => ({ held: hold({ acquire: async () => 1, release: () => {}, acquired: undefined, failed: undefined }) }),`,
@@ -3015,8 +3014,8 @@ export const gScope = stateIn<Net>()<TimedShape, { type: 'GO' }>()({
   on: { ...sharedScopeOn },
   states: { a: {}, b: {} },
 })
-const sharedSetup = {
-  setup: ({ arm }: { arm: (name: 't') => void }) => {
+const sharedEntered = {
+  entered: ({ arm }: { arm: (name: 't') => void }) => {
     arm('t')
     return undefined
   },
@@ -3031,7 +3030,7 @@ const sharedExpired = {
 export const gRunAndExpired = state<{ arms: { t: 'single'; u: 'single' }; states: { a: {}; b: {} } }, never>()({
   initial: 'a',
   arms: ({ single }) => ({ t: single({ ...sharedExpired }), u: single(${timer()}) }),
-  ...sharedSetup,
+  ...sharedEntered,
   states: { a: {}, b: {} },
 })
 const sharedLoad = {

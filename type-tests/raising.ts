@@ -126,7 +126,7 @@ const listIn = stateIn<Net>()<List, ListEvent, {}, Tick>()
 export const entered = [
   listIn({
     data,
-    setup: ({ raise, tell, data }) => {
+    entered: ({ raise, tell, data }) => {
       raise({ type: 'TICK' })
       raise({ type: 'REFRESH' })
       tell('logs', { type: 'LINE', line: String(data.ticks) })
@@ -136,7 +136,7 @@ export const entered = [
   }),
   listIn({
     data,
-    setup: ({ raise }) => {
+    entered: ({ raise }) => {
       // @ts-expect-error what it raises there is what it raises anywhere
       raise({ type: 'TOCK' })
       return undefined
@@ -144,7 +144,7 @@ export const entered = [
   }),
   listIn({
     data,
-    setup: ({ tell }) => {
+    entered: ({ tell }) => {
       // @ts-expect-error and what it tells is held to the net
       tell('logs', { type: 'LINE' })
       return undefined

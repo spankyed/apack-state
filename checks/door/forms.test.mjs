@@ -754,7 +754,7 @@ for (const [name, kernel] of kernels) {
         arms: { tick: { after: 1, expired: () => ({ data: add('expired') }) } },
         on: { GO: (_event, { arm }) => (arm('tick'), { data: add('on') }), INNER: () => {} },
         internal: { RAISED: () => ({ data: add('internal') }) },
-        setup: ({ raise }) => void raise({ type: 'RAISED' }),
+        entered: ({ raise }) => void raise({ type: 'RAISED' }),
         answers: (answer) => ({
           NOW: () => answered(1, { data: add('answered') }),
           SLOW: answer('SLOW', {
@@ -945,6 +945,68 @@ for (const [name, kernel] of kernels) {
     equal([sys.read(s).at, did], ['off', ['first set up']])
     equal(defects.length, 1, defects.join('; '))
     ok(/could not close/.test(defects[0]), `the first to throw is the one said: ${defects[0]}`)
+  })
+
+  test(`${name}: an effect tells by its state's names and reports to its starter, each in a step of its own`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const heard = []
+    sys.peer('pack/shell', (event) => void heard.push(`peer ${event.type} ${event.path}`))
+    sys.start('pack/log', state()({ on: { LINE: (event) => void heard.push(`log ${event.line}`) } }))
+    let send
+    const kid = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } })()({
+      data: { path: 'p', noted: false },
+      initial: 'open',
+      on: { CLOSE: () => ({ at: 'closed' }) },
+      states: {
+        open: {
+          internal: { NOTED: (_, { data }) => ({ data: { ...data, noted: true } }) },
+          effect: ({ data, tell, report, raise }) => {
+            send = { tell, report }
+            tell('shell', { type: 'OPENED', path: data.path })
+            tell('log', { type: 'LINE', line: data.path })
+            report({ type: 'READY', path: data.path })
+            raise({ type: 'NOTED' })
+          },
+        },
+        closed: {},
+      },
+    })
+    const parent = sys.start(
+      'pack/parent',
+      state()({
+        data: { ready: [] },
+        starts: (start) => ({ kid: start({ state: kid }) }),
+        internal: { READY: (event, { data }) => ({ data: { ready: [...data.ready, event.path] } }) },
+      }),
+    )
+    await sys.settled()
+    equal(
+      heard.sort(),
+      ['log p', 'peer OPENED p'],
+      'a peer and a state of the system are told by the names it was resolved to',
+    )
+    equal(sys.read(parent).data.ready, ['p'], 'and its starter is reported to')
+    const child = sys.child(parent, 'kid')
+    equal(sys.read(child).data.noted, true, 'and its state keeps the internal handlers it declares')
+    sys.send(child, { type: '@apackdev/state/effect open', to: 'log', event: { type: 'LINE', line: 'outside' } })
+    await sys.settled()
+    equal(heard.length, 2, 'what is sent from outside under the type it sends with is not it')
+    sys.send(child, { type: 'CLOSE' })
+    await sys.settled()
+    send.tell('shell', { type: 'OPENED', path: 'late' })
+    send.tell('log', { type: 'LINE', line: 'late' })
+    send.report({ type: 'READY', path: 'late' })
+    await sys.settled()
+    equal(heard.length, 2, 'what it tells once its state is left reaches nobody')
+    equal(sys.read(parent).data.ready, ['p'], 'nor what it reports')
+    equal(defects, [])
+  })
+
+  test(`${name}: what an effect sends with is the door's, and a handler of it is refused`, () => {
+    throws(
+      () => state()({ effect: () => {}, internal: { '@apackdev/state/effect ': () => {} } }),
+      /handles @apackdev\/state\/effect , which is what its effect sends with/,
+    )
   })
 
   // ---- What work defers ----
@@ -1161,7 +1223,7 @@ for (const [name, kernel] of kernels) {
 
   // ---- A step on entry ----
 
-  test(`${name}: entered runs as a step once the entering step has handled what it had, and may move`, async (t) => {
+  test(`${name}: entered runs inside the move that enters its state, and its move is made once all is entered`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const order = []
     const s = sys.start(
@@ -1172,31 +1234,37 @@ for (const [name, kernel] of kernels) {
         on: { AGAIN: () => ({ at: 'loading' }) },
         states: {
           loading: {
-            setup: () => void order.push('setup'),
+            initial: 'inner',
             entered: ({ data }) => (
-              order.push('entered'),
-              { at: data.ready ? 'shown' : 'empty', data: { count: data.count + 1 } }
+              order.push(`loading sees ${data.count}`),
+              { data: (draft) => void (draft.count += 1) }
             ),
+            states: {
+              inner: {
+                entered: ({ data }) => (order.push(`inner sees ${data.count}`), { at: data.ready ? 'shown' : 'empty' }),
+              },
+            },
           },
           shown: {},
-          empty: { entered: () => (order.push('empty entered'), undefined) },
+          empty: { entered: () => void order.push('empty entered') },
         },
       }),
     )
     await sys.settled()
     const { at, data } = sys.read(s)
     equal({ at, data }, { at: 'empty', data: { ready: false, count: 1 } }, 'what it gave is the change')
-    equal(order, ['setup', 'entered', 'empty entered'], 'after setup, and each state entered runs its own')
+    equal(
+      order,
+      ['loading sees 0', 'inner sees 1', 'empty entered'],
+      'a change of its fields alone is made at once, the state inside is entered, and then the move is made',
+    )
     sys.send(s, { type: 'AGAIN' })
     await sys.settled()
     equal(sys.read(s).data.count, 2, 'entering again runs it again')
-    sys.send(s, { type: '@apackdev/state/entered loading' })
-    await sys.settled()
-    equal(sys.read(s).data.count, 2, 'what is sent from outside under its event is not it')
     equal(defects, [])
   })
 
-  test(`${name}: entered does not run for a state left before its turn came`, async (t) => {
+  test(`${name}: entered runs for a state left later in the step that entered it, as anything entering does`, async (t) => {
     const { sys } = make(t, kernel)
     const ran = []
     const s = sys.start(
@@ -1209,7 +1277,53 @@ for (const [name, kernel] of kernels) {
     )
     sys.send(s, { type: 'GO' })
     await sys.settled()
-    equal([sys.read(s).at, ran], ['c', []])
+    equal([sys.read(s).at, ran], ['c', ['b']])
+  })
+
+  test(`${name}: a state has no setup, and an entered that gives a function fails the step that entered it`, async (t) => {
+    throws(() => state()({ setup: () => {} }), /has a setup: what it does as it is entered is its entered/)
+    throws(() => state()({ initial: 'a', states: { a: { setup: undefined } } }), /the state at 'a' has a setup/)
+    const { sys, defects } = make(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'a',
+        on: { GO: () => ({ at: 'b' }) },
+        states: { a: {}, b: { entered: () => () => {} } },
+      }),
+    )
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal(sys.read(s).at, 'a', 'the move is not made')
+    equal(defects.length, 1)
+    ok(/the entered of the state at 'b' gives a function: .* given by its effect/.test(defects[0]), defects[0])
+  })
+
+  test(`${name}: a step is given no onExit: what its state does as it is left is its exit`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const seen = []
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'a',
+        on: {
+          GO: (_event, scope) => ((seen.push('onExit' in scope), scope.onExit(() => {})), { at: 'b' }),
+          LOOK: (_event, scope) => void seen.push('onExit' in scope),
+        },
+        answers: { GET: (_args, scope) => (seen.push('onExit' in scope), 1) },
+        states: {
+          a: { entered: (scope) => void seen.push('onExit' in scope), exit: () => void seen.push('a exit') },
+          b: {},
+        },
+      }),
+    )
+    sys.send(s, { type: 'LOOK' })
+    await sys.ask(s, 'GET', {})
+    sys.send(s, { type: 'GO' })
+    await sys.settled()
+    equal(seen, [false, false, false, false], 'neither an entered, a handler nor an answer is given one')
+    equal(sys.read(s).at, 'a', 'and a handler that calls one fails, its move not made')
+    equal(defects.length, 1)
   })
 
   // ---- What every callback is held to ----
@@ -1541,7 +1655,7 @@ for (const [name, kernel] of kernels) {
     const kid = stateIn({ peers: { notes: true } })()({
       data: {},
       // Told in the very step that started it, before anything could stop it
-      setup: ({ tell }) => void tell('notes', { type: 'SAVE' }),
+      entered: ({ tell }) => void tell('notes', { type: 'SAVE' }),
       loads: (load) => ({ read: load({ work: (_input, { ask }) => ask('notes', 'READ', undefined), done: () => {} }) }),
       on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
     })
@@ -1709,7 +1823,7 @@ for (const [name, kernel] of kernels) {
       sys.start('parent', parent)
       sys.send({ ref: 'parent/kid' }, { type: 'PING' })
     })
-    sys.start('trigger', state()({ data: {}, setup: ({ tell }) => void tell({ peer: 'go' }, { type: 'GO' }) }))
+    sys.start('trigger', state()({ data: {}, entered: ({ tell }) => void tell({ peer: 'go' }, { type: 'GO' }) }))
     await sys.settled()
     equal([sys.read({ ref: 'parent' }), got], [undefined, []], 'the state was stopped before it could be told')
     ok(

@@ -33,7 +33,7 @@ for (const [name, kernel] of kernels) {
     const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
     const all = define({
       data: { n: 0 },
-      setup: at('setup', 0),
+      entered: at('entered', 0),
       on: {
         GO: at('on', 1),
         RAISE: (_event, { raise }) => raise({ type: 'INNER' }),
@@ -62,7 +62,7 @@ for (const [name, kernel] of kernels) {
       initial: 'out',
       states: {
         out: {},
-        in: { setup: at('inner setup', 0), write: (write) => write({ work, done: at('write done', 1) }) },
+        in: { entered: at('inner entered', 0), write: (write) => write({ work, done: at('write done', 1) }) },
       },
     })
     const log = state()({
@@ -94,7 +94,7 @@ for (const [name, kernel] of kernels) {
     b.event('pack/all', 'KID')
 
     const every = [
-      'setup',
+      'entered',
       'on',
       'internal',
       'expired',
@@ -108,7 +108,7 @@ for (const [name, kernel] of kernels) {
       'load progress',
       'load done',
       'updated',
-      'inner setup',
+      'inner entered',
       'write done',
     ]
     equal(b.read('pack/log')?.data.from, every, 'each told the state the name resolves to, from where it is')
@@ -527,12 +527,8 @@ for (const [name, kernel] of kernels) {
       on: { READ: (_event, scope) => void read.push(scope.read(scope.child('kid'))?.data) },
       states: {
         a: {
-          on: {
-            LEAVE: (_event, { onExit }) => (
-              onExit(({ tell }) => tell({ peer: 'window' }, { type: 'BYE' })),
-              { at: 'b' }
-            ),
-          },
+          exit: ({ tell }) => tell({ peer: 'window' }, { type: 'BYE' }),
+          on: { LEAVE: () => ({ at: 'b' }) },
         },
         b: {
           exit: ({ tell }) => tell({ peer: 'window' }, { type: 'LEFT' }),
@@ -577,8 +573,8 @@ for (const [name, kernel] of kernels) {
 
     b.event('pack/s', 'READ')
     equal(read, [{ n: 7 }], 'a read of what child gave reads that state')
-    equal(only(b.event('pack/s', 'LEAVE'), 'send').peer, 'pack/window', 'and what runs at exit tells the name resolved')
-    equal(only(b.event('pack/s', 'BACK'), 'send').peer, 'pack/window', 'as does an exit')
+    equal(only(b.event('pack/s', 'LEAVE'), 'send').peer, 'pack/window', 'and an exit tells the name resolved')
+    equal(only(b.event('pack/s', 'BACK'), 'send').peer, 'pack/window', 'each time')
 
     asked.length = 0
     const failing = only(b.ask('pack/s', 'FAILS', 'me'), 'launch').work

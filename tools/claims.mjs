@@ -233,13 +233,13 @@ export const CLAIMS = [
   },
   {
     id: 'handler.on-exit',
-    says: 'What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once in what is kept and drops it: a move that is taken back has run it, and takes back what it did, with the registration. A `setup` that gives one has a cleanup of its state as long as the state is active. What it is given is a step and does nothing outside the system; what is given back outside is a hold’s `release`, or an effect’s cleanup. What is not a function is refused.',
+    says: 'What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once in what is kept and drops it: a move that is taken back has run it, and takes back what it did, with the registration. A `setup` that gives one has a cleanup of its state as long as the state is active. What it is given is a step and does nothing outside the system; what is given back outside is a hold’s `release`, or an effect’s cleanup. What is not a function is refused. At the door a step is given no `onExit`: what its state does as it is left is its `exit`, and what is undone outside is given by its `effect`. One written does not compile, the compiler saying why, and a step is handed its scope without it.',
     from: 'core-kernel parity, item 5',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
   {
     id: 'handler.no-waiting',
-    says: 'A step’s scope, a handler’s, a `setup`’s and an exit’s, has no `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`: a step does not wait, so nothing in it could use one before the step has left. What waits is work, whose own signal is aborted when what launched it is dropped and when its system closes.',
+    says: 'A step’s scope, a handler’s, an `entered`’s and an exit’s, has no `ask`, `sleep`, `outside`, `defer`, `signal` or `rootSignal`: a step does not wait, so nothing in it could use one before the step has left. What waits is work, whose own signal is aborted when what launched it is dropped and when its system closes.',
     from: 'core-kernel parity, item 15',
     needs: TYPES,
   },
@@ -261,6 +261,18 @@ export const CLAIMS = [
     id: 'path.leaves-then-enters',
     says: 'A move leaves the states its new path does not share, innermost first, then enters the rest, outermost first, on to the state each one with states starts in. Naming a state the path is in or under leaves and enters it again, and a move to no state, or to the root, is refused.',
     from: `${PAPER} §4.2; ${API}, Def keys`,
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'path.setup-changes',
+    says: 'A `setup` runs inside the move that enters its state, once what the state holds, writes and runs is begun and before the states inside it are entered, so what it arms, calls and tells is part of that move and is not halted. It may return a change. One of the fields alone is made at once, so what is entered after it sees it, and a compound state starts in the state its `initial` names from its fields as its `setup` left them. A move is made once the move that entered the state has entered everything, the states inside it and their setups included, the outermost state’s first; one whose state a move made so before it has left is not made, and a trace says so.',
+    from: 'docs/design.md, The forms the door expands',
+    needs: BEHAVIOUR,
+  },
+  {
+    id: 'path.setup-moves-bounded',
+    says: 'Each move a `setup` gives counts against the step’s budget as a handler run does. A move is not halted partway, so the moves its setups give are made whole, up to the budget in one move; a move whose setups would move more times than that is refused, and the handler that made it fails, a defect that names the budget. No state is kept entered with a move its setup gave left unmade. The budget bounds them however deep the kernel is called, and the stack never does.',
+    from: 'docs/design.md, The forms the door expands',
     needs: BEHAVIOUR,
   },
   {
@@ -1072,6 +1084,12 @@ export const CLAIMS = [
     needs: { ...TYPES, exemplar: 2, real: 1 },
   },
   {
+    id: 'door.effect-sends',
+    says: 'An `effect` tells and reports as a handler of its state does: whom it tells is named as a handler names it, resolved in a net, and what it tells and reports is typed as a handler’s is. Each is sent through its state, in a step of its own, as what it raises is handled: one sent once the state is left reaches nobody, and is no defect. What it sends with is the door’s: a state that handles it is refused, and what is sent from outside under it is not it.',
+    from: `${API}, effect`,
+    needs: { ...TYPES, real: 5 },
+  },
+  {
     id: 'door.work-defers',
     says: 'Work is given `defer(fn)`: what it defers runs last first, and once, when the work ends or is dropped, whichever is first, and `defer` gives a way to take it back. A cleanup that throws fails the work, once every other has run; one that throws as the work is dropped, when nothing hears how it ends, is reported as a defect of its state.',
     from: `${API}, work`,
@@ -1079,7 +1097,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.entered-steps',
-    says: '`entered` is a step of its state’s own, run once the step that entered the state has handled what it had. It may change the state’s fields and move. It runs on every entry, and not for a state left before its turn came. `setup` moves nowhere.',
+    says: '`entered` runs as its state is entered, inside the move that enters it, on every entry: it is the contract’s `setup`, and what it gives is a change, which may be an edit of a draft. It gives no function: the compiler refuses one, saying that what is undone as the state is left is given by its `effect`, and one given as it runs fails the step that entered the state. A state has no `setup`: the compiler refuses one, and the door refuses one as the definition is made, each naming `entered` and `effect`.',
     from: `${API}, setup`,
     needs: { ...TYPES, exemplar: 2 },
   },
@@ -1141,13 +1159,13 @@ export const CLAIMS = [
   },
   {
     id: 'graph.runs-read',
-    says: 'A function read where it is written, a handler, an answer and what it awaits, a builder, a `setup`, an `exit`, what a handler gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
+    says: 'A function read where it is written, a handler, an answer and what it awaits, a builder, an `entered`, an `exit`, what an effect gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.complete-names-every-move',
-    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, a `setup`, which the door refuses, read as the `entered` it is, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
     from: GRAPH,
     needs: ANALYSED,
   },
@@ -1159,13 +1177,13 @@ export const CLAIMS = [
   },
   {
     id: 'graph.dead-is-said',
-    says: 'A state nothing can enter, a timer nothing arms and a call nothing calls are each said, once, by what makes them so, and what is dead only because of it is said with it: what a timer’s `expired` does, and what a call’s `args`, `progress` and `done` do, the ask it makes among them. A timer or a call that a step arms or calls and then takes back, by leaving the state that declares it, is not armed or called by it (`step.withdraws-what-it-ends`): an exit’s and what is given `onExit` where the state they run as it is left is that state, is inside it, or is left only by moves that leave it too; and a handler’s where every run leaves it by its own move. A move is made whole, its exits with it; what a step queued is taken only until its budget halts it, so a timer or a call that only what is queued takes back is armed or called, and said as uncertain. Where a complete graph says so, the kernel running the program does not enter the state, arm the timer or launch the call’s work.',
+    says: 'A state nothing can enter, a timer nothing arms and a call nothing calls are each said, once, by what makes them so, and what is dead only because of it is said with it: what a timer’s `expired` does, and what a call’s `args`, `progress` and `done` do, the ask it makes among them. A timer or a call that a step arms or calls and then takes back, by leaving the state that declares it, is not armed or called by it (`step.withdraws-what-it-ends`): an exit’s where the state it runs as it is left is that state, is inside it, or is left only by moves that leave it too; and a handler’s where every run leaves it by its own move. A move is made whole, its exits with it; what a step queued is taken only until its budget halts it, so a timer or a call that only what is queued takes back is armed or called, and said as uncertain. Where a complete graph says so, the kernel running the program does not enter the state, arm the timer or launch the call’s work.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.reaches',
-    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what a handler gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. A call that works out whom it asks asks each target the type of what its function gives allows, a state this one starts by the name it starts it under among them, and one whose function may give what names none, as text that may be any text, asks a target that is not read, which is said as uncertain. An `effect` moves nothing, and what it raises is its state’s own. An arm in an `exit` or in what `onExit` is given, which the kernel refuses, arms nothing. A call of something else is not one of them.',
+    says: 'Who a definition reaches is read from its handlers and its work, an `exit` and what an effect gives `onExit` among them: a tell to a system, to a peer or to a child, an ask that work makes, a `forward`, which asks the same ask of whom it is given, a reload, an arm and a disarm, a call and a cancel, each naming who or what it reaches, and an `entered` among them. A name a net’s `peers` lists is a peer’s, and what `child` gives is the address of a state this one started; a `read` of it reaches nothing. A call that works out whom it asks asks each target the type of what its function gives allows, a state this one starts by the name it starts it under among them, and one whose function may give what names none, as text that may be any text, asks a target that is not read, which is said as uncertain. An `effect` moves nothing: what it raises is its state’s own, whom it tells it reaches, and what it reports is reported, as for a handler of its state. An arm in an `exit`, which the kernel refuses, arms nothing. A call of something else is not one of them.',
     from: GRAPH,
     needs: ANALYSED,
   },

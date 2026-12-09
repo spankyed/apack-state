@@ -3,7 +3,8 @@
 // written as an edit of a draft, a load that asks, and a state another started, reached by the name and key it was
 // started under. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state, stateIn, type Each, type Started, type State } from '../door/index.ts'
+import { state, stateIn, type Each, type Started, type State, type Typed } from '../door/index.ts'
+import type { Refused } from '../door/shadow.ts'
 import type { ChildOf, HandleOf, System } from '../runtime/index.ts'
 import type { BoundTo } from '../package/vue.ts'
 
@@ -55,12 +56,61 @@ export const entering = [
     data: { ready: false, count: 0 },
     initial: 'loading',
     states: {
-      // @ts-expect-error setup moves nowhere: a step that moves as its state is entered is `entered`
-      loading: { setup: () => ({ at: 'empty' }) },
+      // @ts-expect-error a state has no setup: what it does as it is entered is its `entered`
+      loading: { setup: () => undefined },
       shown: { data: { since: given } },
       empty: {},
     },
   }),
+  state<Loading, E>()({
+    data: { ready: false, count: 0 },
+    initial: 'loading',
+    states: {
+      // @ts-expect-error an entered gives no function: what is undone as the state is left is its effect's
+      loading: { entered: () => () => {} },
+      shown: { data: { since: given } },
+      empty: {},
+    },
+  }),
+  state<Loading, E>()({
+    data: { ready: false, count: 0 },
+    initial: 'loading',
+    states: {
+      // @ts-expect-error nor where it gives one on one path alone
+      loading: { entered: ({ data }) => (data.ready ? undefined : () => {}) },
+      shown: { data: { since: given } },
+      empty: {},
+    },
+  }),
+  stateIn<{ here: {}; peers: {}; views: Record<never, never> }>()<{ data: { n: number } }>()({
+    data: { n: 0 },
+    // @ts-expect-error nor in a net
+    entered: () => () => {},
+  }),
+]
+// Where what it gives is `any`, the compiler cannot tell, and it is refused as the step runs
+declare const unread: any
+export const enteringUnread = state<Loading, E>()({
+  data: { ready: false, count: 0 },
+  initial: 'loading',
+  states: {
+    loading: { entered: () => unread },
+    shown: { data: { since: given } },
+    empty: {},
+  },
+})
+// holds: door.entered-steps
+// Each refusal says why, as what the compiler says of it
+type Refusal<T> = T extends Refused<infer W> ? W : 'none'
+declare const watching: ReturnType<typeof state<{ data: { n: number } }, E>>
+type SetupRefused = Refusal<NonNullable<Typed<Loading, '', Loading, E, {}, never>['setup']>>
+type EnteredRefused = Refusal<
+  Parameters<typeof watching<{ data: { n: number }; entered: () => () => void }>>[0]['entered']
+>
+export const enteringSaid = [
+  (): SetupRefused =>
+    'a state has no setup: what it does as it is entered is its entered, and what it holds outside its effect',
+  (): EnteredRefused => 'an entered gives no function: what is undone as the state is left is given by its effect',
 ]
 
 // ---- An effect ----
@@ -112,7 +162,7 @@ export const effects = [
   state<Watching, E, {}, Seen>()({
     data: { topic: 't', seen: 0 },
     // @ts-expect-error a step has no signal: it is over before anything could abort it
-    setup: ({ signal }) => void signal,
+    entered: ({ signal }) => void signal,
   }),
   state<Watching, E, {}, Seen>()({
     data: { topic: 't', seen: 0 },
@@ -646,7 +696,7 @@ export const asking = [
       }),
       asPeer: load({ peer: 'brain' }, 'SURFACE', { args: () => ({ surface: 'notes' }), done: () => {} }),
     }),
-    setup: ({ tell }) => void [tell('shell', { type: 'OPENED', path: '' }), tell('log', { type: 'LINE', line: '' })],
+    entered: ({ tell }) => void [tell('shell', { type: 'OPENED', path: '' }), tell('log', { type: 'LINE', line: '' })],
     answers: (answer) => ({
       OPEN: answer('OPEN', {
         prepare: (_args, { tell, data }) => (tell('shell', { type: 'OPENED', path: data.path }), data.path),
@@ -734,7 +784,7 @@ export const asking = [
   reader({
     data: text,
     // @ts-expect-error a peer told by its name is told what it takes
-    setup: ({ tell }) => void tell('shell', { type: 'OPENED' }),
+    entered: ({ tell }) => void tell('shell', { type: 'OPENED' }),
   }),
   reader({
     data: text,
@@ -1242,5 +1292,46 @@ export const askingPaced = [
       one: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
       many: load('files', 'READ', { each: 'ids', args: (key) => ({ path: key }), done: () => {} }),
     }),
+  }),
+]
+
+// ---- What an effect tells and reports ----
+// holds: door.effect-sends
+
+type Announced = { type: 'ANNOUNCED'; path: string }
+type Announcing = { data: { path: string }; reports: Announced }
+export const effectSends = [
+  // An effect tells whom a handler of its state tells, by the same names, and reports what its shape says it reports
+  reader({
+    data: text,
+    effect: ({ tell, data }) => {
+      tell('shell', { type: 'OPENED', path: data.path })
+      tell({ peer: 'shell' }, { type: 'OPENED', path: data.path })
+      tell('log', { type: 'LINE', line: data.text })
+    },
+  }),
+  state<Announcing>()({
+    data: { path: '' },
+    effect: ({ report, data }) => void report({ type: 'ANNOUNCED', path: data.path }),
+  }),
+  reader({
+    data: text,
+    // @ts-expect-error what it tells a peer is what the peer takes
+    effect: ({ tell }) => void tell('shell', { type: 'OPENED' }),
+  }),
+  reader({
+    data: text,
+    // @ts-expect-error and whom it tells is a name of its net
+    effect: ({ tell }) => void tell('nobody', { type: 'LINE', line: '' }),
+  }),
+  state<Announcing>()({
+    data: { path: '' },
+    // @ts-expect-error what it reports is what its shape says it reports
+    effect: ({ report }) => void report({ type: 'GONE' }),
+  }),
+  state<{ data: { path: string } }>()({
+    data: { path: '' },
+    // @ts-expect-error and one whose shape names nothing reports nothing
+    effect: ({ report }) => void report({ type: 'ANNOUNCED', path: '' }),
   }),
 ]

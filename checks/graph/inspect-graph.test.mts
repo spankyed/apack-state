@@ -8,7 +8,6 @@
 import { deepStrictEqual } from 'node:assert'
 import { join } from 'node:path'
 import type { Config, Def, Input, Kernel, Output, StepLog, Unit } from '../../contract/index.ts'
-import { enteredAt } from '../../door/forms.ts'
 import { host } from '../../exemplars/host.ts'
 import type { StateGraph } from '../../graph/index.ts'
 import { reference } from '../../reference/index.ts'
@@ -29,14 +28,16 @@ interface Move {
 
 /**
  * What a graph calls what a step's log says began a move: an event by its type, an ask by its name answering, and
- * what a declaration heard by its name and what it heard, and the event the door raises for `entered` by that name. The log names the work of an answer `done`, under the ask's
+ * what a declaration heard by its name and what it heard, and a move an `entered` gave as `entered`. The log names the work of an answer `done`, under the ask's
  * name, where the graph reads it as the answer's own; and a hold that was not acquired `acquired`, where the graph
  * reads it as `failed`, which only the input the step began with says.
  */
 const named = (graph: StateGraph, entry: StepLog['handled'][number], input: Input): string => {
   switch (entry.kind) {
     case 'event':
-      return entry.name.startsWith(enteredAt('')) ? 'entered' : entry.name
+      return entry.name
+    case 'setup':
+      return 'entered'
     case 'ask':
       return `${entry.name} (answering)`
     case 'done':
@@ -73,8 +74,9 @@ const withViews = (steps: Array<{ readonly input: Input; readonly outputs: reado
 
 /**
  * Each move the kernel made of each state, in the order it made them, named as `graphs` names what began it. A step
- * says only where it ended, and an `entered` runs in the step that entered its state: so the event the door raises for
- * one, which names the state it was raised for, ends the move before it there, and begins one from there.
+ * says only where it ended, and the move an `entered` gives is made in the step that entered its state, logged by that
+ * state: so it ends the move before it there, and begins one from there. It is logged inside the handler whose move
+ * entered the state, as an exit is, so before that handler, and is read after it.
  */
 const movesOf = (
   steps: ReadonlyArray<{ readonly input: Input; readonly outputs: readonly Output[] }>,
@@ -90,11 +92,19 @@ const movesOf = (
         if (graph === undefined || !changed.moved || changed.at === undefined) continue
         let from = at[ref]
         let since: string[] = []
+        const inOrder: StepLog['handled'][number][] = []
+        let inside: StepLog['handled'][number][] = []
         for (const entry of output.step.handled) {
-          if (entry.ref !== ref || entry.kind === 'start') continue
-          const entered = entry.kind === 'event' && entry.name.startsWith(enteredAt('')) ? entry.name : undefined
-          if (entered !== undefined) {
-            const to = entered.slice(enteredAt('').length)
+          if (entry.ref !== ref) continue
+          if (entry.kind === 'setup') inside.push(entry)
+          else {
+            inOrder.push(...(entry.kind === 'start' ? [] : [entry]), ...inside)
+            inside = []
+          }
+        }
+        for (const entry of inOrder) {
+          if (entry.kind === 'setup') {
+            const to = entry.name
             if (from !== undefined) for (const on of since) made[ref]!.push({ from, on, to })
             from = to
             since = []

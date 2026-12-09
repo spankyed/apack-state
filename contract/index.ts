@@ -534,8 +534,15 @@ export interface Def {
   /** With `states`: the one entered when a move names this state and no further. */
   readonly initial?: string | ((data: Data) => string)
   readonly states?: Readonly<Record<string, Def>>
-  /** Runs when the state is entered, in the step that enters it. It may raise, tell and arm, and changes nothing. */
-  readonly setup?: (scope: StepScope) => void
+  /**
+   * Runs when the state is entered, inside the move that enters it, once what it holds, writes and runs is begun and
+   * before the states inside it are entered, its `initial` read from the fields as it left them. It may raise, tell,
+   * arm and call, and may return a change: one of the fields alone is made at once, and a move once the move that
+   * entered the state has entered everything, the outermost state's first, and not at all where a move made so before
+   * it has left the state. Each such move counts against the step's budget as a handler run does; a move is not
+   * halted partway, and one whose setups would move more times than the budget is refused.
+   */
+  readonly setup?: (scope: StepScope) => Next | void
   /** Runs when the state is left, in the step that leaves it, a stop included. */
   readonly exit?: Exit
   /** Events, by type. */
@@ -767,8 +774,22 @@ export type Input = {
 
 export interface Handled {
   readonly ref: string
-  readonly kind: 'start' | 'stop' | 'event' | 'ask' | 'done' | 'progress' | 'expired' | 'acquired' | 'updated' | 'exit'
-  /** The event's type, the ask's name, or what was declared, an exit's state by its path: never a payload. */
+  readonly kind:
+    | 'start'
+    | 'stop'
+    | 'event'
+    | 'ask'
+    | 'done'
+    | 'progress'
+    | 'expired'
+    | 'acquired'
+    | 'updated'
+    | 'exit'
+    | 'setup'
+  /**
+   * The event's type, the ask's name, or what was declared; an exit's state by its path, and for a move a `setup` gave,
+   * made once the states were entered, that state by its path: never a payload.
+   */
   readonly name: string
   readonly outcome: 'ok' | 'refused' | 'threw'
   /** Where an event a handler raised, told or reported is handled: the place in `handled` of that handler. */
