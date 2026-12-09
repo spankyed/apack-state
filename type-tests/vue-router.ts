@@ -124,4 +124,15 @@ export const refusals = () => {
     // @ts-expect-error a number is not a valid vue-router RouteLocationRaw
     toLocation: () => 42,
   })
+
+  useRouteSync(router, route, bound, {
+    // @ts-expect-error spec callbacks are `this: void`
+    readRoute(this: { readonly x: number }, loc) {
+      return typeof loc.params.id === 'string' ? `${loc.params.id}${this.x}` : null
+    },
+    readState: (v) => v.data.selectedId,
+    equal: (a, b) => a === b,
+    toEvent: () => ({ type: 'OPEN', id: 'x', panel: 'chat' }),
+    toLocation: (id) => (id ? `/threads/${id}` : '/threads'),
+  })
 }

@@ -572,8 +572,8 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   strictEqual(pushes, pushesBeforeMatch)
   strictEqual(replaces, replacesBeforeMatch)
 
-  // 5b. Same-tick convergence (external `setRoute(X)` enqueued before `OPEN(X)` before Vue pre-flush)
-  //     hits `stopRoute` first and emits 0 redundant ROUTE_SYNCED.
+  // 5b. Same-tick convergence (external `setRoute(X)` and `OPEN(X)` before Vue pre-flush):
+  //     Vue flushes `stopState` first (lower watcher ID), skips navigation, and `stopRoute` emits 0 ROUTE_SYNCED.
   const syncedBeforeSameTick = toEventCount
   setRoute({ id: 't-converged', panel: 'diff' })
   send({ type: 'OPEN', id: 't-converged', panel: 'diff' })
@@ -815,6 +815,141 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   setRoute({ id: 't-flat-3', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(flatEvents, 1)
+
+  // 11. Same-`at` data-updating normalization (`notFound -> notFound` with a new `missingId`) and flat-state
+  //     (no `at` field) normalization both replace the invalid URL back to the normalized slice.
+  {
+    const missingAware = state()({
+      data: { selectedId: null, missingId: null },
+      initial: 'list',
+      states: {
+        list: {
+          on: {
+            ROUTE_SYNCED: ({ id }) =>
+              id?.startsWith('missing')
+                ? { at: 'notFound', data: { selectedId: null, missingId: id } }
+                : { at: id ? 'detail' : 'list', data: { selectedId: id, missingId: null } },
+          },
+        },
+        detail: {},
+        notFound: {
+          on: {
+            ROUTE_SYNCED: ({ id }) =>
+              id?.startsWith('missing')
+                ? { at: 'notFound', data: { selectedId: null, missingId: id } }
+                : { at: id ? 'detail' : 'list', data: { selectedId: id, missingId: null } },
+          },
+        },
+      },
+    })
+    setRoute({ id: null, panel: 'chat' })
+    const mh = sys.start('missingAware', missingAware)
+    const mb = vueBinding()
+    const mHost = node('root-missing')
+    const mApp = createApp(
+      defineComponent({
+        setup() {
+          const bound = mb.useState('missingAware')
+          useRouteSync(router, route, bound, {
+            readRoute: (r) => readSingle(r.params.id),
+            readState: (v) => v.data.selectedId,
+            equal: (a, b) => a === b,
+            toEvent: (id) => ({ type: 'ROUTE_SYNCED', id }),
+            toLocation: (id) => ({ id, panel: 'chat' }),
+          })
+          return () => h('div', `${bound.state.value.at}:${bound.state.value.data.missingId ?? 'none'}`)
+        },
+      }),
+    )
+    mb.provide(mApp, sys)
+    mApp.mount(mHost)
+    await flushMicrotasks(sys)
+
+    setRoute({ id: 'missing-1', panel: 'chat' })
+    await flushMicrotasks(sys)
+    strictEqual(shown(mHost), 'notFound:missing-1')
+    deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
+
+    // Second invalid URL while already in `notFound` (same `at`, same slice, new `missingId`) still replaces URL.
+    const replacesBeforeSecond = replaces
+    setRoute({ id: 'missing-2', panel: 'chat' })
+    await flushMicrotasks(sys)
+    strictEqual(shown(mHost), 'notFound:missing-2')
+    deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
+    strictEqual(replaces, replacesBeforeSecond + 1)
+
+    mApp.unmount()
+    await sys.stop(mh)
+
+    // Flat state (no `at` property) normalizing bad route back to `null` while setting an `error` field replaces URL.
+    setRoute({ id: null, panel: 'chat' })
+    const flatNorm = ref({ id: null, error: null })
+    const replacesBeforeFlatNorm = replaces
+    const stopFlatNorm = useRouteSync(
+      router,
+      route,
+      {
+        state: flatNorm,
+        send: (id) => {
+          flatNorm.value = id === 'missing' ? { id: null, error: 'not found' } : { id, error: null }
+        },
+      },
+      {
+        readRoute: (r) => readSingle(r.params.id),
+        readState: (v) => v.id,
+        equal: (a, b) => a === b,
+        toEvent: (id) => id,
+        toLocation: (id) => ({ id, panel: 'chat' }),
+      },
+    )
+    setRoute({ id: 'missing', panel: 'chat' })
+    await flushMicrotasks(sys)
+    deepStrictEqual(flatNorm.value, { id: null, error: 'not found' })
+    deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
+    strictEqual(replaces, replacesBeforeFlatNorm + 1)
+    stopFlatNorm()
+  }
+
+  // 12. Synchronous throw during mount-time `applyRoute` cleans up both watchers so standalone callers never leak.
+  {
+    setRoute({ id: 't-mount-throw', panel: 'chat' })
+    const mountState = ref(null)
+    let toEventCalls = 0
+    let toLocationCalls = 0
+    let caught
+    try {
+      useRouteSync(
+        router,
+        route,
+        {
+          state: mountState,
+          send: () => {},
+        },
+        {
+          readRoute: (r) => readSingle(r.params.id),
+          readState: (v) => v,
+          equal: (a, b) => a === b,
+          toEvent: () => {
+            toEventCalls++
+            throw new Error('mount toEvent boom')
+          },
+          toLocation: (id) => {
+            toLocationCalls++
+            return { id, panel: 'chat' }
+          },
+        },
+      )
+    } catch (error) {
+      caught = error
+    }
+    ok(caught instanceof Error && caught.message === 'mount toEvent boom')
+    strictEqual(toEventCalls, 1)
+    mountState.value = 't-after-mount-throw'
+    setRoute({ id: 't-after-mount-throw-route', panel: 'chat' })
+    await flushMicrotasks(sys)
+    strictEqual(toEventCalls, 1)
+    strictEqual(toLocationCalls, 0)
+  }
 
   strictEqual(subscriptions(), 0)
 })

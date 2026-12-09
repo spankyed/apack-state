@@ -26,33 +26,37 @@ export interface RouteSyncBound<V, E> {
  */
 export interface RouteSyncSpec<V, E, Slice, Route, To> {
   /** Parse the URL-owned slice atomically from the current route. */
-  readRoute(route: NoInfer<Route>): Slice
+  readonly readRoute: (this: void, route: NoInfer<Route>) => Slice
   /** Project the same slice from the state snapshot. */
-  readState(value: NoInfer<V>): Slice
+  readonly readState: (this: void, value: NoInfer<V>) => Slice
   /** Structural equality between two slices (prevents echo loops and duplicate pushes). */
-  equal(a: NoInfer<Slice>, b: NoInfer<Slice>): boolean
+  readonly equal: (this: void, a: NoInfer<Slice>, b: NoInfer<Slice>) => boolean
   /** Build the event that applies a route change into the state. */
-  toEvent(slice: NoInfer<Slice>): E
+  readonly toEvent: (this: void, slice: NoInfer<Slice>) => E
   /**
    * Build the target router location for a state-driven slice change.
    * `route` is the current route, allowing callers to carry forward unmanaged query parameters or hash fragments.
    */
-  toLocation(slice: NoInfer<Slice>, route: NoInfer<Route>): To
+  readonly toLocation: (this: void, slice: NoInfer<Slice>, route: NoInfer<Route>) => To
   /**
    * Choose `'push'` (default for state-driven moves) or `'replace'` (default for same-slice state normalizations,
    * such as `list -> notFound`). `prev` is the current committed route slice.
    */
-  mode?(next: NoInfer<Slice>, prev: NoInfer<Slice>, value: NoInfer<V>): 'push' | 'replace'
+  readonly mode?: (this: void, next: NoInfer<Slice>, prev: NoInfer<Slice>, value: NoInfer<V>) => 'push' | 'replace'
   /** Optional error sink when the active navigation rejects (suppressed after disposal or superseding). */
-  onError?(error: unknown): void
+  readonly onError?: (this: void, error: unknown) => void
 }
-
-const readAt = (value: unknown): unknown =>
-  typeof value === 'object' && value !== null && 'at' in value ? (value as { readonly at?: unknown }).at : undefined
 
 /**
  * Reconciles a reactive route object bidirectionally with a running `@apackdev/state/vue` surface using superseding
  * latest-wins semantics.
+ *
+ * Preconditions:
+ * - Intended for a booted shell state whose `bound.send` commits synchronously into `bound.state.value` (standard on
+ *   window systems without a durability gate), not a late-starting child state that is `undefined` at mount.
+ * - Same-slice normalizations are detected by snapshot reference change (`bound.state.value !== beforeValue`), so a
+ *   state that ignores an event (keeping the same snapshot) never fights the router; a handler that normalizes a bad
+ *   URL back to the previous slice must change `at` or a data field for the URL to be replaced.
  *
  * Returns a `stop()` handle that cancels both watchers and suppresses any subsequent in-flight settlement; when called
  * inside an active Vue effect scope (such as component `setup()`), `stop` is also registered with `onScopeDispose`.
@@ -92,23 +96,26 @@ export function useRouteSync<V, const E, const Slice, Route, const To>(
     if (!spec.equal(current, lastStateSlice)) return
     // No newer state intent: pull state back to the actual route whenever they disagree
     // (covers guard aborts, redirects, redirects back to the current route, cancelled navs, and rejections).
+    // Pass `allowNormalize = false` so a hostile/aborting guard on a normalization replace terminates in 1 step.
     const actual = spec.readRoute(route)
     lastRouteSlice = actual
-    if (!spec.equal(actual, current)) applyRoute(actual, current)
+    if (!spec.equal(actual, current)) applyRoute(actual, current, false)
   }
 
-  const applyRoute = (next: Slice, before: Slice): void => {
-    const beforeAt = readAt(bound.state.value)
+  const applyRoute = (next: Slice, before: Slice, allowNormalize = true): void => {
+    const beforeValue = bound.state.value
     bound.send(spec.toEvent(next))
-    const after = spec.readState(bound.state.value)
+    const afterValue = bound.state.value
+    const after = spec.readState(afterValue)
     // Advance lastStateSlice only when state accepted `next`:
-    // - Ignored/refused/stopped (`after === before` and same `at`): keeps `before` so lastStateSlice is never poisoned.
+    // - Ignored/refused/stopped (`afterValue === beforeValue`): keeps `before` so lastStateSlice is never poisoned.
     // - Normalized to a different slice (`after !== next`, `after !== before`): keeps `before` so the state watcher reconciles the URL.
-    // - Normalized back to the previous slice via a state transition (e.g. `list -> notFound`): reconciles the URL directly.
+    // - Normalized back to `before` while updating state (`afterValue !== beforeValue`, e.g. `list -> notFound`,
+    //   `notFound -> notFound` with a new `missingId`, or a flat state setting an error): reconciles the URL directly.
     if (spec.equal(after, next)) {
       lastStateSlice = after
-    } else if (spec.equal(after, before) && readAt(bound.state.value) !== beforeAt) {
-      void syncToRouter(after, spec.mode?.(after, next, bound.state.value) !== 'push')
+    } else if (allowNormalize && spec.equal(after, before) && afterValue !== beforeValue) {
+      void syncToRouter(after, spec.mode?.(after, next, afterValue) !== 'push')
     }
   }
 
@@ -147,14 +154,23 @@ export function useRouteSync<V, const E, const Slice, Route, const To>(
     },
   )
 
-  // 3. Mount-time self-healing if the component mounted before `router.isReady()` settled.
-  if (!spec.equal(lastRouteSlice, lastStateSlice)) applyRoute(lastRouteSlice, lastStateSlice)
-
   const stop = (): void => {
     active = false
     stopState()
     stopRoute()
   }
+
+  // 3. Mount-time self-healing if the component mounted before `router.isReady()` settled.
+  // Clean up both watchers if mount-time reconciliation throws synchronously (avoids leaks in standalone calls).
+  if (!spec.equal(lastRouteSlice, lastStateSlice)) {
+    try {
+      applyRoute(lastRouteSlice, lastStateSlice)
+    } catch (error) {
+      stop()
+      throw error
+    }
+  }
+
   if (getCurrentScope()) onScopeDispose(stop)
   return stop
 }
