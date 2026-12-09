@@ -473,8 +473,11 @@ export const isStateBuilderCall = (
 
 /** The builders of the package's file: `state<S>()` is called once before the definition, `stateIn<N>()<S>()` twice. */
 const BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'stateIn' }
-/** The builders on `DefinedNet<N>`: `net.state<S>()` is called once before the definition, `net.define(name)<S>()` twice. */
-const NET_BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'define' }
+/** The builders on `DefinedNet<N>`: `net.state`/`net.stateOf` take 1 call before the definition, `net.define(name)` takes 2. */
+const NET_BUILDERS: Readonly<Record<number, ReadonlySet<string>>> = {
+  1: new Set(['state', 'stateOf']),
+  2: new Set(['define']),
+}
 
 /** Extracts the `N` from a `DefinedNet<N>` type via its branded `[DEFINED_NET]` symbol property. */
 const definedNetTypeOf = (env: GraphEnv, type: TS.Type): TS.Type | undefined => {
@@ -484,7 +487,7 @@ const definedNetTypeOf = (env: GraphEnv, type: TS.Type): TS.Type | undefined => 
   return undefined
 }
 
-/** Whether `decl` is the `state` or `define` property of `DefinedNet` in `stateFile` for the given call count. */
+/** Whether `decl` is a builder member on `DefinedNet` or `StateBuilder` (`state.of`) in `stateFile`. */
 const isDefinedNetMember = (
   env: GraphEnv,
   decl: TS.Declaration,
@@ -494,10 +497,11 @@ const isDefinedNetMember = (
   const { ts } = env
   if (decl.getSourceFile() !== stateFile) return false
   if (!ts.isPropertySignature(decl) || !ts.isIdentifier(decl.name)) return false
-  const expected = NET_BUILDERS[callCount]
-  if (!expected || decl.name.text !== expected) return false
   const parent = decl.parent as TS.Node | undefined
-  return Boolean(parent && ts.isInterfaceDeclaration(parent) && parent.name.text === 'DefinedNet')
+  if (!parent || !ts.isInterfaceDeclaration(parent)) return false
+  if (parent.name.text === 'StateBuilder') return callCount === 1 && decl.name.text === 'of'
+  if (parent.name.text === 'DefinedNet') return Boolean(NET_BUILDERS[callCount]?.has(decl.name.text))
+  return false
 }
 
 const isLibraryStateBuilder = (

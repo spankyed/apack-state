@@ -5,7 +5,8 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
-import { answered, prepared, state, stateIn } from '../../door/index.ts'
+import { given as contractGiven } from '../../contract/index.ts'
+import { answered, defineNet, given as doorGiven, prepared, state, stateIn } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -2649,6 +2650,41 @@ for (const [name, kernel] of kernels) {
     equal(await sys.ask(h, 'SAVE', { text: 'de' }), { ok: true, value: { total: 5 } })
     equal(await sys.ask(h, 'DIRECT', { n: 21 }), { ok: true, value: 42 })
     equal(sys.read(h).data.total, 5)
+    equal(defects, [])
+  })
+
+  test(`${name}: typed given<T>() and bare door given work with state.of and net.stateOf`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    equal(doorGiven(), contractGiven, 'calling given() returns the contract given symbol directly')
+    const peerEvents = []
+    const appNet = defineNet({ peers: { git: true } })
+    const counter = state.of()({
+      data: { id: doorGiven(), count: 0 },
+      initial: 'idle',
+      on: {
+        START: () => ({ at: 'active', data: { startedAt: 42 } }),
+        INC: (_ev, { data }) => ({ data: { count: data.count + 1 } }),
+      },
+      states: {
+        idle: {},
+        active: { data: { startedAt: doorGiven } },
+      },
+    })
+    const netChild = appNet.stateOf()({
+      data: { tag: doorGiven() },
+      on: { PING: (_ev, { tell }) => tell('git', { type: 'SYNC' }) },
+    })
+    sys.peer('git', { tell: (_n, ev) => peerEvents.push(ev) })
+    const h = sys.start('c', counter, { id: 'doc-1' })
+    const n = sys.start('n', netChild, { tag: 'v1' })
+    await sys.send(h, { type: 'START' })
+    await sys.send(h, { type: 'INC' })
+    await sys.send(n, { type: 'PING' })
+    await sys.settled()
+    equal(sys.read(h).at, 'active')
+    equal(sys.read(h).data, { id: 'doc-1', count: 1, startedAt: 42 })
+    equal(sys.read(n).data, { tag: 'v1' })
+    equal(peerEvents, [{ type: 'SYNC' }])
     equal(defects, [])
   })
 }
