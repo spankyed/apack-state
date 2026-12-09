@@ -1,19 +1,22 @@
 // `@apackdev/state/vue-router` held to its contract on the clean-room kernel:
-//   1. Real `vue-router` 4 (`createRouter` + `createMemoryHistory` + `useRouter` + `useRoute` + `beforeEach` guards)
-//      proving deep-link startup, atomic multi-field push, unmanaged query/hash preservation via
-//      `toLocation(slice, route)`, `A -> B (slow) -> A` and `A -> B (slow) -> C` cancellation without ghost history
-//      entries, guard aborts/redirects/throws, external navigations, 404 `replace` + Back, and teardown.
+//   1. Real `vue-router` 4 (`createRouter` + `createMemoryHistory` + `useRouter` + `beforeEach` guards) proving
+//      deep-link startup, atomic multi-field push, unmanaged query/hash preservation via `toLocation(slice, route)`,
+//      default `shallowEqual` (omitting `equal`), `A -> B (slow) -> A` and `A -> B (slow) -> C` cancellation without
+//      ghost history entries, guard aborts/redirects/throws, external navigations, 404 `replace` + Back, and teardown.
 //   2. Deterministic race & edge-case checks over a controllable reactive router double: same-tick flush-order races
 //      (A1/A2), duplicate-push prevention, `onError` recovery & `stop()` suppression, sync `toLocation` throw, ignored
-//      `ROUTE_SYNCED` without `lastStateSlice` poisoning, mount-time & same-slice `list -> notFound` normalization (with
-//      explicit and default `mode`), guard-aborted normalization termination, and standalone out-of-scope / primitive /
-//      nullable `bound.state` handling.
+//      `ROUTE_SYNCED` without `lastStateSlice` poisoning, mount-time / same-slice / cross-slice (`detail -> notFound`)
+//      and flat-state normalizations (defaulting to `'replace'`), guard redirect-to-missing normalization, hostile-guard
+//      1-step termination, stale superseded-nav non-interference, mount-time throw cleanup, and standalone/nullable
+//      handles.
+//   3. 500-seed randomized interleaving fuzz verifying bounded navigation counts, quiescent convergence, and zero
+//      post-`stop()` side effects across arbitrary mixes of moves, external routes, slow/failing guards, and locks.
 //
 //   node --test checks/package/vue-router.test.mjs
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { test } from 'node:test'
-import { createRenderer, defineComponent, h, nextTick, reactive, ref } from 'vue'
-import { createMemoryHistory, createRouter, useRoute, useRouter } from 'vue-router'
+import { createRenderer, defineComponent, effectScope, h, nextTick, ref, shallowRef } from 'vue'
+import { createMemoryHistory, createRouter, useRouter } from 'vue-router'
 import { given, state, system } from '../../package/index.ts'
 import { manualClock } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
@@ -177,17 +180,13 @@ test('real vue-router 4: deep-link boot, atomic push, unmanaged query/hash prese
   const Shell = defineComponent({
     setup() {
       const r = useRouter()
-      const current = useRoute()
       const bound = binding.useState('threads')
       send = bound.send
 
-      useRouteSync(r, current, bound, {
-        readRoute: (loc) => ({
-          id: readSingle(loc.params.id),
-          panel: readSingle(loc.query.panel) === 'diff' ? 'diff' : 'chat',
-        }),
+      // Notice zero `useRoute()` and zero `equal` — built-in `shallowEqual` compares `{ id, panel }`.
+      useRouteSync(r, bound, {
+        readRoute: readRealSlice,
         readState: (v) => ({ id: v.data.selectedId, panel: v.data.panel }),
-        equal: equalSlice,
         toEvent: ({ id, panel }) => {
           routeSyncedCount++
           return { type: 'ROUTE_SYNCED', id, panel }
@@ -366,22 +365,22 @@ test('real vue-router 4: deep-link boot, atomic push, unmanaged query/hash prese
   strictEqual(subscriptions(), 0)
 })
 
-test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit races, onError recovery & stop(), sync toLocation throw, locked substate, mount/same-slice normalization, default mode, and standalone/nullable states', async (t) => {
+const makeFakeRouter = (initial = { id: 't-42', panel: 'chat' }) => {
   const readFakeSlice = (r) => ({
     id: readSingle(r.params.id),
     panel: readSingle(r.query.panel) === 'diff' ? 'diff' : 'chat',
   })
-
-  const history = [{ id: 't-42', panel: 'chat' }]
+  const makeLoc = (slice) => ({
+    params: slice.id ? { id: slice.id } : {},
+    query: slice.panel === 'diff' ? { panel: 'diff' } : {},
+  })
+  const history = [initial]
   let index = 0
-  const route = reactive({ params: { id: 't-42' }, query: {} })
+  const currentRoute = shallowRef(makeLoc(initial))
   const setRoute = (slice) => {
-    route.params = slice.id ? { id: slice.id } : {}
-    route.query = slice.panel === 'diff' ? { panel: 'diff' } : {}
+    currentRoute.value = makeLoc(slice)
   }
-
-  let pushes = 0
-  let replaces = 0
+  const counts = { pushes: 0, replaces: 0 }
   let pendingToken = 0
   let nextDecision = { kind: 'allow' }
   let pauseGate
@@ -392,11 +391,10 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     })
     return release
   }
-
   const navigate = async (to, kind) => {
     const token = ++pendingToken
-    if (kind === 'push') pushes++
-    else replaces++
+    if (kind === 'push') counts.pushes++
+    else counts.replaces++
     const decision = nextDecision
     nextDecision = { kind: 'allow' }
     const gate = pauseGate
@@ -407,7 +405,7 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     if (token !== pendingToken) return
     if (decision.kind === 'abort') return
     const target = decision.kind === 'redirect' ? decision.to : to
-    if (equalSlice(target, readFakeSlice(route))) return
+    if (equalSlice(target, readFakeSlice(currentRoute.value))) return
     if (kind === 'push') {
       history.splice(index + 1)
       history.push(target)
@@ -417,8 +415,8 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     }
     setRoute(target)
   }
-
   const router = {
+    currentRoute,
     push: (to) => navigate(to, 'push'),
     replace: (to) => navigate(to, 'replace'),
     back: () => {
@@ -429,9 +427,26 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
       }
     },
   }
+  return {
+    router,
+    history,
+    getIndex: () => index,
+    counts,
+    readFakeSlice,
+    setRoute,
+    pauseNextNav,
+    setNextDecision: (d) => {
+      nextDecision = d
+    },
+  }
+}
+
+test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit races, onError recovery & stop(), sync toLocation throw, locked substate, mount/same-slice/cross-slice normalizations, default mode, shallowEqual arrays, and standalone/nullable states', async (t) => {
+  const fake = makeFakeRouter()
+  const { router, counts, readFakeSlice, setRoute, pauseNextNav, setNextDecision } = fake
 
   const { sys, subscriptions } = makeWatchedSystem(t)
-  const initial = readFakeSlice(route)
+  const initial = readFakeSlice(router.currentRoute.value)
   const handle = sys.start('threads', threadsSurface, { selectedId: initial.id, panel: initial.panel })
   const binding = vueBinding()
   let send
@@ -445,14 +460,13 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     setup() {
       const bound = binding.useState('threads')
       send = bound.send
-      stopSync = useRouteSync(router, route, bound, {
+      stopSync = useRouteSync(router, bound, {
         readRoute: readFakeSlice,
         // Read `revision` so `BUMP_REV` re-evaluates the state watcher with a structurally equal slice.
         readState: (v) => {
           void v.data.revision
           return { id: v.data.selectedId, panel: v.data.panel }
         },
-        equal: equalSlice,
         toEvent: ({ id, panel }) => {
           toEventCount++
           return { type: 'ROUTE_SYNCED', id, panel }
@@ -488,16 +502,16 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   // 1. Unrelated data update (`BUMP_REV`) during idle AND during in-flight navigation never triggers duplicate pushes.
   send({ type: 'BUMP_REV' })
   await flushMicrotasks(sys)
-  strictEqual(pushes, 0)
-  strictEqual(replaces, 0)
+  strictEqual(counts.pushes, 0)
+  strictEqual(counts.replaces, 0)
 
   const releaseIdleCheck = pauseNextNav()
   send({ type: 'OPEN', id: 't-one', panel: 'diff' })
   await nextTick()
-  strictEqual(pushes, 1)
+  strictEqual(counts.pushes, 1)
   send({ type: 'BUMP_REV' })
   await nextTick()
-  strictEqual(pushes, 1)
+  strictEqual(counts.pushes, 1)
   releaseIdleCheck()
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'detail:t-one:diff')
@@ -509,10 +523,10 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   await nextTick()
   releaseA1()
   await Promise.resolve()
-  deepStrictEqual(readFakeSlice(route), { id: 't-a1-b', panel: 'chat' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-a1-b', panel: 'chat' })
   send({ type: 'OPEN', id: 't-a1-c', panel: 'diff' })
   await flushMicrotasks(sys)
-  deepStrictEqual(readFakeSlice(route), { id: 't-a1-c', panel: 'diff' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-a1-c', panel: 'diff' })
   strictEqual(shown(host), 'detail:t-a1-c:diff')
 
   //    Variant A2: `OPEN(C2)` enqueues state watcher, then stale `B2` route commit runs before Vue pre-flush ->
@@ -526,12 +540,12 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   await flushMicrotasks(sys)
   releaseC2()
   await flushMicrotasks(sys)
-  deepStrictEqual(readFakeSlice(route), { id: 't-a2-b', panel: 'chat' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-a2-b', panel: 'chat' })
   strictEqual(shown(host), 'detail:t-a2-b:chat')
 
   // 3. `onError` synchronous recovery send is NOT clobbered by rollback.
   const boom = new Error('chunk failed')
-  nextDecision = { kind: 'throw', error: boom }
+  setNextDecision({ kind: 'throw', error: boom })
   onErrorHook = () => {
     onErrorHook = undefined
     send({ type: 'OPEN', id: 't-fallback', panel: 'diff' })
@@ -540,9 +554,9 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   await flushMicrotasks(sys)
   deepStrictEqual(routeErrors, [boom])
   strictEqual(shown(host), 'detail:t-fallback:diff')
-  deepStrictEqual(readFakeSlice(route), { id: 't-fallback', panel: 'diff' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-fallback', panel: 'diff' })
 
-  // 4. Synchronous throw inside `toLocation` triggers `onError`, rolls state back, and balances `inFlight`.
+  // 4. Synchronous throw inside `toLocation` triggers `onError`, rolls state back, and clears `pendingNav`.
   const locErr = new Error('bad location')
   throwInToLocation = locErr
   const syncedBeforeLocErr = toEventCount
@@ -550,27 +564,27 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   await flushMicrotasks(sys)
   deepStrictEqual(routeErrors, [boom, locErr])
   strictEqual(shown(host), 'detail:t-fallback:diff')
-  deepStrictEqual(readFakeSlice(route), { id: 't-fallback', panel: 'diff' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-fallback', panel: 'diff' })
   strictEqual(toEventCount, syncedBeforeLocErr + 1)
 
   // 5. Ignored `ROUTE_SYNCED` in `locked` substate NEVER poisons `lastStateSlice`;
-  //    and moving state to a slice that ALREADY matches the committed route while idle (`inFlight === 0`)
+  //    and moving state to a slice that ALREADY matches the committed route while idle (`pendingNav === undefined`)
   //    skips both `push` and `replace`.
   send({ type: 'LOCK' })
   await nextTick()
   await router.push({ id: 't-ignored', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'locked:t-fallback:diff')
-  const pushesBeforeMatch = pushes
-  const replacesBeforeMatch = replaces
+  const pushesBeforeMatch = counts.pushes
+  const replacesBeforeMatch = counts.replaces
   send({ type: 'UNLOCK' })
   await nextTick()
   send({ type: 'OPEN', id: 't-ignored', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'detail:t-ignored:chat')
-  deepStrictEqual(readFakeSlice(route), { id: 't-ignored', panel: 'chat' })
-  strictEqual(pushes, pushesBeforeMatch)
-  strictEqual(replaces, replacesBeforeMatch)
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-ignored', panel: 'chat' })
+  strictEqual(counts.pushes, pushesBeforeMatch)
+  strictEqual(counts.replaces, replacesBeforeMatch)
 
   // 5b. Same-tick convergence (external `setRoute(X)` and `OPEN(X)` before Vue pre-flush):
   //     Vue flushes `stopState` first (lower watcher ID), skips navigation, and `stopRoute` emits 0 ROUTE_SYNCED.
@@ -581,17 +595,38 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   strictEqual(shown(host), 'detail:t-converged:diff')
   strictEqual(toEventCount, syncedBeforeSameTick)
 
+  // 5c. External nav superseding a hung slow state nav clears `pendingNav`, so subsequent matching moves never
+  //     emit a spurious `router.replace` while the superseded promise is still unsettled.
+  const releaseHung = pauseNextNav()
+  send({ type: 'OPEN', id: 't-hung', panel: 'chat' })
+  await nextTick()
+  setRoute({ id: 't-ext-override', panel: 'chat' })
+  await flushMicrotasks(sys)
+  strictEqual(shown(host), 'detail:t-ext-override:chat')
+  send({ type: 'LOCK' })
+  await nextTick()
+  setRoute({ id: 't-ext-next', panel: 'chat' })
+  await flushMicrotasks(sys)
+  const replacesBeforeSuperseded = counts.replaces
+  send({ type: 'UNLOCK' })
+  await nextTick()
+  send({ type: 'OPEN', id: 't-ext-next', panel: 'chat' })
+  await flushMicrotasks(sys)
+  strictEqual(counts.replaces, replacesBeforeSuperseded)
+  releaseHung()
+  await flushMicrotasks(sys)
+
   // 6. Post-mount `list -> notFound` normalization (same slice, different `at`) replaces URL cleanly,
   //    and a hostile guard aborting that replace terminates in 1 step with no loop.
   setRoute({ id: null, panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'list:none:chat')
-  const replacesBefore404 = replaces
+  const replacesBefore404 = counts.replaces
   setRoute({ id: 'missing', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'notFound:none:chat')
-  deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
-  strictEqual(replaces, replacesBefore404 + 1)
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
+  strictEqual(counts.replaces, replacesBefore404 + 1)
 
   // Reset to list and abort the normalization replace to prove zero infinite loop.
   setRoute({ id: 't-ok', panel: 'chat' })
@@ -599,19 +634,19 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   setRoute({ id: null, panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'list:none:chat')
-  const replacesBeforeHostile = replaces
-  nextDecision = { kind: 'abort' }
+  const replacesBeforeHostile = counts.replaces
+  setNextDecision({ kind: 'abort' })
   setRoute({ id: 'missing', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'notFound:none:chat')
-  strictEqual(replaces, replacesBeforeHostile + 1)
+  strictEqual(counts.replaces, replacesBeforeHostile + 1)
 
   // 7. `onError` calling `stop()` suppresses post-error rollback (`applyRoute` must NOT fire).
   setRoute({ id: 't-stable', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host), 'detail:t-stable:chat')
   const syncedBeforeStopErr = toEventCount
-  nextDecision = { kind: 'throw', error: new Error('stop inside onError') }
+  setNextDecision({ kind: 'throw', error: new Error('stop inside onError') })
   onErrorHook = () => {
     onErrorHook = undefined
     stopSync()
@@ -634,15 +669,15 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   app2.mount(host2)
   await flushMicrotasks(sys)
   strictEqual(shown(host2), 'notFound:none:chat')
-  deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
   send({ type: 'OPEN', id: 't-42', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host2), 'detail:t-42:chat')
-  deepStrictEqual(readFakeSlice(route), { id: 't-42', panel: 'chat' })
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: 't-42', panel: 'chat' })
 
   const errorsBeforeUnmount = routeErrors.length
   const releaseLate = pauseNextNav()
-  nextDecision = { kind: 'throw', error: new Error('late rejection after unmount') }
+  setNextDecision({ kind: 'throw', error: new Error('late rejection after unmount') })
   send({ type: 'OPEN', id: 't-late', panel: 'chat' })
   await nextTick()
   app2.unmount()
@@ -651,17 +686,18 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   strictEqual(routeErrors.length, errorsBeforeUnmount)
   await sys.stop(handle2)
 
-  // 9. Omitted `mode` option defaults to `'push'` on normal state moves and `'replace'` on same-slice `list -> notFound`.
+  // 9. Omitted `mode` option defaults to `'push'` on normal state moves and `'replace'` on ALL route-driven
+  //    normalizations — both same-slice (`list -> notFound`) AND cross-slice (`detail -> notFound`), as well as a
+  //    state-driven push redirected by a guard to `'missing'`.
   setRoute({ id: null, panel: 'chat' })
   const handle3 = sys.start('threads', threadsSurface, { selectedId: null, panel: 'chat' })
   const DefaultModeShell = defineComponent({
     setup() {
       const bound = binding.useState('threads')
       send = bound.send
-      useRouteSync(router, route, bound, {
+      useRouteSync(router, bound, {
         readRoute: readFakeSlice,
         readState: (v) => ({ id: v.data.selectedId, panel: v.data.panel }),
-        equal: equalSlice,
         toEvent: ({ id, panel }) => ({ type: 'ROUTE_SYNCED', id, panel }),
         toLocation: (slice) => slice,
       })
@@ -674,39 +710,61 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   app3.mount(host3)
   await flushMicrotasks(sys)
 
-  const pushesBeforeDefault = pushes
-  const replacesBeforeDefault = replaces
+  const pushesBeforeDefault = counts.pushes
+  const replacesBeforeDefault = counts.replaces
   setRoute({ id: 'missing', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host3), 'notFound:none')
-  deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
-  strictEqual(pushes, pushesBeforeDefault)
-  strictEqual(replaces, replacesBeforeDefault + 1)
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
+  strictEqual(counts.pushes, pushesBeforeDefault)
+  strictEqual(counts.replaces, replacesBeforeDefault + 1)
 
   send({ type: 'OPEN', id: 't-default-push', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host3), 'detail:t-default-push')
-  strictEqual(pushes, pushesBeforeDefault + 1)
-  strictEqual(replaces, replacesBeforeDefault + 1)
+  strictEqual(counts.pushes, pushesBeforeDefault + 1)
+  strictEqual(counts.replaces, replacesBeforeDefault + 1)
+
+  // Cross-slice route normalization (`detail('t-default-push')` -> `/missing` -> `notFound(null)`) also defaults to `'replace'`!
+  const pushesBeforeCross = counts.pushes
+  const replacesBeforeCross = counts.replaces
+  setRoute({ id: 'missing', panel: 'chat' })
+  await flushMicrotasks(sys)
+  strictEqual(shown(host3), 'notFound:none')
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
+  strictEqual(counts.pushes, pushesBeforeCross)
+  strictEqual(counts.replaces, replacesBeforeCross + 1)
+
+  // Normal push redirected by guard to `'missing'` normalizes to `notFound(null)` and replaces `/missing` with `/threads`!
+  send({ type: 'OPEN', id: 't-before-redir-missing', panel: 'chat' })
+  await flushMicrotasks(sys)
+  const replacesBeforeRedirMissing = counts.replaces
+  setNextDecision({ kind: 'redirect', to: { id: 'missing', panel: 'chat' } })
+  send({ type: 'OPEN', id: 't-will-redir-missing', panel: 'chat' })
+  await flushMicrotasks(sys)
+  strictEqual(shown(host3), 'notFound:none')
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
+  strictEqual(counts.replaces, replacesBeforeRedirMissing + 1)
 
   // Omitted `onError` still rolls state back cleanly when a navigation throws.
-  nextDecision = { kind: 'throw', error: new Error('throw with no onError handler') }
+  send({ type: 'OPEN', id: 't-default-push', panel: 'chat' })
+  await flushMicrotasks(sys)
+  setNextDecision({ kind: 'throw', error: new Error('throw with no onError handler') })
   send({ type: 'OPEN', id: 't-no-onerror', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host3), 'detail:t-default-push')
   app3.unmount()
   await sys.stop(handle3)
 
-  // 9b. Explicit `mode: () => 'push'` on same-slice `list -> notFound` normalization respects `'push'`.
+  // 9b. Explicit `mode: () => 'push'` on route normalization respects `'push'`.
   setRoute({ id: null, panel: 'chat' })
   const handle3b = sys.start('threads', threadsSurface, { selectedId: null, panel: 'chat' })
   const PushNormShell = defineComponent({
     setup() {
       const bound = binding.useState('threads')
-      useRouteSync(router, route, bound, {
+      useRouteSync(router, bound, {
         readRoute: readFakeSlice,
         readState: (v) => ({ id: v.data.selectedId, panel: v.data.panel }),
-        equal: equalSlice,
         toEvent: ({ id, panel }) => ({ type: 'ROUTE_SYNCED', id, panel }),
         toLocation: (slice) => slice,
         mode: () => 'push',
@@ -719,18 +777,18 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   binding.provide(app3b, sys)
   app3b.mount(host3b)
   await flushMicrotasks(sys)
-  const pushesBeforePushNorm = pushes
-  const replacesBeforePushNorm = replaces
+  const pushesBeforePushNorm = counts.pushes
+  const replacesBeforePushNorm = counts.replaces
   setRoute({ id: 'missing', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(shown(host3b), 'notFound:none')
-  strictEqual(pushes, pushesBeforePushNorm + 1)
-  strictEqual(replaces, replacesBeforePushNorm)
+  strictEqual(counts.pushes, pushesBeforePushNorm + 1)
+  strictEqual(counts.replaces, replacesBeforePushNorm)
   app3b.unmount()
   await sys.stop(handle3b)
 
-  // 10. Standalone (out-of-scope) `useRouteSync` handles flat objects, `null`, `undefined`, and primitives cleanly,
-  //     emits zero Vue `onScopeDispose` warnings, and returns a `stop()` handle that detaches both watchers.
+  // 10. Standalone (out-of-scope) `useRouteSync` handles flat objects, arrays (via default `shallowEqual`), `null`,
+  //     `undefined`, and primitives cleanly, emits zero Vue `onScopeDispose` warnings, and returns a `stop()` handle.
   const warnings = []
   const origWarn = console.warn
   console.warn = (...args) => {
@@ -738,13 +796,12 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   }
   const nullableState = ref(null)
   const standaloneEvents = []
-  const pushesBeforeStandalone = pushes
+  const pushesBeforeStandalone = counts.pushes
   setRoute({ id: 't-start', panel: 'chat' })
   let stopNullable
   try {
     stopNullable = useRouteSync(
       router,
-      route,
       {
         state: nullableState,
         send: (id) => {
@@ -755,7 +812,6 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
       {
         readRoute: (r) => readSingle(r.params.id),
         readState: (v) => v ?? null,
-        equal: (a, b) => a === b,
         toEvent: (id) => id,
         toLocation: (id) => ({ id, panel: 'chat' }),
       },
@@ -764,57 +820,68 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     console.warn = origWarn
   }
   strictEqual(warnings.length, 0)
-  // Mount-time sync moved `null -> 't-start'` (exercising `readAt(null)` and `readAt('t-start')`).
   deepStrictEqual(standaloneEvents, ['t-start'])
   strictEqual(nullableState.value, 't-start')
 
-  // Transition `undefined` -> `'t-undef'` exercises `readAt(undefined)`.
   nullableState.value = undefined
   await flushMicrotasks(sys)
-  strictEqual(pushes, pushesBeforeStandalone + 1)
-  deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
+  strictEqual(counts.pushes, pushesBeforeStandalone + 1)
+  deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
 
   setRoute({ id: 't-undef', panel: 'chat' })
   await flushMicrotasks(sys)
   strictEqual(nullableState.value, 't-undef')
 
   stopNullable()
-  const pushesAfterStop = pushes
+  const pushesAfterStop = counts.pushes
   nullableState.value = 't-after-stop-state'
   setRoute({ id: 't-after-stop-route', panel: 'chat' })
   await flushMicrotasks(sys)
-  strictEqual(pushes, pushesAfterStop)
+  strictEqual(counts.pushes, pushesAfterStop)
   strictEqual(standaloneEvents.length, 2)
 
-  // Flat object without `at` also works cleanly outside a Vue scope.
-  const flatState = ref({ slice: { id: 't-after-stop-route', panel: 'chat' } })
-  let flatEvents = 0
-  const stopFlat = useRouteSync(
-    router,
-    route,
+  // Built-in `shallowEqual` handles flat objects with 1-level array fields (e.g. multi-value query params) cleanly.
+  const tagRoute = shallowRef({ tags: ['a', 'b'] })
+  let tagPushes = 0
+  const tagRouter = {
+    currentRoute: tagRoute,
+    push: async (tags) => {
+      tagPushes++
+      tagRoute.value = { tags: [...tags] }
+    },
+    replace: async (tags) => {
+      tagRoute.value = { tags: [...tags] }
+    },
+  }
+  const tagState = ref({ tags: ['a', 'b'], rev: 0 })
+  const stopTags = useRouteSync(
+    tagRouter,
     {
-      state: flatState,
-      send: (s) => {
-        flatEvents++
-        flatState.value = { slice: s }
+      state: tagState,
+      send: (tags) => {
+        tagState.value = { tags, rev: tagState.value.rev + 1 }
       },
     },
     {
-      readRoute: readFakeSlice,
-      readState: (v) => v.slice,
-      equal: equalSlice,
-      toEvent: (s) => s,
-      toLocation: (s) => s,
+      readRoute: (r) => ({ tags: r.tags }),
+      readState: (v) => {
+        void v.rev
+        return { tags: v.tags }
+      },
+      toEvent: ({ tags }) => [...tags],
+      toLocation: ({ tags }) => tags,
     },
   )
-  setRoute({ id: 't-flat-2', panel: 'diff' })
+  // Structurally equal new array reference emits 0 pushes.
+  tagState.value = { tags: ['a', 'b'], rev: 1 }
   await flushMicrotasks(sys)
-  strictEqual(flatEvents, 1)
-  deepStrictEqual(flatState.value.slice, { id: 't-flat-2', panel: 'diff' })
-  stopFlat()
-  setRoute({ id: 't-flat-3', panel: 'chat' })
+  strictEqual(tagPushes, 0)
+  // Different array element emits 1 push.
+  tagState.value = { tags: ['a', 'c'], rev: 2 }
   await flushMicrotasks(sys)
-  strictEqual(flatEvents, 1)
+  strictEqual(tagPushes, 1)
+  deepStrictEqual(tagRoute.value.tags, ['a', 'c'])
+  stopTags()
 
   // 11. Same-`at` data-updating normalization (`notFound -> notFound` with a new `missingId`) and flat-state
   //     (no `at` field) normalization both replace the invalid URL back to the normalized slice.
@@ -850,10 +917,9 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
       defineComponent({
         setup() {
           const bound = mb.useState('missingAware')
-          useRouteSync(router, route, bound, {
+          useRouteSync(router, bound, {
             readRoute: (r) => readSingle(r.params.id),
             readState: (v) => v.data.selectedId,
-            equal: (a, b) => a === b,
             toEvent: (id) => ({ type: 'ROUTE_SYNCED', id }),
             toLocation: (id) => ({ id, panel: 'chat' }),
           })
@@ -868,26 +934,23 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     setRoute({ id: 'missing-1', panel: 'chat' })
     await flushMicrotasks(sys)
     strictEqual(shown(mHost), 'notFound:missing-1')
-    deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
+    deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
 
-    // Second invalid URL while already in `notFound` (same `at`, same slice, new `missingId`) still replaces URL.
-    const replacesBeforeSecond = replaces
+    const replacesBeforeSecond = counts.replaces
     setRoute({ id: 'missing-2', panel: 'chat' })
     await flushMicrotasks(sys)
     strictEqual(shown(mHost), 'notFound:missing-2')
-    deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
-    strictEqual(replaces, replacesBeforeSecond + 1)
+    deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
+    strictEqual(counts.replaces, replacesBeforeSecond + 1)
 
     mApp.unmount()
     await sys.stop(mh)
 
-    // Flat state (no `at` property) normalizing bad route back to `null` while setting an `error` field replaces URL.
     setRoute({ id: null, panel: 'chat' })
     const flatNorm = ref({ id: null, error: null })
-    const replacesBeforeFlatNorm = replaces
+    const replacesBeforeFlatNorm = counts.replaces
     const stopFlatNorm = useRouteSync(
       router,
-      route,
       {
         state: flatNorm,
         send: (id) => {
@@ -897,7 +960,6 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
       {
         readRoute: (r) => readSingle(r.params.id),
         readState: (v) => v.id,
-        equal: (a, b) => a === b,
         toEvent: (id) => id,
         toLocation: (id) => ({ id, panel: 'chat' }),
       },
@@ -905,8 +967,8 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     setRoute({ id: 'missing', panel: 'chat' })
     await flushMicrotasks(sys)
     deepStrictEqual(flatNorm.value, { id: null, error: 'not found' })
-    deepStrictEqual(readFakeSlice(route), { id: null, panel: 'chat' })
-    strictEqual(replaces, replacesBeforeFlatNorm + 1)
+    deepStrictEqual(readFakeSlice(router.currentRoute.value), { id: null, panel: 'chat' })
+    strictEqual(counts.replaces, replacesBeforeFlatNorm + 1)
     stopFlatNorm()
   }
 
@@ -920,7 +982,6 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
     try {
       useRouteSync(
         router,
-        route,
         {
           state: mountState,
           send: () => {},
@@ -928,7 +989,6 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
         {
           readRoute: (r) => readSingle(r.params.id),
           readState: (v) => v,
-          equal: (a, b) => a === b,
           toEvent: () => {
             toEventCalls++
             throw new Error('mount toEvent boom')
@@ -952,4 +1012,129 @@ test('deterministic races: duplicate-push suppression, A1/A2 same-tick commit ra
   }
 
   strictEqual(subscriptions(), 0)
+})
+
+test('interleaving fuzz: 500 seeded random sequences converge with bounded navs and zero post-stop side effects', async (t) => {
+  const mulberry32 = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+  }
+  const ids = [null, 'a', 'b', 'c', 'missing']
+  const panels = ['chat', 'diff']
+
+  const { sys } = makeWatchedSystem(t)
+  const binding = vueBinding()
+
+  for (let seed = 1; seed <= 500; seed++) {
+    const rng = mulberry32(seed)
+    const pick = (xs) => xs[Math.floor(rng() * xs.length)]
+    const initSlice = { id: pick([null, 'a', 'b']), panel: pick(panels) }
+    const fake = makeFakeRouter(initSlice)
+    const { router, counts, readFakeSlice, setRoute, pauseNextNav, setNextDecision } = fake
+
+    const name = `fuzz-${seed}`
+    const hdl = sys.start(name, threadsSurface, { selectedId: initSlice.id, panel: initSlice.panel })
+    const app = createApp({ render: () => null })
+    binding.provide(app, sys)
+    const scope = effectScope()
+    const bound = scope.run(() => app.runWithContext(() => binding.useState(name)))
+
+    let stopped = false
+    let postStopErrors = 0
+    let postStopEvents = 0
+    const pendingReleases = []
+    const stop = scope.run(() =>
+      useRouteSync(router, bound, {
+        readRoute: readFakeSlice,
+        readState: (v) => ({ id: v.data.selectedId, panel: v.data.panel }),
+        toEvent: ({ id, panel }) => {
+          if (stopped) postStopEvents++
+          return { type: 'ROUTE_SYNCED', id, panel }
+        },
+        toLocation: (slice) => slice,
+        onError: () => {
+          if (stopped) postStopErrors++
+        },
+      }),
+    )
+
+    const steps = 4 + Math.floor(rng() * 8)
+    let locked = false
+    let hadLocked = false
+    for (let s = 0; s < steps; s++) {
+      const op = pick(['open', 'open', 'extRoute', 'back', 'bump', 'notFound', 'lock', 'pause', 'release', 'guard'])
+      if (op === 'open') {
+        bound.send({ type: 'OPEN', id: pick(['a', 'b', 'c']), panel: pick(panels) })
+      } else if (op === 'extRoute') {
+        setRoute({ id: pick(ids), panel: pick(panels) })
+      } else if (op === 'back') {
+        router.back()
+      } else if (op === 'bump') {
+        bound.send({ type: 'BUMP_REV' })
+      } else if (op === 'notFound') {
+        bound.send({ type: 'NOT_FOUND' })
+      } else if (op === 'lock') {
+        bound.send({ type: locked ? 'UNLOCK' : 'LOCK' })
+        locked = !locked
+        if (locked) hadLocked = true
+      } else if (op === 'pause') {
+        pendingReleases.push(pauseNextNav())
+      } else if (op === 'release' && pendingReleases.length > 0) {
+        const idx = Math.floor(rng() * pendingReleases.length)
+        pendingReleases.splice(idx, 1)[0]()
+      } else if (op === 'guard') {
+        const g = pick(['abort', 'redirect', 'redirectMissing', 'throw'])
+        if (g === 'abort') {
+          setNextDecision({ kind: 'abort' })
+        } else if (g === 'throw') {
+          setNextDecision({ kind: 'throw', error: new Error('fuzz guard') })
+        } else if (g === 'redirect') {
+          setNextDecision({ kind: 'redirect', to: { id: pick(['a', 'b']), panel: pick(panels) } })
+        } else {
+          setNextDecision({ kind: 'redirect', to: { id: 'missing', panel: 'chat' } })
+        }
+      }
+      if (rng() < 0.5) await nextTick()
+    }
+
+    // Drain every paused guard and settle cleanly.
+    while (pendingReleases.length > 0) pendingReleases.shift()()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    await sys.settled()
+
+    // Bounded navigation count (no infinite echo or normalization loop).
+    ok(
+      counts.pushes + counts.replaces <= steps * 4 + 4,
+      `seed ${seed}: nav count runaway (${counts.pushes}+${counts.replaces})`,
+    )
+
+    // Quiescent convergence: whenever never locked and no hostile guard aborted a `/missing` normalization,
+    // state and route agree once every navigation has settled — even after aborts, redirects, and throws.
+    const rSlice = readFakeSlice(router.currentRoute.value)
+    if (!hadLocked && rSlice.id !== 'missing') {
+      const sSlice = { id: bound.state.value.data.selectedId, panel: bound.state.value.data.panel }
+      deepStrictEqual(sSlice, rSlice, `seed ${seed}: state and route failed to converge`)
+    }
+
+    // Teardown: zero side effects after `stop()`.
+    stopped = true
+    stop()
+    scope.stop()
+    const navsAtStop = counts.pushes + counts.replaces
+    bound.send({ type: 'OPEN', id: 'after-stop', panel: 'diff' })
+    setRoute({ id: 'after-stop-route', panel: 'chat' })
+    await nextTick()
+    await Promise.resolve()
+    strictEqual(counts.pushes + counts.replaces, navsAtStop, `seed ${seed}: nav fired after stop`)
+    strictEqual(postStopErrors, 0, `seed ${seed}: onError fired after stop`)
+    strictEqual(postStopEvents, 0, `seed ${seed}: toEvent fired after stop`)
+
+    await sys.stop(hdl)
+  }
 })

@@ -63,7 +63,7 @@ export const parentOf = <A extends Asks>(kid: State<{}, never, A>) =>
   state()({ starts: (start) => ({ kid: start({ state: kid }) }) })
 `
 const VUE = `
-import { createApp, effectScope, nextTick, reactive } from 'vue'
+import { createApp, effectScope, nextTick, ref } from 'vue'
 import { state, system } from '@apackdev/state'
 import { manualClock } from '@apackdev/state/testing'
 import { vueBinding } from '@apackdev/state/vue'
@@ -76,22 +76,22 @@ const binding = vueBinding()
 binding.provide(app, sys)
 const scope = effectScope()
 const bound = scope.run(() => app.runWithContext(() => binding.useState('counter')))
-const route = reactive({ n: 0 })
+const currentRoute = ref({ n: 0 })
 const router = {
-  push: async (n) => { route.n = n },
-  replace: async (n) => { route.n = n },
+  currentRoute,
+  push: async (n) => { currentRoute.value = { n } },
+  replace: async (n) => { currentRoute.value = { n } },
 }
-scope.run(() => useRouteSync(router, route, bound, {
+scope.run(() => useRouteSync(router, bound, {
   readRoute: (r) => r.n,
   readState: (v) => v.data.n,
-  equal: (a, b) => a === b,
   toEvent: (n) => ({ type: 'SET', n }),
   toLocation: (n) => n,
 }))
 bound.send({ type: 'ADD' })
 await nextTick()
 await sys.settled()
-if (bound.state.value.data.n !== 1 || route.n !== 1) throw new Error('a component did not read or sync what it sent')
+if (bound.state.value.data.n !== 1 || currentRoute.value.n !== 1) throw new Error('a component did not read or sync what it sent')
 scope.stop()
 sys.close()
 `
@@ -110,11 +110,10 @@ const { useState } = vueBinding<{ counter: typeof counter }>()
 export const read = (): number => useState('counter').state.value.data.n
 // @ts-expect-error a name the window does not run
 export const none = () => useState('nobody')
-export const sync = (router: RouteSyncRouter<{ n: number }>, route: { readonly n: number }) =>
-  useRouteSync(router, route, useState('counter'), {
+export const sync = (router: RouteSyncRouter<{ readonly n: number }, { n: number }>) =>
+  useRouteSync(router, useState('counter'), {
     readRoute: (r) => r.n,
     readState: (v) => v.data.n,
-    equal: (a, b) => a === b,
     toEvent: (n) => ({ type: 'SET', n }),
     toLocation: (n) => ({ n }),
   })
