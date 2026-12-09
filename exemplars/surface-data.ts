@@ -41,7 +41,7 @@ export const brain = (rows: (surfaceId: string) => Promise<Rows | undefined>) =>
           if (args.surfaceId === '') throw refuse('unknown-surface', 'which surface is not said', args)
           return args.surfaceId
         },
-        work: async (surfaceId: string, { progress }: { progress: (update: { read: number }) => void }) => {
+        work: async (surfaceId, { progress }) => {
           const found = await rows(surfaceId)
           progress({ read: found?.length ?? 0 })
           return found ?? []
