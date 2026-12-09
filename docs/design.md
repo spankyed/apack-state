@@ -735,6 +735,11 @@ contract's definition back, having checked it. The shape says the fields of each
   ask throws, and the work has failed with what `resolve` said of the first, though it caught it and went on. The kernel
   knows nothing of it: the door hands each handler a copy of its scope that resolves, which costs one object for
   each handler run.
+- **A name is resolved once, wherever it is handed on and whatever its state declares.** `resolve` is given a name as
+  the definition writes it, and what it gives is a name the system knows, which it is not written to be given:
+  `pack/svc` resolved again is `pack/pack/svc`, a peer nothing joins. So the door resolves a name where a handler or
+  its work hands it on and nowhere after, and a `forward`, whose name is resolved as the answer gives it, reaches the
+  kernel as it was made, under every layer of the door a state's calls and timers add (`door.resolved-once`).
 - **A shape may say where a state starts**, as `initial: 'name'`. A move into that state then gives the given fields
   of the state it starts in, and its definition starts there and nowhere a function picks.
   A shape that says one of several names, `initial: 'a' | 'b'`, says none: the definition may start in either, so

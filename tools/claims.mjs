@@ -1114,6 +1114,12 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'door.resolved-once',
+    says: 'In a net each name a definition hands on is resolved once, whatever its state declares: calls, timers for each key, both or neither. A `forward` to a peer, by its name or as `{ peer }`, asks that peer at the name `resolve` gave; one to any other name of the net asks it as `{ root }` at the name `resolve` gave; and so does a forward that what runs when awaited work settles gives. A `tell` and what work asks, of a peer by its name or as `{ peer }`, are handed on the same way, and `resolve` is called once for each name each of them is handed.',
+    from: 'review 6252915042: a forward to a peer, from a state that declares calls or timers for each key, asked `pack/pack/svc`',
+    needs: { exemplar: 2 },
+  },
+  {
     id: 'door.matches',
     says: '`Matches<T, C>` holds a state to a contract both ways: every event the contract names and no other but those it allows, with the same fields; every ask with the same arguments, answer, refusals and progress, and no other; and, where the contract says, what it reports and what it must be given. What does not match is said in a sentence naming each thing that differs, and an ask of either whose arguments are `undefined` or `void` alone in a sentence naming the fix, to declare none. What is no state, a state that takes any event or answers any ask, and a contract of `any` or `never` are each said to be so, and never match. What the states a state starts report is no event of its contract.',
     from: 'legacy type-tests/matches.ts',

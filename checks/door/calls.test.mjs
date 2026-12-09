@@ -103,6 +103,78 @@ for (const [name, kernel] of kernels) {
     )
   })
 
+  test(`${name}: a key handed to a timer that is not for each key fails the handler, whatever the state declares`, () => {
+    const declares = {
+      neither: {},
+      calls: { calls: ({ single }) => ({ go: single({ work: () => 1 }) }) },
+      'timers for each key': { arms: ({ single, each }) => ({ one: single({ after: 1 }), keyed: each({ after: 1 }) }) },
+      both: {
+        calls: ({ single }) => ({ go: single({ work: () => 1 }) }),
+        arms: ({ single, each }) => ({ one: single({ after: 1 }), keyed: each({ after: 1 }) }),
+      },
+    }
+    for (const [declared, more] of Object.entries(declares)) {
+      const timers = state()({
+        data: { n: 0 },
+        arms: ({ single }) => ({ one: single({ after: 1 }) }),
+        ...more,
+        on: {
+          KEY: (_event, { arm }) => (arm('one', 2, 'k'), { data: { n: 1 } }),
+          NONE: (_event, { arm }) => (arm('one', 2), { data: { n: 2 } }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', timers)
+      const keyed = b.event('s', 'KEY')
+      equal(
+        [b.read('s')?.data.n, of(keyed, 'timer').length, of(keyed, 'defect').length],
+        [0, 0, 1],
+        `${declared}: the handler fails, and nothing is armed or changed`,
+      )
+      const none = b.event('s', 'NONE')
+      equal(
+        [b.read('s')?.data.n, of(none, 'timer').map((timer) => timer.after), of(none, 'defect')],
+        [2, [2], []],
+        `${declared}: and one armed with no key is armed`,
+      )
+    }
+  })
+
+  test(`${name}: a key handed to a call that is not for each key fails the handler, whatever else the state declares`, () => {
+    const declares = {
+      'that call alone': {},
+      'a call for each key': {
+        calls: ({ single, each }) => ({ one: single({ work: () => 1 }), keyed: each({ work: () => 1 }) }),
+      },
+      'timers for each key': { arms: ({ each }) => ({ keyed: each({ after: 1 }) }) },
+    }
+    for (const [declared, more] of Object.entries(declares)) {
+      const calling = state()({
+        data: { n: 0 },
+        calls: ({ single }) => ({ one: single({ work: () => 1 }) }),
+        ...more,
+        on: {
+          KEY: (_event, { call }) => (call('one', 1, 'k'), { data: { n: 1 } }),
+          NONE: (_event, { call }) => (call('one', 2), { data: { n: 2 } }),
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', calling)
+      const keyed = b.event('s', 'KEY')
+      equal(
+        [b.read('s')?.data.n, of(keyed, 'launch').length, of(keyed, 'defect').length],
+        [0, 0, 1],
+        `${declared}: the handler fails, and nothing is called or changed`,
+      )
+      const none = b.event('s', 'NONE')
+      equal(
+        [b.read('s')?.data.n, of(none, 'launch').length, of(none, 'defect')],
+        [2, 1, []],
+        `${declared}: and one called with no key is called`,
+      )
+    }
+  })
+
   test(`${name}: what is no table of options, or not where the builder reads it, is handed on to the kernel, which refuses it`, () => {
     const started = []
     for (const [what, build] of [
