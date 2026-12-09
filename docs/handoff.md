@@ -39,11 +39,21 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | 228 | This file, after round 2: pull requests 223 to 227, the gates, what is left | Merged |
 | 229 | The graph reads a step that never returns as making nothing, as it reads a bare refusal, a move into a state that fails as it is entered and the work a `prepare` never hands on, and a draft edit by where its runs go | Merged |
 | 230 | A forward resolves a name once, whatever its state declares: a peer was asked as `pack/pack/svc` where the state declared calls or timers for each key; a key given to a timer or a call not for each key reaches the kernel, which refuses it | Merged |
+| 231 | Door typing: close omitted-`prepare` and omitted-`args` input unsoundness on `answer`, `run`, `write`, `holds` and `loads` builders (`a0a4f71`) | Merged |
+| 232 | `core/value.ts`: skip already verified-frozen subgraphs in `freeze`, keeping exact DFS getter-refusal parity with the reference (`cc659d5`) | Merged |
+| 233 | `door/draft.ts`: lazy copy-on-write drafts with canonical-node identity rewrite (`387c9ec`) | Merged |
+| 234 | `door/index.ts` and `door/draft.ts`: merge `byKind` and `naming` into single-pass `handedOn`; close `holdsProxy` nested-frozen-box canonical-identity gap with 1,000-seed fuzz (`823c698`) | Merged |
+| 235 | `@apackdev/state/vue-router`: bidirectional `useRouteSync` reconciler ported to `master` with 3-arg signature, `shallowEqual` default, single-step normalization guard and 500-seed fuzz (`5e1a62d`, supersedes legacy 175) | Merged |
+| 236 | `host/index.ts` and `door/draft.ts`: bounded `WRITE_CONFLICT` pure step replay (`step.replays-on-conflict` promoted to `HOSTED`, 90-schedule differential + SQLite WAL tests) and Fast Path 2 root self-cycle note | Open (`master`) |
+| 237 | `door/index.ts`, `package/index.ts`, `graph/types.ts`: `defineNet<N>` (`net.define`, `net.state`, `system(net, options)`) with static graph support | Open (`master`) |
+| 238 | `door/` and `graph/`: unified `work` (`cancel?: 'abort' \| 'settle'`), shorthand `holds` (`HoldScope`) and key-less two-phase `answers` | Open (stacked on 237) |
+| 239 | `door/`, `runtime/`, `package/`, `graph/`: callable typed `given<T>()`, `InferShape<T>`, named-key `state.of` / `net.stateOf` and plain aliases `Snapshot`, `Causation`, `AbortSignal` | Open (stacked on 238) |
 
 224 to 227 are the four author-facing changes the owner approved on 2026-12-08 against `master` a557f53; 224 and 226
 depart from `legacy` where the owner said so, and the rows they change say **replaced**.
 
-Each was merged with CI green and no finding from clean-room left open, with these exceptions in how they landed:
+Each merged pull request landed with CI green and no finding from clean-room left open, with these exceptions in how
+earlier ones landed:
 
 - 195 and 198 were not merged on their own. 203 carried their commits, and when it merged at f92cce6, with CI green,
   GitHub marked both merged. 195's last review, at 1d528bf, listed 17 defects: 16 shared with the reference, settled
@@ -57,8 +67,10 @@ Each was merged with CI green and no finding from clean-room left open, with the
   later commit passed the check before it was pushed. The PR merged at f5348ee.
 
 `master` publishes `pkg-<commit>` for each commit from 51a2439 (209), which brought the packages workflow; the merges
-from 191 to 208 have no release. No pull request onto `master` is open; 175 and 188 are onto `legacy`, the old
-kernel's branch.
+from 191 to 208 have no release. `master` is at `5e1a62d` (tag `pkg-5e1a62d25fb81199e20645451036016f9822450e`) with
+231 to 235 merged. Four pull requests are open on the `master` track: 236 and 237 onto `master` (both CI green), with
+238 stacked on 237 and 239 stacked on 238. On `legacy`, 188 merged (`6928877`) and 175 was closed in favor of 235; no
+pull request remains open onto `legacy`.
 
 ## Gates
 
@@ -71,8 +83,8 @@ kernel's branch.
 | 5, the runtime | 341 | 0 |
 | 6, apack moves | 357 | 0 |
 
-`npm run gate -- 1` to `-- 6` each say every need is held, at 229's head with `master` beb1e0c merged. A stage's needs
-are its own and those of the stages before it, so each count includes the one above it.
+`npm run gate -- 1` to `-- 6` each say every need is held at `master` `5e1a62d` (through 235). A stage's needs are its
+own and those of the stages before it, so each count includes the one above it.
 
 Stage 4's differential needs are held by `checks/differential/`: `kernel.test.mjs` holds `core/` to the reference
 input by input, `gate.test.mjs` the two gates, and `host.test.mjs` the simulated host under every order. Each mark
@@ -114,8 +126,9 @@ mutation-tested on a copy.
   `monorepo-worktrees.noindex/state-new-kernel`, branch `session/state-new-kernel`, cut from
   `feat/state-cutover-hardening` (apack's `master` does not use this package yet: pull requests 677 and 719 of the
   monorepo bring it in, and the move sits on 719). The worktree's `package.json` pins `pkg-51a2439`, with a build of
-  210 laid over `node_modules/@apackdev/state/dist` by hand; the pin moves to the `pkg-<commit>` of the `master` this
-  file lands on, which holds everything above, and nothing has moved it yet.
+  210 laid over `node_modules/@apackdev/state/dist` by hand; the pin moves to post-235 `master` (`5e1a62d`, tag
+  `pkg-5e1a62d25fb81199e20645451036016f9822450e`, or the later `master` commit after 236 to 239 land), which holds
+  everything above including `@apackdev/state/vue-router`, and nothing has moved it yet.
   Order: the SDK and the pack generator; then the host, server, renderer and test kit beside the built-in pack's
   features, templates and fixture packs; then the cross-feature specs and one chain run. apack's two pack validators
   (`validate-graphs.ts`, `validate-machine-handlers.ts`) move to `@apackdev/state/graph`.
