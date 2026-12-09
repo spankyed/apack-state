@@ -2503,10 +2503,14 @@ const byKind = (def: Def): Def => {
     const scope = handed[at] as StepScope
     handed[at] = {
       ...scope,
+      // A call for each key is named with its key first; one that is not is handed on as it was called, a key
+      // included, for the kernel to refuse as it would a key given to any call not for each key
       call: (name: string, ...rest: unknown[]) => {
         const box = each.has(name) ? rest.slice(1) : rest
         const input = aimed.has(name) ? { ref: scope.ref, given: box } : box
-        return each.has(name) ? scope.call(name, input, rest[0] as string) : scope.call(name, input)
+        return each.has(name)
+          ? scope.call(name, input, rest[0] as string)
+          : scope.call(name, input, ...(rest.slice(1) as [key?: string]))
       },
       // A timer for each key is named with its key first; one that is not is handed on as it was armed, a key
       // included, for the kernel to refuse as it would where nothing is declared for each key
