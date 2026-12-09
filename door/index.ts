@@ -1136,7 +1136,7 @@ interface Phases<
   Out,
 > {
   /** A step: it may refuse, answer at once, await work instead, or say what the work is given and change its state. */
-  readonly prepare?: (
+  readonly prepare: (
     this: void,
     args: ArgsOf<Q>,
     scope: AnswerScope<R, H, E, I, Q, K>,
@@ -1150,7 +1150,27 @@ interface Phases<
   /** A step of its own, run while the answering state is active. */
   readonly done: (
     this: void,
-    outcome: Outcome<Out>,
+    outcome: Outcome<NoInfer<Out>>,
+    scope: AnswerScope<R, H, E, I, Q, K> & { readonly args: ArgsOf<Q> },
+  ) => Ends<R, H, Q>
+}
+
+interface DirectPhases<
+  R,
+  H extends string,
+  E extends AnyEvent,
+  I extends AnyEvent,
+  Q extends AskShape,
+  K extends string,
+  Out,
+> {
+  readonly prepare?: undefined
+  /** What it reports is for whoever asked, and is what the ask says its progress is. */
+  readonly work: Work<ArgsOf<Q>, Out, ProgressOf<Q>, NetOf<R>>
+  /** A step of its own, run while the answering state is active. */
+  readonly done: (
+    this: void,
+    outcome: Outcome<NoInfer<Out>>,
     scope: AnswerScope<R, H, E, I, Q, K> & { readonly args: ArgsOf<Q> },
   ) => Ends<R, H, Q>
 }
@@ -1165,14 +1185,16 @@ type TwoPhase<
   K extends keyof A & string,
 > = BuiltFor<`answer ${K}`, readonly [R, H, E, I, A[K]]>
 
-type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = <
-  K extends keyof A & string,
-  In = ArgsOf<A[K]>,
-  Out = unknown,
->(
-  name: K,
-  phases: Phases<R, H, E, I, A[K], K, In, Out>,
-) => TwoPhase<R, H, E, A, I, K>
+type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = {
+  <K extends keyof A & string, Out = unknown>(
+    name: K,
+    phases: DirectPhases<R, H, E, I, A[K], K, Out>,
+  ): TwoPhase<R, H, E, A, I, K>
+  <K extends keyof A & string, In = ArgsOf<A[K]>, Out = unknown>(
+    name: K,
+    phases: Phases<R, H, E, I, A[K], K, In, Out>,
+  ): TwoPhase<R, H, E, A, I, K>
+}
 
 type Answerer<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, K extends string> = (
   this: void,
@@ -1213,35 +1235,46 @@ export interface EffectScope<R, H extends string, E extends AnyEvent, I extends 
   readonly defer: (cleanup: () => unknown) => () => void
 }
 
-type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = <In = undefined, Held = unknown>(hold: {
-  /** A part of a step: what it makes of the data is what acquiring is given. */
-  readonly args?: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
+interface HoldOptions<R, H extends string, E extends AnyEvent, I extends AnyEvent, In, Held> {
   /** Work, given also a way for what it holds to report an event to its state. */
   readonly acquire: (
     this: void,
     input: In,
     scope: { readonly signal: Dropped; readonly report: (event: Read<E | I>) => void },
   ) => Held | PromiseLike<Held>
-  readonly release: (this: void, held: Held) => unknown
+  readonly release: (this: void, held: NoInfer<Held>) => unknown
   readonly acquired?: Step<R, H, E, I>
   readonly failed?: (this: void, failure: WorkFailure, scope: Scope<R, H, E, I>) => Next<R, H> | void
-}) => Built<'hold'>
+}
 
-type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run'> = <
-  In = undefined,
-  Out = unknown,
->(
-  own: {
-    /** A part of a step: what it makes of the data is what the work is given. */
-    readonly args?: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
-    /** What it reports is what the shape of its state says its work's progress is. */
-    readonly work: Work<In, Out, Reports<At<R, H>>, NetOf<R>>
-    /** A step for each update the work reports, in the order it reported them and before its `done`. */
-    readonly progress?: (this: void, update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
-  } & (Kind extends 'write'
-    ? { readonly done: (this: void, outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
-    : { readonly done?: (this: void, outcome: Outcome<Out>, scope: Scope<R, H, E, I>) => Next<R, H> | void }),
-) => Built<Kind>
+type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = {
+  <Held = unknown>(hold: HoldOptions<R, H, E, I, undefined, Held> & { readonly args?: undefined }): Built<'hold'>
+  <In = undefined, Held = unknown>(
+    hold: HoldOptions<R, H, E, I, In, Held> & {
+      /** A part of a step: what it makes of the data is what acquiring is given. */
+      readonly args: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
+    },
+  ): Built<'hold'>
+}
+
+type OwnOptions<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run', In, Out> = {
+  /** What it reports is what the shape of its state says its work's progress is. */
+  readonly work: Work<In, Out, Reports<At<R, H>>, NetOf<R>>
+  /** A step for each update the work reports, in the order it reported them and before its `done`. */
+  readonly progress?: (this: void, update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
+} & (Kind extends 'write'
+  ? { readonly done: (this: void, outcome: Outcome<NoInfer<Out>>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
+  : { readonly done?: (this: void, outcome: Outcome<NoInfer<Out>>, scope: Scope<R, H, E, I>) => Next<R, H> | void })
+
+type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run'> = {
+  <Out = unknown>(own: OwnOptions<R, H, E, I, Kind, undefined, Out> & { readonly args?: undefined }): Built<Kind>
+  <In = undefined, Out = unknown>(
+    own: OwnOptions<R, H, E, I, Kind, In, Out> & {
+      /** A part of a step: what it makes of the data is what the work is given. */
+      readonly args: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
+    },
+  ): Built<Kind>
+}
 
 /** What an `args` gives: what is asked for, or `null`, `undefined` or `false` to ask for nothing under that key. */
 type Asked<T> = Settled<T> | null | undefined | false
@@ -1571,6 +1604,21 @@ type Pace<Many> = {
 
 interface OwnLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
   <
+    Out = unknown,
+    P = never,
+    K extends keyof DataAt<R, H> & string = never,
+    Many extends KeysField<DataAt<R, H>> | undefined = undefined,
+    const From extends Nameable<DataAt<R, H>, K, Many> | undefined = Unwritten<K, Many>,
+    Name extends string = string,
+    Done extends Next<R, H> | void = Next<R, H> | void,
+    Reported extends Next<R, H> | void = Next<R, H> | void,
+  >(
+    load: Asking<From, Many> &
+      Load<R, H, E, I, From, Many, undefined, Out, P, Name, undefined, Done, Reported> & {
+        readonly args?: undefined
+      } & Pace<Many>,
+  ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
+  <
     In = undefined,
     Out = unknown,
     P = never,
@@ -1582,7 +1630,10 @@ interface OwnLoads<R, H extends string, E extends AnyEvent, I extends AnyEvent> 
     Done extends Next<R, H> | void = Next<R, H> | void,
     Reported extends Next<R, H> | void = Next<R, H> | void,
   >(
-    load: Asking<From, Many> & Load<R, H, E, I, From, Many, In, Out, P, Name, A, Done, Reported> & Pace<Many>,
+    load: Asking<From, Many> &
+      Load<R, H, E, I, From, Many, In, Out, P, Name, A, Done, Reported> & {
+        readonly args: A & ((this: void, ...given: ArgsGiven<DataAt<R, H>, From, Many>) => Asked<In>)
+      } & Pace<Many>,
   ): Built<[Many] extends [string] ? 'load each' : 'load single'> & WrittenAs<Name>
 }
 

@@ -239,3 +239,44 @@ export const progressless = [
       }),
   }),
 ]
+
+// Without args, run, write and holds pass undefined into work/acquire; done and release cannot widen Out/Held
+// holds: work.value-in-value-out
+export const unargued = [
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    run: (run) =>
+      // @ts-expect-error without args, run work receives undefined, not a number
+      run({ work: async (wrong: number) => wrong + 1 }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    write: (write) =>
+      // @ts-expect-error without args, write work receives undefined, not a number
+      write({ work: async (wrong: number) => wrong + 1, done: () => {} }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    holds: (hold) => ({
+      // @ts-expect-error without args, acquire receives undefined, not a number
+      h: hold({ acquire: (wrong: number) => wrong + 1, release: () => {} }),
+    }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    loads: (load) => ({
+      // @ts-expect-error without args, load work receives undefined, not a number
+      bad: load({ work: async (wrong: number) => wrong + 1, done: () => {} }),
+    }),
+  }),
+  state<{ data: { n: number } }>()({
+    data: { n: 0 },
+    holds: (hold) => ({
+      h: hold({
+        acquire: () => 1,
+        // @ts-expect-error release receives what acquire returned, not a string
+        release: (wrong: string) => void wrong.length,
+      }),
+    }),
+  }),
+]

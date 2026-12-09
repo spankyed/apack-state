@@ -19,7 +19,7 @@ const tab = (write: (path: string, text: string) => void) =>
     answers: (answer) => ({
       SAVE: answer('SAVE', {
         prepare: (args, { data }) => ({ path: data.path, text: args.text }),
-        work: (saving: { path: string; text: string }) => {
+        work: (saving) => {
           write(saving.path, saving.text)
           return { path: saving.path, bytes: saving.text.length }
         },

@@ -469,3 +469,43 @@ export const optionalProgress = [
     }),
   }),
 ]
+
+// Without prepare, work receives the ask's declared args; done cannot widen work's output type
+// holds: answer.typed
+export const directInput = [
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          // @ts-expect-error without prepare, work is handed the ask's args, not a number
+          ADD_LATER: answer('ADD_LATER', {
+            work: async (wrong: number) => wrong + 1,
+            done: () => 'added' as const,
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          ADD_LATER: answer('ADD_LATER', {
+            work: async () => 1,
+            // @ts-expect-error done receives the output of work, not an incompatible outcome
+            done: (outcome: { readonly ok: true; readonly value: string } | { readonly ok: false }) => {
+              void outcome
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+]
