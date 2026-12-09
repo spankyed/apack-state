@@ -131,6 +131,126 @@ test('a draft copies what a kernel reads into and holds the rest as it is', () =
   throws(() => edited({ x: 1 }, (draft) => void delete draft.x), /removed x/)
 })
 
+test('a draft is lazy copy-on-write: untouched subtrees are not copied, reverted edits are empty, and frozen values stay frozen', () => {
+  let untouchedReads = 0
+  const untouched = new Proxy(
+    { a: { b: 1 }, c: [1, 2, 3] },
+    {
+      ownKeys(target) {
+        untouchedReads++
+        return Reflect.ownKeys(target)
+      },
+      getOwnPropertyDescriptor(target, key) {
+        untouchedReads++
+        return Reflect.getOwnPropertyDescriptor(target, key)
+      },
+    },
+  )
+  const data = { count: 0, untouched, nested: { a: 1, keep: { v: 10 } } }
+
+  // No-op edit: untouched subtree is never inspected
+  equal(
+    edited(data, () => {}),
+    {},
+  )
+  equal(untouchedReads, 0, 'no-op edit never walks untouched subtrees')
+
+  // Top-level edit: untouched sibling subtree is never inspected
+  equal(
+    edited(data, (draft) => void (draft.count = 1)),
+    { count: 1 },
+  )
+  equal(untouchedReads, 0, 'top-level edit never walks untouched subtrees')
+
+  // Nested edit shares untouched sibling branch by reference
+  const nested = edited({ nested: { a: 1, keep: data.nested.keep } }, (draft) => void (draft.nested.a = 2))
+  ok(nested.nested.keep === data.nested.keep && nested.nested.a === 2, 'untouched nested branch is shared by reference')
+
+  // Mutation reverted back to original produces no change
+  equal(
+    edited({ nested: { a: 1 } }, (draft) => {
+      draft.nested.a = 2
+      draft.nested.a = 1
+    }),
+    {},
+    'reverted nested edit produces no change',
+  )
+
+  // Assigning a frozen object read from data keeps it frozen inside the edit
+  const frozen = Object.freeze({ x: 1 })
+  throws(
+    () =>
+      edited({ a: { x: 0 }, b: frozen }, (draft) => {
+        draft.a = frozen
+        draft.a.x = 2
+      }),
+    TypeError,
+    'frozen object assigned into draft remains frozen',
+  )
+})
+
+test('a draft propagates cross-edges into cyclic SCCs, unwraps proxies in frozen containers, and handles non-configurable/frozen edits', () => {
+  // Cross-edge into cyclic SCC: a -> c -> a, a -> b -> d (mutated), x -> c
+  const d = { v: 1 }
+  const b = { d }
+  const c = {}
+  const a = { c, b }
+  c.back = a
+  const x = { ref: c }
+  const cyclic = edited({ a, x }, (draft) => void (draft.a.b.d.v = 2))
+  ok('x' in cyclic, 'cross-edge ancestor into cyclic SCC is included in the change')
+  ok(
+    cyclic.x.ref === cyclic.a.c && cyclic.x.ref.back.b.d.v === 2,
+    'cyclic shared identity is preserved across cross-edges',
+  )
+  equal(d.v, 1, 'original cyclic data is untouched')
+
+  // Frozen user container holding a draft proxy unwraps cleanly and does not leak a Proxy
+  const boxed = edited({ a: { n: 1 }, b: null }, (draft) => {
+    draft.b = Object.freeze({ box: draft.a })
+    draft.a.n = 99
+  })
+  ok(
+    boxed.b.box === boxed.a && boxed.b.box.n === 99 && Object.isFrozen(boxed.b),
+    'frozen container unwraps proxy to final copy',
+  )
+  // And the returned value freezes cleanly in the kernel without Proxy invariant errors
+  Object.freeze(boxed.b.box)
+
+  // Non-configurable property definition and Object.freeze(draft.o) do not crash on Proxy invariants
+  equal(
+    edited({ o: { k: 1 } }, (draft) => void Object.defineProperty(draft.o, 'k', { configurable: false, value: 2 })),
+    { o: { k: 2 } },
+    'defineProperty with configurable: false succeeds',
+  )
+  equal(
+    edited({ o: { k: 1 }, p: 2 }, (draft) => void Object.freeze(draft.o)),
+    {},
+    'Object.freeze on unchanged draft produces empty delta',
+  )
+  equal(
+    edited({ o: { k: 1 }, p: 2 }, (draft) => {
+      Object.freeze(draft.o)
+      draft.p = 3
+    }),
+    { p: 3 },
+    'Object.freeze on unchanged draft preserves sibling edit',
+  )
+  equal(
+    edited({ o: { k: 1 } }, (draft) => {
+      draft.o.k = 2
+      Object.freeze(draft.o)
+    }),
+    { o: { k: 2 } },
+    'mutating then freezing a draft produces the change cleanly',
+  )
+  const nestedFrozen = edited({ o: { inner: { v: 1 } } }, (draft) => {
+    Object.freeze(draft.o)
+    draft.o.inner.v = 2
+  })
+  equal(nestedFrozen, { o: { inner: { v: 2 } } }, 'mutating nested child after freezing parent draft works cleanly')
+})
+
 for (const [name, kernel] of kernels) {
   // ---- A load that asks ----
 
