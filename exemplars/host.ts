@@ -1,6 +1,18 @@
 // The least a host does, so that an exemplar runs as it would in apack: it does what each output asks, and hands
 // back what that brings as the next input. One input at a time, a clock moved by hand, and nothing durable.
-import type { AnyEvent, Config, Data, Def, Input, Kernel, Outcome, Output, Unit, Value } from '../contract/index.ts'
+import {
+  targetOf,
+  type AnyEvent,
+  type Config,
+  type Data,
+  type Def,
+  type Input,
+  type Kernel,
+  type Outcome,
+  type Output,
+  type Unit,
+  type Value,
+} from '../contract/index.ts'
 
 type Body = Input extends infer I ? (I extends unknown ? Omit<I, 'at'> : never) : never
 
@@ -23,7 +35,10 @@ export interface Host {
   readonly idle: () => boolean
 }
 
-export const host = (kernel: Kernel, unit?: Unit): Host => {
+/** The peers a host joins: each answers what it is asked with what it gives, and one not here is unavailable. */
+export type Peers = Readonly<Record<string, (name: string, args: unknown) => unknown>>
+
+export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
   let config: Config = kernel.create()
   let now = 0
   let asked = 0
@@ -70,18 +85,30 @@ export const host = (kernel: Kernel, unit?: Unit): Host => {
                   message: `the work of ${output.ref} failed outside its outcome: ${error instanceof Error ? error.message : String(error)}`,
                 }),
               progress: (update) => step({ kind: 'progress', work: output.work, updates: [update] }),
-              ask: (to, name, args, progress) =>
-                new Promise((resolve) => {
-                  // This host joins no other system, so a peer is one nothing asks
-                  if (typeof to !== 'string') {
-                    const message = `${to.peer} is a peer nothing asks`
+              ask: (to, name, args, progress) => {
+                // Read once, as the system's host reads it: a peer first, then a root, each text, or the work fails
+                const target = typeof to === 'string' ? to : targetOf(to)
+                if (target === undefined) {
+                  throw new Error(`work ${output.work}: what it asked is neither a name, a peer nor a root`)
+                }
+                return new Promise((resolve) => {
+                  // A peer this host does not join is one nothing asks
+                  if (typeof target !== 'string' && 'peer' in target) {
+                    const peer = Object.hasOwn(peers, target.peer) ? peers[target.peer] : undefined
+                    if (peer !== undefined) return resolve({ ok: true, value: peer(name, args) })
+                    const message = `${target.peer} is a peer nothing asks`
                     return resolve({ ok: false, failure: { kind: 'unavailable', message } })
                   }
                   const from = `asker ${++asked}`
                   askers.set(from, resolve)
                   if (progress !== undefined) hearing.set(from, progress)
-                  step({ kind: 'ask', to, name, args, from, by: output.work })
-                }),
+                  // A state an input started, asked so, is asked at its address, and answered only if one runs there
+                  if (typeof target !== 'string') {
+                    return step({ kind: 'ask', to: target.root, root: true, name, args, from, by: output.work })
+                  }
+                  step({ kind: 'ask', to: target, name, args, from, by: output.work })
+                })
+              },
             }),
           (value) => ({ kind: 'settled', work: output.work, outcome: { ok: true, value } }),
           (error) => ({ kind: 'settled', work: output.work, outcome: failed(error) }),

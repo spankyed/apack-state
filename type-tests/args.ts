@@ -21,7 +21,6 @@ import {
   type Shape,
   type ShapeOf,
   type Started,
-  type StartedText,
   type State,
 } from '../door/index.ts'
 import { system, type AnyEvent, type Matches, type Options } from '../package/index.ts'
@@ -65,7 +64,7 @@ const data = { ids: [], rev: 0 }
 declare const sys: System
 declare const svc: Handle<{}, never, Svc>
 declare const kid: Started<Shape, never, Svc>
-declare const kidText: StartedText<Shape, never, Svc>
+declare const kidOutside: Started<Shape, never, Svc>
 
 // holds: door.load-asks
 // holds: handler.net-checked
@@ -116,7 +115,7 @@ export const leftOut = [
     loads: (load) => ({
       asked: load({
         work: async (_input, { ask }) => {
-          const bare = await ask(kidText, 'BARE')
+          const bare = await ask(kidOutside, 'BARE')
           return bare.ok ? bare.value : ''
         },
         done: () => {},
@@ -356,8 +355,8 @@ export const refused = [
 // Where the type of what is asked was declared outside a definition, it is refused where it is asked by name
 declare const undefHandle: Handle<{}, never, Undef & Unset & Either>
 declare const undefStarted: Started<Shape, never, Undef>
-declare const unsetText: StartedText<Shape, never, Unset>
-declare const undefText: StartedText<Shape, never, Undef>
+declare const unsetOutside: Started<Shape, never, Unset>
+declare const undefOutside: Started<Shape, never, Undef>
 // holds: handler.net-checked
 export const refusedWhereAsked = [
   // @ts-expect-error by a program
@@ -385,7 +384,7 @@ export const refusedWhereAsked = [
       asked: load({
         work: async (_input, { ask }) => {
           // @ts-expect-error outside a net as well
-          await ask(unsetText, 'UNSET')
+          await ask(unsetOutside, 'UNSET')
           return 1
         },
         done: () => {},
@@ -409,7 +408,7 @@ export const onlyTheName = [
   state<{ data: { n: number } }>()({
     data: { n: 0 },
     loads: (load) => ({
-      x: load({ work: async (_i, { ask }) => (await ask<Undef, 'VOID'>(undefText, voidName)).ok, done: () => {} }),
+      x: load({ work: async (_i, { ask }) => (await ask<Undef, 'VOID'>(undefOutside, voidName)).ok, done: () => {} }),
     }),
   }),
 ]

@@ -124,7 +124,11 @@ for (const [name, kernel] of kernels) {
     const asks = []
     const scope = { signal: { aborted: false }, progress: () => {}, ask: async (to, ask) => (asks.push([to, ask]), OK) }
     return Promise.all([run, page, slow].map((launch) => launch.fn(launch.input, scope))).then(() => {
-      equal(asks, Array(3).fill(['pack/log', 'COUNT']), 'by its own work, a read’s and an answer’s')
+      equal(
+        asks,
+        Array(3).fill([{ root: 'pack/log' }, 'COUNT']),
+        'by its own work, a read’s and an answer’s, as a root',
+      )
       equal(asked, [OK, OK, OK], 'and is given how the ask ended')
     })
   })
@@ -151,7 +155,11 @@ for (const [name, kernel] of kernels) {
     equal(only(b.event('pack/s', 'GO'), 'send'), { kind: 'send', peer: 'pack/window', event: { type: 'FROM', n: 1 } })
     const asks = []
     await launch.fn(launch.input, { signal: {}, progress: () => {}, ask: async (to) => void asks.push(to) })
-    equal([seen, asks], [['object', 'function'], ['pack/log']], 'work is handed all it was given, and asks by the name')
+    equal(
+      [seen, asks],
+      [['object', 'function'], [{ root: 'pack/log' }]],
+      'work is handed all it was given, and asks by the name, as a root',
+    )
   })
 
   test(`${name}: a name that resolve refuses fails its handler, though the handler caught it`, () => {
@@ -305,8 +313,8 @@ for (const [name, kernel] of kernels) {
     equal(await Promise.all(run(['notes', { peer: 'far' }, kid, trapped, ...odd])), Array(9).fill('ended'))
     equal(
       asked.map(([to]) => to),
-      ['pack/notes', { peer: 'pack/far' }, 'pack/s/kid', { peer: 'pack/far' }, ...odd],
-      'a name and a peer’s name are resolved, an address is asked as it is, and the rest is handed on to be refused',
+      [{ root: 'pack/notes' }, { peer: 'pack/far' }, 'pack/s/kid', { peer: 'pack/far' }, ...odd],
+      'a name, as a root, and a peer’s name are resolved, an address is asked as it is, and the rest is handed on to be refused',
     )
     equal(resolved, ['notes', 'far', 'far'], 'resolve is handed the names, and no address')
     equal(asked[1].slice(1), ['GET', 1], 'with the ask and its arguments as they were')
@@ -353,7 +361,7 @@ for (const [name, kernel] of kernels) {
     }
     const all = (each) => Promise.all(each)
     equal(await run(asking(['other/log'], all)), [OK], 'work whose names resolve gives what it gave')
-    equal(asks, ['pack/other/log'], 'having asked a name with a `/` resolved as any is')
+    equal(asks, [{ root: 'pack/other/log' }], 'having asked a name with a `/` resolved as any is, as a root')
     equal(run(asking([], () => 7)), 7, 'and work that gives a value at once gives it at once')
 
     /** How work ended: what it gave, or what it failed with, thrown as it was called or once it had settled. */
@@ -370,7 +378,7 @@ for (const [name, kernel] of kernels) {
       'work that caught a refused name has failed, with the first refused',
     )
     equal(went, ['caught "Bad Name" is not a ref', 'caught "worse" is not a ref'], 'each ask of one threw')
-    equal(asks, ['pack/other/log', 'pack/log', 'pack/log'], 'and nobody was asked it')
+    equal(asks, [{ root: 'pack/other/log' }, { root: 'pack/log' }, { root: 'pack/log' }], 'and nobody was asked it')
     // Work that asks the name only once it has awaited something has failed when it settles
     const hooked = define({
       data: {},
@@ -540,7 +548,7 @@ for (const [name, kernel] of kernels) {
     }
 
     const [first, value] = await run(b.ask('pack/s', 'AWAIT', 'me'))
-    equal([asked, value], [['pack/notes'], { ok: true, value: 3 }], 'what it awaits asks the name resolved')
+    equal([asked, value], [[{ root: 'pack/notes' }], { ok: true, value: 3 }], 'what it awaits asks the name resolved')
     const then = b.settle(first, { ok: true, value: 3 })
     equal(only(then, 'send').peer, 'pack/window', 'and what runs when it settles tells the name resolved')
     await run(then)
@@ -549,7 +557,11 @@ for (const [name, kernel] of kernels) {
     asked.length = 0
     resolved.length = 0
     const [forwarded] = await run(b.ask('pack/s', 'FORWARD', 'me'))
-    equal([asked, resolved], [['pack/notes'], ['notes']], 'a forward asks the name resolved, and resolves it once')
+    equal(
+      [asked, resolved],
+      [[{ root: 'pack/notes' }], ['notes']],
+      'a forward asks the name resolved, as a root, and resolves it once',
+    )
     equal(only(b.settle(forwarded, { ok: true, value: { ok: true, value: 3 } }), 'answer').outcome, {
       ok: true,
       value: 3,
@@ -573,16 +585,16 @@ for (const [name, kernel] of kernels) {
     const failed = b.settle(failing, { ok: false, failure: { kind: 'failed', message: 'no' } })
     equal(only(failed, 'send').peer, 'pack/window', 'what runs when awaited work fails tells the name resolved')
     await run(failed)
-    equal(asked, ['pack/notes'], 'and what it awaits in turn asks it')
+    equal(asked, [{ root: 'pack/notes' }], 'and what it awaits in turn asks it')
 
     asked.length = 0
     await run(b.ask('pack/s', 'BESIDE', 'me'))
-    equal(asked, ['pack/notes'], 'what an answer awaits beside a change asks the name resolved')
+    equal(asked, [{ root: 'pack/notes' }], 'what an answer awaits beside a change asks the name resolved')
 
     asked.length = 0
     const two = only(b.ask('pack/s', 'TWO', 'me'), 'launch').work
     await run(b.settle(two, { ok: true, value: 1 }))
-    equal(asked, ['pack/notes'], 'as does what a two-phase answer’s done awaits')
+    equal(asked, [{ root: 'pack/notes' }], 'as does what a two-phase answer’s done awaits')
   })
 
   test(`${name}: a definition given no resolve tells the names it wrote`, () => {
@@ -601,5 +613,49 @@ for (const [name, kernel] of kernels) {
     b.event('s', 'KID')
     equal(b.read('s/kid')?.data.told, 1, 'and a state it started by the address child gave')
     equal(gave, [{ started: 's/kid' }], 'which is the value a net’s types say it is')
+  })
+
+  test(`${name}: a definition with no net is given what child gives as one in a net is, and reaches the child by it`, async () => {
+    const kid = state()({
+      data: { told: 0 },
+      on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) },
+      answers: { GET: () => 1 },
+    })
+    const gave = []
+    const read = []
+    const asked = []
+    const plain = state()({
+      data: { keys: ['a/b'] },
+      starts: (start) => ({ kid: start({ state: kid }), each: start({ each: 'keys', state: kid }) }),
+      calls: ({ single }) => ({
+        get: single({ work: (_input, { ask }) => ask(gave[0], 'GET', {}), done: () => undefined }),
+      }),
+      on: {
+        GIVE: (_event, { child }) => void gave.push(child('kid'), child('each', 'a/b')),
+        TELL: (_event, { tell }) => gave.forEach((address) => tell(address, { type: 'ANY' })),
+        READ: (_event, { read: reading }) => void read.push(...gave.map((address) => reading(address)?.data.told)),
+        ASK: (_event, { call }) => call('get'),
+        // The text it holds is the address it spells, as any text is with no net
+        TEXT: (_event, { tell }) => tell(gave[0].started, { type: 'ANY' }),
+      },
+      answers: { FORWARD: (_args, { forward, child }) => forward(child('kid')) },
+    })
+    const b = bench(kernel)
+    b.start('s', plain)
+    b.event('s', 'GIVE')
+    equal(
+      [gave, gave.every((address) => Object.isFrozen(address))],
+      [[{ started: 's/kid' }, { started: 's/each/a%2Fb' }], true],
+      'what child gives says the address, frozen, and is no text',
+    )
+    b.event('s', 'TELL')
+    b.event('s', 'TEXT')
+    b.event('s', 'READ')
+    equal(read, [2, 1], 'each is told and read by it, and the text it holds tells the same state')
+    const work = only(b.event('s', 'ASK'), 'launch')
+    await work.fn(work.input, { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), OK) })
+    const forward = only(b.ask('s', 'FORWARD', 'me'), 'launch')
+    await forward.fn(forward.input, { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), OK) })
+    equal(asked, ['s/kid', 's/kid'], 'and work asks it, and a forward to it asks it, by its address')
   })
 }

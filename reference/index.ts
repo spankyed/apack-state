@@ -39,6 +39,7 @@ import {
   type Outcome,
   type Output,
   type Peer,
+  type Root,
   type Pending,
   Refusal,
   type Sent,
@@ -184,6 +185,8 @@ type Item =
       readonly cause?: Cause | undefined
       /** The origin of the input it came in. */
       readonly origin?: unknown
+      /** Told as a `Root`: taken only by a state an input started. */
+      readonly root?: true
     }
   | {
       readonly kind: 'ask'
@@ -195,6 +198,8 @@ type Item =
       /** The asks the work that made this one answers at the end of. Empty where no work asked. */
       readonly chain: readonly string[]
       readonly origin?: unknown
+      /** Asked as a `Root`: answered only by a state an input started. */
+      readonly root?: true
     }
 
 /**
@@ -1459,17 +1464,18 @@ function within<T>(
       said(event)
       w.queue.push({ ref, item: saying(event, true) })
     }),
-    tell: held((to: string | Peer, event) => {
+    tell: held((to: string | Peer | Root, event) => {
       alive()
       said(event)
       if (typeof to === 'string') {
         w.queue.push({ ref: to, item: saying(event, false) })
         return
       }
-      // Read once: what is told is a state by its address or a peer by its name, and each is text
-      const peer: unknown = to === null || typeof to !== 'object' ? undefined : (to as { peer?: unknown }).peer
-      if (typeof peer !== 'string') throw new Error(`${where}: what it told is neither an address nor a peer`)
-      w.out.push({ kind: 'send', peer, event })
+      // Read once: what is told is a state by its address or as a root, or a peer by its name, and each is text
+      const target = targetOf(to)
+      if (target === undefined) throw new Error(`${where}: what it told is neither an address, a peer nor a root`)
+      if ('peer' in target) return void w.out.push({ kind: 'send', peer: target.peer, event })
+      w.queue.push({ ref: target.root, item: { ...saying(event, false), root: true } })
     }),
     arm: held((name, ms, key) => {
       alive()
@@ -1542,15 +1548,14 @@ function within<T>(
       alive()
       return new Refusal(kind, message, data)
     },
-    forward: held((to: string | Peer) => {
+    forward: held((to: string | Peer | Root) => {
       alive()
       const asked = must(purpose.asked)
-      // Read once: what is asked is a state by its address or a peer by its name, and each is text
-      const peer: unknown = to === null || typeof to !== 'object' ? undefined : (to as { peer?: unknown }).peer
-      if (typeof to !== 'string' && typeof peer !== 'string')
-        throw new Error(`${where}: what it forwards to is neither an address nor a peer`)
-      freeze(to)
-      return forwarding(to, asked.name, asked.args)
+      // Read once: what is asked is a state by its address or as a root, or a peer by its name, and each is text
+      const target = typeof to === 'string' ? to : targetOf(to)
+      if (target === undefined)
+        throw new Error(`${where}: what it forwards to is neither an address, a peer nor a root`)
+      return forwarding(target, asked.name, asked.args)
     }),
     awaits,
   }
@@ -1570,6 +1575,19 @@ const told = (w: Working, item: Item): { cause?: number; origin?: unknown } => (
     : {}),
   ...(item.origin === undefined ? {} : { origin: item.origin }),
 })
+
+/**
+ * What a handler told or forwarded to that is no address, read once: a peer by its name, read first, or a state an
+ * input started by its address, each text. What is neither is nothing.
+ */
+const targetOf = (to: unknown): Peer | Root | undefined => {
+  if (to === null || typeof to !== 'object') return undefined
+  const peer: unknown = (to as { peer?: unknown }).peer
+  if (typeof peer === 'string') return Object.freeze({ peer })
+  if (peer !== undefined) return undefined
+  const root: unknown = (to as { root?: unknown }).root
+  return typeof root === 'string' ? Object.freeze({ root }) : undefined
+}
 
 const originOf = (input: { readonly origin?: unknown }): { origin?: unknown } =>
   input.origin === undefined ? {} : { origin: input.origin }
@@ -1808,6 +1826,10 @@ const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): 
     w.out.push({ kind: 'trace', about: 'ignored', line: `${queued.ref}: nothing runs there to take ${String(type)}` })
     return
   }
+  if (item.root === true && r.starter !== undefined) {
+    const line = `${queued.ref} was told ${type} as a state an input started, and ${r.starter} started it`
+    return defect(w, `${line}, so it was not taken`, { ref: queued.ref })
+  }
   if (item.hold !== undefined && !reporting(w, item.hold)) {
     w.out.push({
       kind: 'trace',
@@ -1837,6 +1859,10 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
   const r = w.cfg.running[queued.ref]
   if (r === undefined)
     return answer(w, item.from, failure('unavailable', `nothing runs at ${queued.ref} to answer ${item.name}`))
+  if (item.root === true && r.starter !== undefined) {
+    const line = `${queued.ref} was asked ${item.name} as a state an input started, and ${r.starter} started it`
+    return answer(w, item.from, failure('unavailable', line))
+  }
   const defs = defsOn(r.def, r.path)
   for (let depth = defs.length - 1; depth >= 0; depth--) {
     const def = must(defs[depth])
@@ -2724,6 +2750,7 @@ const ask = (w: Working, input: Input & { kind: 'ask' }): void => {
       by: input.by,
       chain,
       ...originOf(input),
+      ...(input.root === true ? { root: true as const } : {}),
     },
   })
 }
@@ -2886,7 +2913,7 @@ const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => 
   drain: { owner: text },
   view: { follow: count },
   event: { to: text },
-  ask: { to: text, name: text, from: text },
+  ask: { to: text, name: text, from: text, root: (value: unknown) => value === undefined || value === true },
   progress: { work: count, updates: Array.isArray },
   'asker-gone': { from: text },
   settled: { work: count },

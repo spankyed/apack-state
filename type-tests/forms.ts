@@ -337,8 +337,8 @@ export const children = [
     }),
     on: {
       GO: (_event, { child }) => {
-        const many: string = child('kids', 'a')
-        const one: string = child('one')
+        const many: Started = child('kids', 'a')
+        const one: Started = child('one')
         void [many, one]
       },
     },

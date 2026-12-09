@@ -238,7 +238,7 @@ export const awaiting: readonly Case[] = [
       equal(
         [answersTo(wrong, 'c')[0]?.ok, of(wrong, 'launch').length, logOf(wrong)?.handled[0]?.outcome],
         [false, 0, 'threw'],
-        'what is neither an address nor a peer is refused',
+        'what is neither an address, a peer nor a root is refused',
       )
     },
   },

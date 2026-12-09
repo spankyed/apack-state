@@ -94,7 +94,7 @@ const late = () => {
 }
 
 /**
- * Whom a handler tells that is neither an address nor a peer, or a peer only as first read, each made anew where it is
+ * Whom a handler tells that is neither an address, a peer nor a root, or a peer only as first read, each made anew where it is
  * told so that each kernel meets its own. A program names one by its place, since what it holds would not survive
  * the copy each kernel is handed.
  */
@@ -106,6 +106,8 @@ const NOBODY = [
   () => [],
   () => ({ peer: 5 }),
   () => ({ started: 's' }),
+  () => ({ root: 5 }),
+  () => ({ peer: 5, root: 's' }),
   () => Object.assign(() => {}, { peer: 'window' }),
   () => {
     let named = 0
@@ -834,8 +836,21 @@ const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overridi
 const AWAITS = ['awaits', 'awaits', 'awaits then', 'awaits bare', 'awaits failed', 'forward', 'forward']
 // The work every forward launches, by which a launch is known to be one
 const FORWARD = forwarding('s', 'GET', undefined).work
-// Whom an answer is forwarded to: a state, one under it, a peer, and by its place what is neither
-const FORWARDS = ['s', '1', 's/kid/k1', 's/solo', 'nope', { peer: 'window' }, 0, 2, 6]
+// Whom an answer is forwarded to: a state, one under it, a peer, a root, and by its place what is neither
+// holds: handle.root-is-a-root
+const FORWARDS = [
+  's',
+  '1',
+  's/kid/k1',
+  's/solo',
+  'nope',
+  { peer: 'window' },
+  { root: 's' },
+  { root: 's/kid/k1' },
+  0,
+  2,
+  6,
+]
 // Where a handler reads, from its own address: itself, under it, above it, beside it, and what is no address
 const READS = [
   '',
@@ -1102,11 +1117,13 @@ function drawProgram(rng, depth, shape) {
     else if (roll < 0.4) {
       const to = rng.chance(0.2)
         ? { peer: 'window' }
-        : rng.chance(0.15)
-          ? rng.pick(UNDER)[0]
-          : rng.chance(0.06)
-            ? rng.below(NOBODY.length)
-            : rng.pick(REFS)
+        : rng.chance(0.12)
+          ? { root: rng.chance(0.5) ? rng.pick(REFS) : rng.pick(UNDER)[0] }
+          : rng.chance(0.15)
+            ? rng.pick(UNDER)[0]
+            : rng.chance(0.06)
+              ? rng.below(NOBODY.length)
+              : rng.pick(REFS)
       ops.push(['tell', to, drawEvent(rng, depth, undefined)])
     } else if (roll < 0.64) ops.push(['arm', rng.pick(TIMERS), rng.pick(WAITS)])
     else if (roll < 0.76) ops.push(['disarm', rng.pick(TIMERS)])
@@ -1241,6 +1258,8 @@ const drawInput = (rng, flight, index) => {
       args: drawTold(rng, shapeAt(to)),
     }
     if (rng.chance(0.15)) ask.origin = rng.pick(ORIGINS)()
+    // holds: handle.root-is-a-root
+    if (rng.chance(0.15)) ask.root = rng.chance(0.9) ? true : rng.pick([false, 'yes', 1, null])
     // Now and then work asks: mostly work that is on its way, and often the last launched, which is likely the
     // work of an answer, so that asks nest under the asks that work answers
     if (rng.chance(0.4)) {

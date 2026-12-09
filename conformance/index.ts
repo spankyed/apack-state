@@ -21,6 +21,7 @@ import { postpone } from './postpone.ts'
 import { progress } from './progress.ts'
 import { reconcile } from './reconcile.ts'
 import { refusals } from './refusals.ts'
+import { roots } from './roots.ts'
 import { unbound } from './unbound.ts'
 import { step } from './step.ts'
 import { timers } from './timers.ts'
@@ -52,4 +53,5 @@ export const cases: readonly Case[] = [
   ...awaiting,
   ...kept,
   ...log,
+  ...roots,
 ]
