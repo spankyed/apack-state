@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The kernel in eight balanced shards (cut between inner functions so no loop or block straddles a boundary),
+        # The kernel in thirteen balanced shards (cut between inner functions so no loop or block straddles a boundary),
         # the last to its end however long it grows, src/inspect.ts in its own shard, and every other file of src/ in
         # one: a file added to src/ is mutated without being named here.
         include:
@@ -104,8 +104,18 @@ jobs:
             part: 'src/kernel.ts:2436-2597'
           - id: kernel-2598-2848
             part: 'src/kernel.ts:2598-2848'
-          - id: kernel-2849-99999
-            part: 'src/kernel.ts:2849-99999'
+          - id: kernel-2849-3357
+            part: 'src/kernel.ts:2849-3357'
+          - id: kernel-3358-3600
+            part: 'src/kernel.ts:3358-3600'
+          - id: kernel-3601-3943
+            part: 'src/kernel.ts:3601-3943'
+          - id: kernel-3944-4311
+            part: 'src/kernel.ts:3944-4311'
+          - id: kernel-4312-4630
+            part: 'src/kernel.ts:4312-4630'
+          - id: kernel-4631-99999
+            part: 'src/kernel.ts:4631-99999'
           - id: inspect
             part: 'src/inspect.ts'
           - id: other
@@ -199,7 +209,7 @@ jobs:
           path: reports
       - name: Listed, and still surviving
         run: |
-          test "$(ls reports/*/mutation.json | wc -l)" -eq 10 || { echo 'A job left no report, so the list cannot be checked'; exit 1; }
+          test "$(ls reports/*/mutation.json | wc -l)" -eq 15 || { echo 'A job left no report, so the list cannot be checked'; exit 1; }
           node scripts/mutants.mjs --all "$GITHUB_STEP_SUMMARY" reports/*/mutation.json
 
   # The analyser's lines a pull request adds or rewrites, dealt out whole to eight shards
