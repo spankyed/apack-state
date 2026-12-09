@@ -131,6 +131,473 @@ test('a draft copies what a kernel reads into and holds the rest as it is', () =
   throws(() => edited({ x: 1 }, (draft) => void delete draft.x), /removed x/)
 })
 
+test('a draft is lazy copy-on-write: untouched subtrees are not copied, reverted edits are empty, and frozen values stay frozen', () => {
+  let untouchedReads = 0
+  const untouched = new Proxy(
+    { a: { b: 1 }, c: [1, 2, 3] },
+    {
+      ownKeys(target) {
+        untouchedReads++
+        return Reflect.ownKeys(target)
+      },
+      getOwnPropertyDescriptor(target, key) {
+        untouchedReads++
+        return Reflect.getOwnPropertyDescriptor(target, key)
+      },
+    },
+  )
+  const data = { count: 0, untouched, nested: { a: 1, keep: { v: 10 } } }
+
+  // No-op edit: untouched subtree is never inspected
+  equal(
+    edited(data, () => {}),
+    {},
+  )
+  equal(untouchedReads, 0, 'no-op edit never walks untouched subtrees')
+
+  // Top-level edit: untouched sibling subtree is never inspected
+  equal(
+    edited(data, (draft) => void (draft.count = 1)),
+    { count: 1 },
+  )
+  equal(untouchedReads, 0, 'top-level edit never walks untouched subtrees')
+
+  // Nested edit shares untouched sibling branch by reference
+  const nested = edited({ nested: { a: 1, keep: data.nested.keep } }, (draft) => void (draft.nested.a = 2))
+  ok(nested.nested.keep === data.nested.keep && nested.nested.a === 2, 'untouched nested branch is shared by reference')
+
+  // Mutation reverted back to original produces no change
+  equal(
+    edited({ nested: { a: 1 } }, (draft) => {
+      draft.nested.a = 2
+      draft.nested.a = 1
+    }),
+    {},
+    'reverted nested edit produces no change',
+  )
+
+  // Assigning a frozen object read from data keeps it frozen inside the edit
+  const frozen = Object.freeze({ x: 1 })
+  throws(
+    () =>
+      edited({ a: { x: 0 }, b: frozen }, (draft) => {
+        draft.a = frozen
+        draft.a.x = 2
+      }),
+    TypeError,
+    'frozen object assigned into draft remains frozen',
+  )
+})
+
+test('a draft propagates cross-edges into cyclic SCCs, unwraps proxies in frozen containers, and handles non-configurable/frozen edits', () => {
+  // Cross-edge into cyclic SCC: a -> c -> a, a -> b -> d (mutated), x -> c
+  const d = { v: 1 }
+  const b = { d }
+  const c = {}
+  const a = { c, b }
+  c.back = a
+  const x = { ref: c }
+  const cyclic = edited({ a, x }, (draft) => void (draft.a.b.d.v = 2))
+  ok('x' in cyclic, 'cross-edge ancestor into cyclic SCC is included in the change')
+  ok(
+    cyclic.x.ref === cyclic.a.c && cyclic.x.ref.back.b.d.v === 2,
+    'cyclic shared identity is preserved across cross-edges',
+  )
+  equal(d.v, 1, 'original cyclic data is untouched')
+
+  // Frozen user container holding a draft proxy unwraps cleanly and does not leak a Proxy
+  const boxed = edited({ a: { n: 1 }, b: null }, (draft) => {
+    draft.b = Object.freeze({ box: draft.a })
+    draft.a.n = 99
+  })
+  ok(
+    boxed.b.box === boxed.a && boxed.b.box.n === 99 && Object.isFrozen(boxed.b),
+    'frozen container unwraps proxy to final copy',
+  )
+  // And the returned value freezes cleanly in the kernel without Proxy invariant errors
+  Object.freeze(boxed.b.box)
+
+  // Non-configurable property definition and Object.freeze(draft.o) do not crash on Proxy invariants
+  equal(
+    edited({ o: { k: 1 } }, (draft) => void Object.defineProperty(draft.o, 'k', { configurable: false, value: 2 })),
+    { o: { k: 2 } },
+    'defineProperty with configurable: false succeeds',
+  )
+  equal(
+    edited({ o: { k: 1 }, p: 2 }, (draft) => void Object.freeze(draft.o)),
+    {},
+    'Object.freeze on unchanged draft produces empty delta',
+  )
+  equal(
+    edited({ o: { k: 1 }, p: 2 }, (draft) => {
+      Object.freeze(draft.o)
+      draft.p = 3
+    }),
+    { p: 3 },
+    'Object.freeze on unchanged draft preserves sibling edit',
+  )
+  equal(
+    edited({ o: { k: 1 } }, (draft) => {
+      draft.o.k = 2
+      Object.freeze(draft.o)
+    }),
+    { o: { k: 2 } },
+    'mutating then freezing a draft produces the change cleanly',
+  )
+  const nestedFrozen = edited({ o: { inner: { v: 1 } } }, (draft) => {
+    Object.freeze(draft.o)
+    draft.o.inner.v = 2
+  })
+  equal(nestedFrozen, { o: { inner: { v: 2 } } }, 'mutating nested child after freezing parent draft works cleanly')
+
+  // Freezing the root draft preserves cyclic sharing
+  {
+    const A = {}
+    const L = [A]
+    A.f0 = L
+    const r = edited({ r0: A, r1: L }, (d) => {
+      d.r0.z = 1
+      Object.freeze(d)
+    })
+    ok(r.r0.f0[0] === r.r0 && r.r1 === r.r0.f0 && r.r0.z === 1, 'freezing root draft does not split a cycle')
+  }
+
+  // Assigning a draft into itself inside a cycle preserves self identity
+  {
+    const A = {}
+    const B = { f0: A }
+    A.f0 = B
+    const r = edited({ r0: A }, (d) => {
+      d.r0.n = d.r0
+    })
+    ok(r.r0.n === r.r0 && r.r0.f0.f0 === r.r0, 'assigning a draft into itself inside a cycle does not split identity')
+  }
+
+  // Frozen box holding the root draft + freezing a shared child preserves identity across both aliases
+  {
+    const A = { n: 1 }
+    const r = edited({ r0: A, r1: A }, (d) => {
+      d.r1.z = Object.freeze({ box: d })
+      Object.freeze(d.r0)
+    })
+    ok(
+      r.r0 === r.r1 && r.r0.z.box.r0 === r.r0 && r.r0.z.box.r1 === r.r0,
+      'frozen box holding root keeps shared identity',
+    )
+  }
+})
+
+test('differential fuzz: lazy draft matches eager canonical oracle across 500 seeded cyclic/shared graphs', () => {
+  const isPlain = (v) => {
+    if (typeof v !== 'object' || v === null) return false
+    const p = Object.getPrototypeOf(v)
+    return p === null || p === Object.prototype || Array.isArray(v)
+  }
+  const emptyLike = (of) => {
+    if (!Array.isArray(of)) return Object.create(Object.getPrototypeOf(of))
+    const e = []
+    e.length = of.length
+    return e
+  }
+  const eagerOracle = (data, edit) => {
+    const copies = new Map([[data, emptyLike(data)]])
+    const q = [data]
+    for (let n = q.pop(); n !== undefined; n = q.pop()) {
+      const c = copies.get(n)
+      for (const k of Reflect.ownKeys(n)) {
+        if (Array.isArray(n) && k === 'length') continue
+        const d = Reflect.getOwnPropertyDescriptor(n, k)
+        if (!d || !('value' in d)) throw new TypeError('getter')
+        if (isPlain(d.value) && !copies.has(d.value)) {
+          copies.set(d.value, emptyLike(d.value))
+          q.push(d.value)
+        }
+        Object.defineProperty(c, k, {
+          value: isPlain(d.value) ? copies.get(d.value) : d.value,
+          writable: true,
+          enumerable: d.enumerable,
+          configurable: true,
+        })
+      }
+    }
+    const draft = copies.get(data)
+    if (edit(draft) !== undefined) throw new TypeError('gives nothing back')
+    const origOf = new Map([...copies].map(([o, c]) => [c, o]))
+    const same = new Map()
+    const holdsSame = (c, o) => {
+      if (Object.getPrototypeOf(c) !== Object.getPrototypeOf(o)) return false
+      if (Array.isArray(c) && c.length !== o.length) return false
+      const kc = Reflect.ownKeys(c).filter((k) => !(Array.isArray(c) && k === 'length'))
+      const ko = Reflect.ownKeys(o).filter((k) => !(Array.isArray(o) && k === 'length'))
+      if (kc.length !== ko.length) return false
+      for (const k of ko) {
+        const do_ = Reflect.getOwnPropertyDescriptor(o, k)
+        const dc = Reflect.getOwnPropertyDescriptor(c, k)
+        if (!dc || !('value' in dc) || dc.enumerable !== do_.enumerable) return false
+        if (Object.is(dc.value, do_.value)) continue
+        if (origOf.get(dc.value) !== do_.value || same.get(dc.value) === false) return false
+      }
+      return true
+    }
+    const holders = new Map()
+    for (const c of copies.values()) {
+      same.set(c, true)
+      for (const k of Reflect.ownKeys(c)) {
+        const v = Reflect.getOwnPropertyDescriptor(c, k)?.value
+        if (!origOf.has(v)) continue
+        const s = holders.get(v) ?? new Set()
+        holders.set(v, s)
+        s.add(c)
+      }
+    }
+    const left = [...copies.values()]
+    for (let c = left.pop(); c !== undefined; c = left.pop()) {
+      if (same.get(c) === false || holdsSame(c, origOf.get(c))) continue
+      same.set(c, false)
+      for (const h of holders.get(c) ?? []) if (same.get(h) === true) left.push(h)
+    }
+    const mapNode = new Map()
+    for (const c of copies.values()) if (same.get(c) === true) mapNode.set(c, origOf.get(c))
+    const seen = new Set([draft])
+    const all = [draft]
+    for (let i = 0; i < all.length; i++) {
+      const n = all[i]
+      for (const k of Reflect.ownKeys(n)) {
+        if (Array.isArray(n) && k === 'length') continue
+        const v = Reflect.getOwnPropertyDescriptor(n, k)?.value
+        if (isPlain(v) && !seen.has(v) && !mapNode.has(v)) {
+          seen.add(v)
+          all.push(v)
+        }
+      }
+    }
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const n of all) {
+        if (mapNode.has(n) || Object.isExtensible(n)) continue
+        for (const k of Reflect.ownKeys(n)) {
+          if (Array.isArray(n) && k === 'length') continue
+          const v = Reflect.getOwnPropertyDescriptor(n, k)?.value
+          if (mapNode.has(v)) {
+            mapNode.set(n, emptyLike(n))
+            grew = true
+            break
+          }
+        }
+      }
+    }
+    const resolve = (v) => mapNode.get(v) ?? v
+    for (const n of all) {
+      if (mapNode.has(n)) {
+        const dst = mapNode.get(n)
+        if (dst !== origOf.get(n)) {
+          for (const k of Reflect.ownKeys(n)) {
+            if (Array.isArray(n) && k === 'length') continue
+            const d = Reflect.getOwnPropertyDescriptor(n, k)
+            if (d && 'value' in d) Object.defineProperty(dst, k, { ...d, value: resolve(d.value) })
+          }
+          if (Object.isFrozen(n)) Object.freeze(dst)
+        }
+      } else {
+        for (const k of Reflect.ownKeys(n)) {
+          if (Array.isArray(n) && k === 'length') continue
+          const d = Reflect.getOwnPropertyDescriptor(n, k)
+          if (d && 'value' in d && mapNode.has(d.value)) {
+            if (d.writable) n[k] = resolve(d.value)
+            else Object.defineProperty(n, k, { ...d, value: resolve(d.value) })
+          }
+        }
+      }
+    }
+    const finalRoot = resolve(draft)
+    const changed = {}
+    const before = new Map(Reflect.ownKeys(data).map((k) => [k, data[k]]))
+    for (const k of before.keys()) if (!Object.hasOwn(finalRoot, k)) throw new TypeError('removed')
+    for (const k of Object.keys(finalRoot)) {
+      if (!before.has(k) || !Object.is(before.get(k), finalRoot[k])) changed[k] = finalRoot[k]
+    }
+    return changed
+  }
+  const mulberry32 = (seed) => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const isomorphic = (a, b, origA, origB) => {
+    const ab = new Map()
+    const ba = new Map()
+    const iA = new Map(origA.map((o, i) => [o, i]))
+    const iB = new Map(origB.map((o, i) => [o, i]))
+    const stack = [[a, b, 'root']]
+    while (stack.length > 0) {
+      const [x, y, path] = stack.pop()
+      if (typeof x !== typeof y) return `${path}: typeof`
+      if (x === null || typeof x !== 'object') {
+        if (!Object.is(x, y)) return `${path}: value`
+        continue
+      }
+      if (!isPlain(x) || !isPlain(y)) {
+        if (x !== y) return `${path}: opaque`
+        continue
+      }
+      if (iA.get(x) !== iB.get(y)) return `${path}: orig sharing`
+      if (ab.has(x)) {
+        if (ab.get(x) !== y) return `${path}: sharing x`
+        continue
+      }
+      if (ba.has(y)) return `${path}: sharing y`
+      ab.set(x, y)
+      ba.set(y, x)
+      if (Array.isArray(x) !== Array.isArray(y) || Object.getPrototypeOf(x) !== Object.getPrototypeOf(y)) {
+        return `${path}: shape`
+      }
+      if (Array.isArray(x) && x.length !== y.length) return `${path}: length`
+      const kx = Reflect.ownKeys(x)
+        .filter((k) => !(Array.isArray(x) && k === 'length'))
+        .sort((u, v) => String(u).localeCompare(String(v)))
+      const ky = Reflect.ownKeys(y)
+        .filter((k) => !(Array.isArray(y) && k === 'length'))
+        .sort((u, v) => String(u).localeCompare(String(v)))
+      if (kx.length !== ky.length) return `${path}: keys`
+      for (let i = 0; i < kx.length; i++) {
+        if (kx[i] !== ky[i]) return `${path}: key name`
+        const dx = Reflect.getOwnPropertyDescriptor(x, kx[i])
+        const dy = Reflect.getOwnPropertyDescriptor(y, ky[i])
+        if (dx.enumerable !== dy.enumerable) return `${path}.${String(kx[i])}: enumerable`
+        stack.push([dx.value, dy.value, `${path}.${String(kx[i])}`])
+      }
+    }
+    return null
+  }
+  const makeWorld = (seed) => {
+    const rng = mulberry32(seed)
+    const pick = (arr) => arr[Math.floor(rng() * arr.length)]
+    const nodeCount = 2 + Math.floor(rng() * 6)
+    const nodes = Array.from({ length: nodeCount }, () => {
+      const k = rng()
+      return k < 0.3 ? [] : k < 0.45 ? Object.create(null) : {}
+    })
+    for (const n of nodes) {
+      const edges = 1 + Math.floor(rng() * 3)
+      for (let e = 0; e < edges; e++) {
+        const val = rng() < 0.65 ? pick(nodes) : rng() < 0.5 ? Math.floor(rng() * 5) : `s${Math.floor(rng() * 3)}`
+        if (Array.isArray(n)) n[e] = val
+        else if (rng() < 0.1)
+          Object.defineProperty(n, `f${e}`, { value: val, enumerable: false, writable: true, configurable: true })
+        else n[`f${e}`] = val
+      }
+    }
+    const root = {}
+    const rootKeys = 1 + Math.floor(rng() * 4)
+    for (let i = 0; i < rootKeys; i++) root[`r${i}`] = rng() < 0.85 ? pick(nodes) : Math.floor(rng() * 4)
+    const ops = Array.from({ length: 1 + Math.floor(rng() * 6) }, () => ({
+      kind: pick([
+        'setPrim',
+        'setAlias',
+        'setFresh',
+        'setFrozenBox',
+        'push',
+        'deleteNested',
+        'freeze',
+        'defineProp',
+        'revert',
+      ]),
+      targetPath: Array.from({ length: Math.floor(rng() * 3) }, (_, p) =>
+        p === 0 ? `r${Math.floor(rng() * rootKeys)}` : pick(['f0', 'f1', '0', '1']),
+      ),
+      srcPath: Array.from({ length: Math.floor(rng() * 3) }, (_, p) =>
+        p === 0 ? `r${Math.floor(rng() * rootKeys)}` : pick(['f0', 'f1', '0', '1']),
+      ),
+      key: pick(['f0', 'f1', 'z', 'n']),
+      val: Math.floor(rng() * 10),
+    }))
+    return { root, nodes: [root, ...nodes], ops }
+  }
+  const atPath = (root, path) => {
+    let cur = root
+    for (const k of path) {
+      if (cur === null || typeof cur !== 'object' || !isPlain(cur)) return undefined
+      cur = cur[k]
+    }
+    return cur !== null && typeof cur === 'object' && isPlain(cur) ? cur : undefined
+  }
+  const applyOps = (ops) => (draft) => {
+    for (const op of ops) {
+      const target = atPath(draft, op.targetPath)
+      if (target === undefined) continue
+      const src = atPath(draft, op.srcPath)
+      try {
+        switch (op.kind) {
+          case 'setPrim':
+            if (!Array.isArray(target)) target[op.key] = op.val
+            else target[0] = op.val
+            break
+          case 'setAlias':
+            if (src !== undefined) {
+              if (!Array.isArray(target)) target[op.key] = src
+              else target[0] = src
+            }
+            break
+          case 'setFresh':
+            if (!Array.isArray(target)) target[op.key] = { fresh: op.val, ref: src ?? null }
+            break
+          case 'setFrozenBox':
+            if (!Array.isArray(target)) target[op.key] = Object.freeze({ box: src ?? draft })
+            break
+          case 'push':
+            if (Array.isArray(target)) target.push(src ?? op.val)
+            break
+          case 'deleteNested':
+            if (target !== draft && !Array.isArray(target)) delete target[op.key]
+            break
+          case 'freeze':
+            Object.freeze(target)
+            break
+          case 'defineProp':
+            if (!Array.isArray(target) && Object.isExtensible(target)) {
+              Object.defineProperty(target, op.key, {
+                value: op.val,
+                enumerable: false,
+                writable: true,
+                configurable: true,
+              })
+            }
+            break
+          case 'revert':
+            if (!Array.isArray(target) && Object.hasOwn(target, op.key)) {
+              const old = target[op.key]
+              target[op.key] = '__tmp__'
+              target[op.key] = old
+            }
+            break
+        }
+      } catch {}
+    }
+  }
+  for (let seed = 1; seed <= 500; seed++) {
+    const wA = makeWorld(seed)
+    const wB = makeWorld(seed)
+    let rA, eA, rB, eB
+    try {
+      rA = edited(wA.root, applyOps(wA.ops))
+    } catch (e) {
+      eA = e
+    }
+    try {
+      rB = eagerOracle(wB.root, applyOps(wB.ops))
+    } catch (e) {
+      eB = e
+    }
+    equal(Boolean(eA), Boolean(eB), `seed ${seed}: throw parity`)
+    if (!eA) {
+      const diff = isomorphic(rA, rB, wA.nodes, wB.nodes)
+      equal(diff, null, `seed ${seed}: ${diff}`)
+    }
+  }
+})
+
 for (const [name, kernel] of kernels) {
   // ---- A load that asks ----
 
