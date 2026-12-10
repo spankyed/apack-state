@@ -94,18 +94,35 @@ const isPlainObject = (value: object): boolean => {
   return proto === Object.prototype || proto === null
 }
 
+const isPlainArray = (value: object): value is unknown[] =>
+  Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype
+
+/** Resolves a mirror proxy (or Vue `readonly`/`shallowReadonly` wrapper over one) to its frozen kernel object without invoking getters. */
+const rawOf = (value: object): object | undefined => {
+  let cur: object = value
+  for (let depth = 0; depth < 8; depth++) {
+    const direct = mirrorRaw.get(cur)
+    if (direct !== undefined) return direct()
+    if (Object.getOwnPropertyDescriptor(cur, '__v_raw') !== undefined) return undefined
+    const next: unknown = (cur as { readonly __v_raw?: unknown }).__v_raw
+    if (next === null || typeof next !== 'object' || next === cur) return undefined
+    cur = next
+  }
+  return undefined
+}
+
 /** Iterative cycle-safe check for whether an event payload contains any mirror proxy (never invokes getters). */
 const hasMirror = (root: unknown): boolean => {
   if (root === null || typeof root !== 'object') return false
-  if (mirrorRaw.has(root)) return true
+  if (rawOf(root) !== undefined) return true
   const seen = new Set<object>()
   const stack: object[] = [root]
   while (stack.length > 0) {
     const cur = stack.pop()!
     if (seen.has(cur)) continue
     seen.add(cur)
-    if (mirrorRaw.has(cur)) return true
-    if (!Array.isArray(cur) && !isPlainObject(cur)) continue
+    if (rawOf(cur) !== undefined) return true
+    if (!isPlainArray(cur) && !isPlainObject(cur)) continue
     for (const key of Reflect.ownKeys(cur)) {
       const desc = Object.getOwnPropertyDescriptor(cur, key)
       if (desc === undefined || !('value' in desc)) continue
@@ -128,13 +145,13 @@ const unwrap = (root: unknown): unknown => {
 
   const mapped = (value: unknown): unknown => {
     if (value === null || typeof value !== 'object') return value
-    const getRaw = mirrorRaw.get(value)
-    if (getRaw !== undefined) return getRaw()
+    const raw = rawOf(value)
+    if (raw !== undefined) return raw
     const existing = copies.get(value)
     if (existing !== undefined) return existing
-    if (!Array.isArray(value) && !isPlainObject(value)) return value
+    if (!isPlainArray(value) && !isPlainObject(value)) return value
     let dst: object
-    if (Array.isArray(value)) {
+    if (isPlainArray(value)) {
       const arr: unknown[] = []
       arr.length = value.length
       dst = arr
@@ -150,7 +167,7 @@ const unwrap = (root: unknown): unknown => {
   for (let i = 0; i < queue.length; i++) {
     const src = queue[i]!
     const dst = copies.get(src)!
-    const isArr = Array.isArray(src)
+    const isArr = isPlainArray(src)
     for (const key of Reflect.ownKeys(src)) {
       if (isArr && key === 'length') continue
       const desc = Object.getOwnPropertyDescriptor(src, key)
@@ -259,6 +276,7 @@ const makeTracked = (
       return Reflect.ownKeys(getObj())
     },
     getOwnPropertyDescriptor: (_, prop) => {
+      if (!hasOf(prop)) return undefined
       const v = readProp(prop)
       return v !== MISSING ? { configurable: true, enumerable: true, writable: false, value: v } : undefined
     },

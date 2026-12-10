@@ -16,7 +16,9 @@ import {
   isReactive,
   nextTick,
   reactive,
+  readonly,
   ref,
+  shallowReadonly,
   toRaw,
   watch,
   watchEffect,
@@ -363,6 +365,8 @@ test('a binding tracks at, substate fields, pending work and armed timers indepe
   const seenAt = []
   const seenExtra = []
   const seenHasExtra = []
+  const seenHasOwnExtra = []
+  const seenHasOwnArmedK1 = []
   const seenKeys = []
   const seenNote = []
   const seenPendingOne = []
@@ -378,6 +382,8 @@ test('a binding tracks at, substate fields, pending work and armed timers indepe
       watchEffect(() => void seenAt.push(b.state.value.at), { flush: 'sync' })
       watchEffect(() => void seenExtra.push(b.state.value.data.extra), { flush: 'sync' })
       watchEffect(() => void seenHasExtra.push('extra' in b.state.value.data), { flush: 'sync' })
+      watchEffect(() => void seenHasOwnExtra.push(Object.hasOwn(b.state.value.data, 'extra')), { flush: 'sync' })
+      watchEffect(() => void seenHasOwnArmedK1.push(Object.hasOwn(b.state.value.armed.byKey, 'k1')), { flush: 'sync' })
       watchEffect(() => void seenKeys.push(Object.keys(b.state.value.data)), { flush: 'sync' })
       watchEffect(() => void seenNote.push(b.state.value.data.note), { flush: 'sync' })
       watchEffect(() => void seenPendingOne.push(b.state.value.pending.one), { flush: 'sync' })
@@ -429,6 +435,7 @@ test('a binding tracks at, substate fields, pending work and armed timers indepe
   equal(seenAt, ['idle', 'busy'])
   equal(seenExtra, [undefined, 'yes'])
   equal(seenHasExtra, [false, true], '`in` reactively observed added substate field')
+  equal(seenHasOwnExtra, [false, true], 'Object.hasOwn reactively observed added substate field')
   equal(seenKeys.length, 2, 'Object.keys reactively observed added substate field')
   equal(seenNote.length, 2, 'transition did not re-run unchanged root field reader')
 
@@ -437,6 +444,7 @@ test('a binding tracks at, substate fields, pending work and armed timers indepe
   equal(seenAt, ['idle', 'busy', 'idle'])
   equal(seenExtra, [undefined, 'yes', undefined])
   equal(seenHasExtra, [false, true, false], '`in` reactively observed removed substate field')
+  equal(seenHasOwnExtra, [false, true, false], 'Object.hasOwn reactively observed removed substate field')
   equal(seenKeys.length, 3, 'Object.keys reactively observed removed substate field')
   equal('extra' in bound.state.value.data, false, 'removed substate field is deleted from the reactive data view')
 
@@ -471,6 +479,7 @@ test('a binding tracks at, substate fields, pending work and armed timers indepe
   clock.advance(50)
   await sys.settled()
   equal(seenArmedK1, [undefined, true, undefined], 'k1 timer disarmed on expiry')
+  equal(seenHasOwnArmedK1, [false, true, false], 'Object.hasOwn(armed.byKey, k1) tracked key add and remove')
   equal(seenArmedOne, [false, true, false], 'single timer disarmed on expiry')
   equal(Object.getPrototypeOf(bound.state.value.pending), null, 'pending table has null prototype')
   equal(Object.getPrototypeOf(bound.state.value.pending.each), null, 'pending each table has null prototype')
@@ -557,6 +566,7 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
       BOTH: (_e, { data }) => ({ data: { a: data.a + 1, b: data.b + 1 } }),
       SAVE: (e) => ({ data: { saved: e.snapshot } }),
       ARM_KEY: (e, { arm }) => void arm('byKey', e.key),
+      REARM_KEY: (e, { arm, data }) => (arm('byKey', e.key), { data: { a: data.a + 1 } }),
       CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
     },
   })
@@ -598,12 +608,12 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   // Vue reactivity flags and interoperability (`isProxy`, `toRaw`, `ref`, `reactive`)
   equal(isReactive(bound.state.value), true, 'state view is reactive')
   equal(isProxy(bound.state.value), true, 'state view is a Vue proxy')
-  equal(toRaw(bound.state.value), sys.read(h), 'toRaw(state) returns the current frozen kernel snapshot')
+  ok(toRaw(bound.state.value) === sys.read(h), 'toRaw(state) returns the exact current frozen kernel snapshot')
   equal(isReactive(bound.state.value.data), true, 'data view is reactive')
   equal(isProxy(bound.state.value.data), true, 'data view is a Vue proxy')
-  equal(toRaw(bound.state.value.data), sys.read(h).data, 'toRaw(data) returns the current frozen kernel data')
-  equal(ref(bound.state.value.data).value, bound.state.value.data, 'ref(data) does not double-wrap mirror proxy')
-  equal(reactive({ d: bound.state.value.data }).d, bound.state.value.data, 'reactive({ d: data }) does not double-wrap')
+  ok(toRaw(bound.state.value.data) === sys.read(h).data, 'toRaw(data) returns the exact current frozen kernel data')
+  ok(ref(bound.state.value.data).value === bound.state.value.data, 'ref(data) does not double-wrap mirror proxy')
+  ok(reactive({ d: bound.state.value.data }).d === bound.state.value.data, 'reactive({ d: data }) does not double-wrap')
   equal(isReactive(bound.state.value.pending), true, 'pending view is reactive')
   equal(isReactive(bound.state.value.armed), true, 'armed view is reactive')
   equal(isReactive(bound.state.value.armed.byKey), true, 'armed each view is reactive')
@@ -648,16 +658,49 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   const expectedFromRef = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: ref(bound.state.value.data).value })
   equal(bound.state.value.data.saved, expectedFromRef, 'Bound.send accepts ref(bound.state.value.data).value')
+  const expectedFromRo = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: readonly(bound.state.value.data) })
+  equal(bound.state.value.data.saved, expectedFromRo, 'Bound.send accepts readonly(bound.state.value.data)')
+  const expectedFromSro = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: shallowReadonly(bound.state.value.data) })
+  equal(bound.state.value.data.saved, expectedFromSro, 'Bound.send accepts shallowReadonly(bound.state.value.data)')
+  class MyArr extends Array {}
+  const sub = new MyArr()
+  sub.push(42)
+  await bound.send({ type: 'SAVE', snapshot: { d: bound.state.value.data, sub } })
+  ok(
+    bound.state.value.data.saved.sub instanceof MyArr,
+    'unwrap preserves subclassed Array prototype beside mirror proxy',
+  )
   const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
   cycPlain.snapshot.self = cycPlain.snapshot
   await bound.send(cycPlain)
   const cycWithProxy = { type: 'SAVE', snapshot: { d: bound.state.value.data } }
   cycWithProxy.snapshot.self = cycWithProxy.snapshot
   await bound.send(cycWithProxy)
-  equal(defects, [], 'sending mirror proxies, arrays, refs and cycles raises no kernel defect')
+  equal(
+    defects,
+    [],
+    'sending mirror proxies, arrays, refs, readonly wrappers, subclassed arrays and cycles raises no defect',
+  )
 
   // Accessor descriptors before/after a mirror proxy and on arrays are preserved without invoking getters (kernel refuses them)
   let getterCalled = 0
+  const objBefore = { type: 'SAVE' }
+  Object.defineProperty(objBefore, 'g', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      getterCalled += 1
+      return 1
+    },
+  })
+  objBefore.d = bound.state.value.data
+  await bound.send(objBefore)
+  equal(getterCalled, 0, 'object getter before a mirror proxy is never invoked by unwrap')
+  equal(defects.length, 1, 'kernel still refuses object getter placed before a mirror proxy')
+  ok(defects[0].includes('reads g through a getter'), `defect names getter g (got ${defects[0]})`)
+
   const objAfter = { type: 'SAVE', d: bound.state.value.data }
   Object.defineProperty(objAfter, 'g', {
     enumerable: true,
@@ -669,8 +712,8 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   })
   await bound.send(objAfter)
   equal(getterCalled, 0, 'object getter after a mirror proxy is never invoked by unwrap')
-  equal(defects.length, 1, 'kernel still refuses object getter placed after a mirror proxy')
-  ok(defects[0].includes('reads g through a getter'), `defect names getter g (got ${defects[0]})`)
+  equal(defects.length, 2, 'kernel still refuses object getter placed after a mirror proxy')
+  ok(defects[1].includes('reads g through a getter'), `defect names getter g (got ${defects[1]})`)
 
   const arrWithGetter = [bound.state.value.data]
   Object.defineProperty(arrWithGetter, 1, {
@@ -683,14 +726,16 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   })
   await bound.send({ type: 'SAVE', snapshot: arrWithGetter })
   equal(getterCalled, 0, 'array element getter beside a mirror proxy is never invoked by unwrap')
-  equal(defects.length, 2, 'kernel still refuses array element getter beside a mirror proxy')
-  ok(defects[1].includes('reads 1 through a getter'), `defect names array index 1 (got ${defects[1]})`)
+  equal(defects.length, 3, 'kernel still refuses array element getter beside a mirror proxy')
+  ok(defects[2].includes('reads 1 through a getter'), `defect names array index 1 (got ${defects[2]})`)
   defects.length = 0
 
   // Key order matches kernel (`Reflect.ownKeys`): array indices smallest-first, re-armed keys moved to end
   await bound.send({ type: 'ARM_KEY', key: 'a' })
   await bound.send({ type: 'ARM_KEY', key: 'b' })
-  await bound.send({ type: 'ARM_KEY', key: 'a' })
+  await bound.send({ type: 'REARM_KEY', key: 'a' })
+  equal(Object.keys(sys.read(h).armed.byKey), ['b', 'a'], 'kernel snapshot moved re-armed key a to the end')
+  equal(armedKeySnapshots.at(-1), ['b', 'a'], 'Object.keys(armed.byKey) tracked length-preserving key reorder')
   await bound.send({ type: 'ARM_KEY', key: '10' })
   await bound.send({ type: 'ARM_KEY', key: '2' })
   equal(
