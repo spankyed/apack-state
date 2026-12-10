@@ -20,13 +20,17 @@ import {
   type Read,
   type Shape,
   type Shown,
+  type Snapshot,
   type StartKey,
   type State,
   type Written,
 } from '../door/index.ts'
 import { host, type Clock, type Store, type Tie } from '../host/index.ts'
 
-export type { Clock, Shown, Store, Tie }
+/** Links a send, ask, or step to the step of another system that caused it (plain name for `Tie`). */
+export type Causation = Tie
+
+export type { Clock, Shown, Snapshot, Store, Tie }
 
 // ---- A handle ----
 

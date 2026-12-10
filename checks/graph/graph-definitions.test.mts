@@ -389,4 +389,58 @@ export const destructuredDefine = defineInApp('log')<{}>()({
       })
     },
   ],
+  // holds: graph.definitions-found
+  [
+    'definitions made with state.of, net.stateOf, typed givenOf<T>(), and InferShape are found with complete graphs and peer edges',
+    () => {
+      const SOURCE = `
+import { defineNet, givenOf, type InferShape } from '${door}'
+type AppNet = {
+  here: { log: { events: { type: 'LINE' } } }
+  peers: { git: { events: { type: 'SYNC' } } }
+  views: {}
+}
+const appNet = defineNet<AppNet>({ peers: { git: true } })
+const rootData = { id: givenOf<string>(), count: 0 }
+type S = InferShape<{ data: typeof rootData; initial: 'idle'; states: { idle: {}; active: {} } }>
+export const plainOf = state.of<{ shape: S; events: { type: 'GO' }; internal: { type: 'DONE' } }>()({
+  data: rootData,
+  initial: 'idle',
+  on: { GO: () => ({ at: 'active' as const }) },
+  internal: { DONE: () => ({ at: 'idle' as const }) },
+  states: { idle: {}, active: {} },
+})
+export const netOf = appNet.stateOf<{ shape: S; events: { type: 'GO' } }>()({
+  data: rootData,
+  initial: 'idle',
+  on: {
+    GO: (_e, { tell }) => {
+      tell('log', { type: 'LINE' })
+      tell('git', { type: 'SYNC' })
+      return { at: 'active' as const }
+    },
+  },
+  states: { idle: {}, active: {} },
+})
+`
+      written(SOURCE, {}, (file) => {
+        const found = findStateDefinitions([file], { tsconfig }).get(file)!
+        strictEqual(found.length, 2)
+        const graphs = analyseGraphs([file], { tsconfig }).get(file)!
+        strictEqual(graphs.length, 2)
+        for (const graph of graphs) ok(graph.complete, `expected complete graph for ${graph.title}`)
+        const netGraph = graphs[1]!
+        ok(
+          netGraph.edges.some(
+            (e) => e.kind === 'tell' && e.targetKind === 'system' && e.target === 'log' && e.name === 'LINE',
+          ),
+        )
+        ok(
+          netGraph.edges.some(
+            (e) => e.kind === 'tell' && e.targetKind === 'peer' && e.target === 'git' && e.name === 'SYNC',
+          ),
+        )
+      })
+    },
+  ],
 ])

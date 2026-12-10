@@ -40,10 +40,37 @@ guard.check()
 sys.close()
 `
 const TYPES = `
-import { defineNet, state, stateIn, system, type Asks, type DefinedNet, type Handle, type HoldScope, type Started, type State } from '@apackdev/state'
+import {
+  defineNet,
+  given,
+  givenOf,
+  state,
+  stateIn,
+  system,
+  type AbortSignal,
+  type Asks,
+  type Causation,
+  type DefinedNet,
+  type Handle,
+  type HoldScope,
+  type InferShape,
+  type Snapshot,
+  type Started,
+  type State,
+} from '@apackdev/state'
 import { manualClock, waitFor } from '@apackdev/state/testing'
 type Net = { here: { log: { events: { type: 'LINE'; line: string }; asks: { PING: { answer: string } } } }; peers: {}; views: {} }
 export const appNet: DefinedNet<Net> = defineNet<Net>()
+const logData = { id: givenOf<string>(), n: 0 }
+export const bareGivenCheck: symbol = given
+type LogShape = InferShape<{ data: typeof logData }>
+export const logOf = state.of<{ shape: LogShape; events: { type: 'INC' } }>()({
+  data: logData,
+  on: { INC: (_ev, { data }) => ({ data: { n: data.n + 1 } }) },
+})
+export type LogSnap = Snapshot<LogShape>
+export type LogCause = Causation
+export type LogSignal = AbortSignal
 export const logFromNet = appNet.define('log')<{ data: { n: number } }>()({
   data: { n: 0 },
   on: { LINE: (_event, { data }) => ({ data: { n: data.n + 1 } }) },

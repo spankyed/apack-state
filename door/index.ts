@@ -10,7 +10,7 @@ import {
   type Awaits,
   define,
   type Def,
-  type given,
+  given as contractGiven,
   isAnswered,
   isAwaits,
   noArgs,
@@ -190,11 +190,15 @@ export interface Started<
 /**
  * What a reader is shown of a state: where it is, the fields of the states on the way there, frozen through, so
  * nothing of them is written at any depth, and what the calls, reads and timers its shape names have in flight.
+ * Alias of `Snapshot<S>`.
  */
 export type Shown<S> = ([Paths<S>] extends [never]
   ? { readonly at: ''; readonly data: Read<DataAt<S, ''>> }
   : { [P in Paths<S>]: { readonly at: P; readonly data: Read<DataAt<S, P>> } }[Paths<S>]) &
   InFlight<S>
+
+/** What a reader sees of a running state: its current path, frozen data, and in-flight work/timers. */
+export type Snapshot<S> = Shown<S>
 
 /** Whether `S` is the bare `Shape`, which says nothing of a state. */
 type Bare<S> = (<X>() => X extends S ? 1 : 2) extends <X>() => X extends Shape ? 1 : 2 ? true : false
@@ -403,9 +407,17 @@ type AsksOfPeer<N extends Net, K extends keyof PeersOf<N>> = PeersOf<N>[K] exten
  * What work watches to learn it was dropped: an `AbortSignal` where the program is compiled against one, as it is
  * wherever it runs, and what every signal has where it is not.
  */
+/**
+ * The signal work and holds receive when their owning state exits or work is cancelled. Resolves to the ambient
+ * `AbortSignal` when DOM/Node lib types are present, or `{ readonly aborted: boolean }` under pure ES2022.
+ * Alias of `AbortSignal`.
+ */
 export type Dropped = typeof globalThis extends { readonly AbortSignal: { readonly prototype: infer S } }
   ? S
   : WorkScope['signal']
+
+/** Cancellation signal handed to external work and holds (`globalThis.AbortSignal` when available). */
+export type AbortSignal = Dropped
 
 /** An ask's refusals by kind, with what each carries: nothing, where only the kinds were named. */
 type Refusals<Q> = Q extends { readonly refuses: infer R }
@@ -2187,11 +2199,79 @@ type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
 
 // ---- A definition ----
 
+declare const GIVEN_FIELD: unique symbol
+
+/** A typed `givenOf<T>()` field marker: carries `T` (invariantly) at compile time and the contract `given` symbol at runtime. */
+export type GivenField<T> = typeof contractGiven & { readonly [GIVEN_FIELD]: (value: T) => T }
+
+/**
+ * Marks a field as supplied on entry while carrying its type `T` inline (for `InferShape` and explicit shapes alike).
+ * Returns the contract `given` symbol directly at runtime (`givenOf<T>() === given`).
+ */
+export const givenOf = <T>(): GivenField<T> => contractGiven as GivenField<T>
+
+/** Keys of `D` whose value is a `GivenField<T>` produced by `givenOf<T>()` (including optional keys). */
+type GivenKeysOf<D> = {
+  [K in keyof D]-?: [Exclude<D[K], undefined>] extends [
+    typeof contractGiven & { readonly [GIVEN_FIELD]: (...args: never) => unknown },
+  ]
+    ? [Exclude<D[K], undefined>] extends [never]
+      ? never
+      : K
+    : never
+}[keyof D]
+
+/** Keys of `D` that are regular initialized data fields (not `GivenField`). */
+type DataKeysOf<D> = Exclude<keyof D, GivenKeysOf<D>>
+
+/** Unwraps `GivenField<T>` (including optional `GivenField<T> | undefined`) to its supplied value type. */
+type UnwrapGiven<V> =
+  Exclude<V, undefined> extends GivenField<infer T> ? (undefined extends V ? T | undefined : T) : never
+
+/** Extracts `given` fields from a runtime `data` object using `givenOf<T>()`. */
+type InferGivenFields<D> = [GivenKeysOf<D>] extends [never]
+  ? {}
+  : { readonly given: { readonly [K in GivenKeysOf<D>]: UnwrapGiven<D[K]> } }
+
+/** Extracts regular `data` fields from a runtime `data` object (excluding `givenOf<T>()` fields). */
+type InferDataFields<D> = [DataKeysOf<D>] extends [never] ? {} : { readonly data: Readonly<Pick<D, DataKeysOf<D>>> }
+
+/**
+ * Infers a `Shape` from a data/states specification where required entry fields use `givenOf<T>()`: splits
+ * `givenOf<T>()` fields into `Shape['given']`, keeps initialized fields in `Shape['data']`, and recursively infers
+ * nested `states`, while preserving `initial`, `progress`, `reports`, `starts`, `calls`, `arms`, and `loads`.
+ */
+export type InferShape<T> = (T extends { readonly data: infer D extends object }
+  ? InferDataFields<D> & InferGivenFields<D>
+  : {}) &
+  (T extends { readonly given: infer G extends object } ? { readonly given: G } : {}) &
+  (T extends { readonly states: infer S extends Readonly<Record<string, unknown>> }
+    ? { readonly states: { readonly [K in keyof S]: InferShape<S[K]> } }
+    : {}) &
+  Pick<T, Extract<keyof T, 'initial' | 'progress' | 'reports' | 'starts' | 'calls' | 'arms' | 'loads'>>
+
+/** Named type options for `state.of<Spec>()(def)` and `net.stateOf<Spec>()(def)` (avoids positional placeholders). */
+export interface StateSpec {
+  readonly shape?: Shape
+  readonly events?: AnyEvent
+  readonly asks?: Asks
+  readonly internal?: AnyEvent
+}
+
+type SpecShape<T extends StateSpec> = T extends { readonly shape: infer S extends Shape } ? S : {}
+type SpecEvents<T extends StateSpec> = T extends { readonly events: infer E extends AnyEvent } ? E : never
+type SpecAsks<T extends StateSpec> = T extends { readonly asks: infer A extends Asks } ? A : None
+type SpecInternal<T extends StateSpec> = T extends { readonly internal: infer I extends AnyEvent } ? I : never
+
 type DataKey<S> = keyof Own<S> extends never
   ? { readonly data?: undefined }
   : {
-      /** Each field's value on entry, or `given` for one that whoever enters must give. */
-      readonly data: { readonly [K in keyof Own<S>]: K extends keyof Given<S> ? typeof given : Own<S>[K] }
+      /** Each field's value on entry, or `givenOf<T>()` / `given` for one that whoever enters must give. */
+      readonly data: {
+        readonly [K in keyof Own<S>]: K extends keyof Given<S>
+          ? (typeof contractGiven & { readonly [GIVEN_FIELD]?: never }) | GivenField<Given<S>[K]>
+          : Own<S>[K]
+      }
     }
 
 type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I extends AnyEvent> = S extends {
@@ -2592,20 +2672,38 @@ const through = (
 }
 
 /**
- * Defines a state against the shape of its data `S`, the events it takes `E`, the asks it answers `A` and the
- * events it raises for itself `I`.
+ * Defines a state against its shape `S`, events `E`, asks `A`, and internal events `I`, or via named options
+ * `state.of<{ shape?, events?, asks?, internal? }>()(def)` to avoid positional `never` / `Record<never, never>`
+ * placeholders.
  */
-export const state =
-  <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  <D extends Typed<S, '', S, E, A, I>>(
+export interface StateBuilder {
+  <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>(): <
+    D extends Typed<S, '', S, E, A, I>,
+  >(
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, never, D> & EnteredUndoesNothing<D>,
-  ): State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>> =>
-    define(handedOn(forms(plain(def as Table)), undefined, NO_PEERS)) as State<
-      S,
-      E,
-      A,
-      ArgsRefused<S, A, never, DefinedStarts<D>>
-    >
+  ) => State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>>
+  /** Defines a state using named type options (`{ shape?, events?, asks?, internal? }`). */
+  readonly of: <T extends StateSpec = {}>() => <
+    D extends Typed<SpecShape<T>, '', SpecShape<T>, SpecEvents<T>, SpecAsks<T>, SpecInternal<T>>,
+  >(
+    def: D &
+      OnlyStarts<D, SpecShape<T>> &
+      Unshadowed<SpecShape<T>> &
+      ArgsDeclared<SpecShape<T>, SpecAsks<T>, never, D> &
+      EnteredUndoesNothing<D>,
+  ) => State<SpecShape<T>, SpecEvents<T>, SpecAsks<T>, ArgsRefused<SpecShape<T>, SpecAsks<T>, never, DefinedStarts<D>>>
+}
+
+const makePlainState =
+  () =>
+  (def: Table): Def =>
+    define(handedOn(forms(plain(def)), undefined, NO_PEERS))
+
+/**
+ * Defines a state against the shape of its data `S`, the events it takes `E`, the asks it answers `A` and the
+ * events it raises for itself `I`, or via `state.of<{ shape?, events?, asks?, internal? }>()(def)`.
+ */
+export const state: StateBuilder = Object.assign(makePlainState, { of: makePlainState }) as unknown as StateBuilder
 
 /** The peers of a definition that says nothing of its net: none, so text is an address and nothing is a peer by name. */
 const NO_PEERS: ReadonlySet<string> = new Set()
@@ -2874,6 +2972,16 @@ export interface DefinedNet<N extends Net, Resolved extends boolean = false> {
   >() => <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
     def: D & OnlyStarts<D, S> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
   ) => State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
+  /** Defines any state inside this net using named type options (`{ shape?, events?, asks?, internal? }`). */
+  readonly stateOf: <T extends StateSpec = {}>() => <
+    D extends Typed<In<SpecShape<T>, N>, '', In<SpecShape<T>, N>, SpecEvents<T>, SpecAsks<T>, SpecInternal<T>>,
+  >(
+    def: D &
+      OnlyStarts<D, SpecShape<T>> &
+      Unshadowed<SpecShape<T>> &
+      ArgsDeclared<SpecShape<T>, SpecAsks<T>, N, D> &
+      EnteredUndoesNothing<D>,
+  ) => State<SpecShape<T>, SpecEvents<T>, SpecAsks<T>, ArgsRefused<SpecShape<T>, SpecAsks<T>, N, DefinedStarts<D>>>
   /**
    * Defines a state named `K` in `N['here']`, inheriting its `events` and `asks` from the net so they are not
    * repeated at the definition site.
@@ -2919,6 +3027,7 @@ export const defineNet: {
     peers: built.peers,
     resolve: built.resolve,
     state: makeState,
+    stateOf: makeState,
     define: (_name: string) => makeState,
   }
   return Object.freeze(net) as unknown as DefinedNet<N, never>
