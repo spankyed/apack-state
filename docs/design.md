@@ -1554,7 +1554,7 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 Three things the RFC decides as the direction and does not schedule. Each is a `proposed` claim, which needs no
 evidence until somebody decides it is built:
 
-- a step replayed after a write conflict, and a system started from the rows a crash left (RFC section 11.1);
+- a system started from the rows a crash left (RFC section 11.1);
 - a state that holds the launches under its parent while it is active (section 11.3);
 - a paused schedule that owes one run for each trigger (section 11.4).
 

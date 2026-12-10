@@ -4,9 +4,10 @@
 //
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok } from 'node:assert'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { state, stateIn } from '../../door/index.ts'
+import { answered, state, stateIn } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -930,5 +931,100 @@ for (const [name, kernel] of kernels) {
       ok(store.durable() >= put, 'which the store had made durable')
     }
     equal(defects, [])
+  })
+
+  // holds: step.replays-on-conflict
+  test(`${name}: on a real SQLite store with outer step transactions and savepoint units, a write conflict rolls back and replays cleanly with zero leaked rows`, async (t) => {
+    const db = new DatabaseSync(':memory:')
+    db.exec('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)')
+    const put = (k, v) => db.prepare('INSERT OR REPLACE INTO kv VALUES (?, ?)').run(k, JSON.stringify(v))
+    const get = (k) => {
+      const row = db.prepare('SELECT v FROM kv WHERE k = ?').get(k)
+      return row ? JSON.parse(row.v) : undefined
+    }
+    const CONFLICT = new Error('SQLITE_BUSY_SNAPSHOT')
+    let conflictsLeft = 2
+    let alwaysConflict = false
+    let commit = 0
+    let savepointId = 0
+    let stepWrote = false
+    const store = {
+      watermark: false,
+      isConflict: (error) => error === CONFLICT,
+      retries: 2,
+      step: (run) => {
+        stepWrote = false
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          const result = run()
+          if (stepWrote && (alwaysConflict || conflictsLeft > 0)) {
+            if (conflictsLeft > 0) conflictsLeft -= 1
+            throw CONFLICT
+          }
+          db.exec('COMMIT')
+          if (stepWrote) commit += 1
+          return result
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+      },
+      unit: (run) => {
+        const sp = `sp_${++savepointId}`
+        db.exec(`SAVEPOINT ${sp}`)
+        try {
+          const result = run()
+          db.exec(`RELEASE SAVEPOINT ${sp}`)
+          return result
+        } catch (error) {
+          db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+          db.exec(`RELEASE SAVEPOINT ${sp}`)
+          throw error
+        }
+      },
+      committed: () => commit,
+      durable: () => commit,
+      watch: () => () => {},
+    }
+    const defects = []
+    const sys = runtime(kernel)({ clock, store, onDefect: (defect) => void defects.push(defect.message) })
+    t.after(() => {
+      sys.close()
+      db.close()
+    })
+    let runs = 0
+    const peerEvents = []
+    sys.peer('window', (event) => void peerEvents.push(event.n))
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        answers: {
+          PUT: (_args, { data, tell }) => {
+            runs += 1
+            const n = data.n + 1
+            stepWrote = true
+            put('n', n)
+            tell({ peer: 'window' }, { type: 'CHANGED', n })
+            return answered(n, { data: { n } })
+          },
+        },
+      }),
+    )
+    // Replays twice on conflict (rolling back SQLite each time) and commits on the 3rd attempt with exact-once peer emission
+    await sys.ask(s, 'PUT', undefined).outcome
+    await sys.settled()
+    equal([runs, peerEvents, sys.read(s)?.data.n, get('n'), defects], [3, [1], 1, 1, []])
+
+    // Exhausted conflict refuses the ask, rolls back SQLite (kv.n stays 1!), reports 1 defect, and leaves the system alive
+    alwaysConflict = true
+    const refused = await sys.ask(s, 'PUT', undefined).outcome
+    equal([refused.ok, refused.failure?.kind, sys.closed(), defects.length], [false, 'failed', false, 1])
+    equal([sys.read(s)?.data.n, get('n')], [1, 1], 'SQLite rolled back the refused step cleanly')
+
+    alwaysConflict = false
+    await sys.ask(s, 'PUT', undefined).outcome
+    await sys.settled()
+    equal([peerEvents, sys.read(s)?.data.n, get('n')], [[1, 2], 2, 2])
   })
 }

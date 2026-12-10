@@ -46,14 +46,26 @@ export interface StoreTold {
 export interface Store {
   /** Whether it says how far it is durable. Where it does not, a step leaves as it commits. */
   readonly watermark: boolean
-  /** Runs a handler, and takes back the rows it wrote if it throws. */
+  /** Runs a handler, and takes back the rows it wrote if it throws (a savepoint inside `step`, when `step` is given). */
   readonly unit: Unit
-  /** The number of its last commit. It is read after each step, and is above the one before where the step wrote. */
+  /** The number of its last commit. Read-only: read before and after each step. */
   readonly committed: () => number
   /** How far it is durable now. */
   readonly durable: () => number
   /** Tells how far it is durable, each time that moves, and of a loss. It gives a way to stop being told. */
   readonly watch: (told: StoreTold) => () => void
+  /**
+   * Wraps an entire step in one outer transaction, committing when `run()` returns and rolling back every handler's
+   * rows if `run()` or the commit throws. Required for safe multi-handler replay when `isConflict` is set.
+   */
+  readonly step?: <T>(run: () => T) => T
+  /**
+   * Whether an error thrown by `step()` (or by `unit()`) is a write conflict on which the host replays the step from
+   * the same configuration and input. Without it, no step is replayed.
+   */
+  readonly isConflict?: (error: unknown) => boolean
+  /** How many times a conflicted step is replayed before its commit is refused. Defaults to 3. */
+  readonly retries?: number
 }
 
 export interface Clock {
@@ -861,8 +873,130 @@ export const host = (ports: Ports): Host => {
     if (closed !== undefined) return released(waiter)
     const begun =
       input.kind === 'ask' ? deliveries.get(input.from) : input.kind === 'settled' ? working.get(input.work) : undefined
-    const before = store.committed()
-    const stepped = within(begun, () => kernel.step(config, { ...input, at: clock.now() } as Input, store.unit))
+    const failFatal = (message: string, error: unknown): void => {
+      safe('defect', () => outside.defect?.({ message, error }))
+      if (taken !== undefined && input.kind === 'start') safe('taken', () => taken(false))
+      shut('failed', message)
+      watch.after?.()
+      released(waiter)
+    }
+
+    let before: number
+    try {
+      before = store.committed()
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return failFatal(`reading the store's commit number failed: ${reason}`, error)
+    }
+    const stamped = { ...input, at: clock.now() } as Input
+    const isConflict = store.isConflict
+    const matchesConflict = (error: unknown): boolean =>
+      isConflict !== undefined && safe('conflict', () => isConflict(error)) === true
+    const maxRetries =
+      isConflict === undefined
+        ? 0
+        : store.retries === undefined || !Number.isFinite(store.retries)
+          ? 3
+          : Math.max(0, Math.floor(store.retries))
+
+    let stepped!: ReturnType<Kernel['step']>
+    let commit = before
+    let commitConflict: { readonly error: unknown } | undefined
+
+    for (let attempt = 0; ; attempt++) {
+      let unitConflict: { readonly error: unknown } | undefined
+      let unitsSucceeded = 0
+      const attemptUnit: Unit =
+        isConflict === undefined
+          ? store.unit
+          : (run) => {
+              if (unitConflict !== undefined) throw unitConflict.error
+              try {
+                const value = store.unit(run)
+                unitsSucceeded += 1
+                return value
+              } catch (error) {
+                if (unitConflict === undefined && matchesConflict(error)) unitConflict = { error }
+                throw error
+              }
+            }
+
+      const runAttempt = (): ReturnType<Kernel['step']> => {
+        const result = within(begun, () => kernel.step(config, stamped, attemptUnit))
+        if (unitConflict !== undefined) {
+          // Without a step-level outer transaction (`store.step`), an earlier handler's `unit()` already committed, so
+          // replaying would duplicate its database writes. Refuse to replay and fail the step cleanly instead.
+          if (store.step === undefined && unitsSucceeded > 0) {
+            throw new Error(
+              'a write conflict occurred after an earlier handler already committed; provide store.step for atomic multi-handler replay',
+            )
+          }
+          // Throw out of `store.step` so the entire outer step transaction rolls back atomically before replay.
+          throw unitConflict.error
+        }
+        return result
+      }
+
+      try {
+        stepped = store.step !== undefined ? store.step(runAttempt) : runAttempt()
+        commit = store.committed()
+        commitConflict = undefined
+        break
+      } catch (error) {
+        if (matchesConflict(error)) {
+          if (attempt < maxRetries) continue
+          commitConflict = { error }
+          break
+        }
+        const reason = error instanceof Error ? error.message : String(error)
+        return failFatal(`a step commit failed: ${reason}`, error)
+      }
+    }
+
+    if (commitConflict !== undefined) {
+      const reason = commitConflict.error instanceof Error ? commitConflict.error.message : String(commitConflict.error)
+      const message = `a step commit was refused by a write conflict after ${maxRetries + 1} attempt(s): ${reason}`
+      if (taken !== undefined && input.kind === 'start') safe('taken', () => taken(false))
+      const external = input.kind === 'event' || input.kind === 'ask' || input.kind === 'start'
+      if (!external) {
+        // A lifecycle input (settled, acquired, released, stop, drain, etc.) cannot be dropped without stranding owed
+        // work or holds, so the host shuts down cleanly.
+        return failFatal(message, commitConflict.error)
+      }
+      if (input.kind === 'ask') deliveries.delete(input.from)
+      if (leaving.length > 0) {
+        // Earlier steps are still held in the durability gate: enqueue this refused external step behind them so
+        // defects, ask failures, and send waiters preserve strict step order.
+        const outputs: Output[] = [
+          { kind: 'defect', message, error: commitConflict.error },
+          ...(input.kind === 'ask'
+            ? [
+                {
+                  kind: 'answer' as const,
+                  to: input.from,
+                  outcome: { ok: false as const, failure: { kind: 'failed', message } },
+                },
+              ]
+            : []),
+        ]
+        leaving.push(waiter)
+        into({
+          kind: 'committed',
+          commit: before,
+          config,
+          outputs,
+          ...(input.kind === 'ask' ? { asked: input.from } : {}),
+        })
+        return
+      }
+      safe('defect', () => outside.defect?.({ message, error: commitConflict.error }))
+      if (input.kind === 'ask') {
+        end(input.from, { ok: false, failure: { kind: 'failed', message } })
+      }
+      watch.after?.()
+      return released(waiter)
+    }
+
     // The work an answer launched is delivered as the ask it answers, whichever input began the step
     for (const output of stepped.outputs) {
       if (output.kind !== 'launch' || output.asked === undefined) continue
@@ -871,7 +1005,6 @@ export const host = (ports: Ports): Host => {
     }
     if (input.kind === 'settled') working.delete(input.work)
     if (input.kind === 'asker-gone') deliveries.delete(input.from)
-    const commit = store.committed()
     // The answer to an ask that was given up may be held still, and the name is that ask's until it has left
     if (input.kind === 'asker-gone' && open.get(input.from)?.going) {
       if (store.watermark && commit > durable) open.set(input.from, { goneBy: commit })

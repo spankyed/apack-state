@@ -15,8 +15,8 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | 1 | The contract and the reference | 105 | 105 |
 | 2 | Exemplars and the typed door | 63 | 63 |
 | 3 | Models | 24 | 24 |
-| 4 | The kernel and the simulated host | 112 | 112 |
-| 5 | The runtime | 37 | 37 |
+| 4 | The kernel and the simulated host | 113 | 113 |
+| 5 | The runtime | 38 | 38 |
 | 6 | apack moves | 16 | 16 |
 
 ## Kinds of evidence
@@ -45,7 +45,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `step.stale-takes-none` | A delivery that belongs to something its state no longer holds takes no step: no handler runs, nothing is logged and no step number is used. It is judged when its turn comes, not when it arrives. | legacy guarantees, Atomicity and delivery; paper §5.1 | conformance, by stage 1: `conformance/step.ts`<br>model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `step.runaway-halts` | The budget is looked at before each handler a step begins, and a move’s exits run whole. A step that has a handler to begin once it has run its budget is reported as a defect, once, saying how many handlers it ran, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it begins handlers for is its own queue and each update of a batch of progress. The exits a move runs are handlers inside the one that moved: they count against the budget, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves, the exit of each state it leaves and what each was given `onExit`. | legacy guarantees, Atomicity and delivery; paper §5.3 | conformance, by stage 1: `conformance/progress.ts`, `conformance/step.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs` |
 | `step.withdraws-what-it-ends` | A step never begins outside what it ends itself, and so nothing runs for it. Work it launches and then drops, by leaving the state of an answer, a `run` or a call or by a cancel or a restart, is not launched; a timer it sets and then takes back, by leaving its state, setting it again, taking it back or no longer asking for the read it polls, is not set; and what a state it enters and then leaves holds is not acquired. Neither the beginning of any of these nor its end is sent, and nothing is owed for it: an asker whose answer’s work it was is answered `abandoned`, which is no defect, since nothing of the answer is left in flight, and no `done`, expiry or acquire is ever handled for it. | review of pull request 220 | conformance, by stage 1: `conformance/asks.ts`, `conformance/held.ts`, `conformance/timers.ts`, `conformance/work.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
-| `step.replays-on-conflict` | A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed. | settled-writes RFC §11.1 | proposed: Follows from the three rules; nobody has decided it is in the first build. |
+| `step.replays-on-conflict` | A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed. | settled-writes RFC §11.1 | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
 
 ## Handlers
 

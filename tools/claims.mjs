@@ -160,7 +160,7 @@ export const CLAIMS = [
     id: 'step.replays-on-conflict',
     says: 'A step whose commit is refused for a write conflict is run again from the same configuration and input, and nothing of the refused run is observed.',
     from: `${RFC} §11.1`,
-    proposed: 'Follows from the three rules; nobody has decided it is in the first build.',
+    needs: HOSTED,
   },
 
   // ---- Handlers ----
