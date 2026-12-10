@@ -16,7 +16,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | 2 | Exemplars and the typed door | 63 | 63 |
 | 3 | Models | 24 | 24 |
 | 4 | The kernel and the simulated host | 112 | 112 |
-| 5 | The runtime | 37 | 37 |
+| 5 | The runtime | 39 | 39 |
 | 6 | apack moves | 16 | 16 |
 
 ## Kinds of evidence
@@ -350,3 +350,4 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `package.from-events` | A run of events sends what it draws from its seed one after another, each once the step the one before began has left, on a system of its own, and holds what must hold after each step that changed anything. A run where it does not hold, or a defect is reported, sends nothing more and fails naming its seed, what it sent and what failed first. Each run is drawn from a seed of its own, one more than the run before. A state that takes an event with no way to make it, or takes none, is refused. The same seed sends the same events. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/package.test.mjs` |
 | `package.from-events-given` | A run of events starts a state whose shape marks fields as given with what it is given, and does not compile without it, with it of another type, or with it for a state given nothing. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/package.test.mjs`<br>types, by stage 5: `type-tests/systems.ts` |
 | `package.template-types` | A component’s template reads a state it took apart without `.value`, reads the field of one state only inside a `v-if` that says the state is there, reads a state another started only inside a `v-if` on it or through `?.`, and sends only events the state takes, with what they carry. Every other such line does not compile. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/templates.test.mjs` |
+| `package.defects-are-loud` | A system made through the package with no `onDefect` reports each defect with one `console.error` call carrying its message, its ref where it has one and its error where it has one, and with no `onFault` reports each fault with one `console.warn` call carrying what was called and the error; a given `onDefect` or `onFault` is the only thing called, and a sink that throws is itself reported. `send` settles when the step has left and does not reject because a handler threw. `defectGuard({ expects })` and `fromEvents({ expects })` ignore defects `expects` returns true for and fail on any other. | held-at-the-edge RFC §5.4 | package, by stage 5: `checks/package/package.test.mjs`<br>types, by stage 5: `type-tests/systems.ts` |

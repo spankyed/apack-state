@@ -1321,6 +1321,12 @@ export const CLAIMS = [
     from: PARITY,
     needs: PACKAGE,
   },
+  {
+    id: 'package.defects-are-loud',
+    says: 'A system made through the package with no `onDefect` reports each defect with one `console.error` call carrying its message, its ref where it has one and its error where it has one, and with no `onFault` reports each fault with one `console.warn` call carrying what was called and the error; a given `onDefect` or `onFault` is the only thing called, and a sink that throws is itself reported. `send` settles when the step has left and does not reject because a handler threw. `defectGuard({ expects })` and `fromEvents({ expects })` ignore defects `expects` returns true for and fail on any other.',
+    from: 'held-at-the-edge RFC §5.4',
+    needs: { ...PACKAGE, ...PACKAGE_TYPES },
+  },
 
   // ---- Decided as the direction, and not yet as part of the first build ----
   {

@@ -1309,3 +1309,254 @@ for (const [name, kernel] of [
     equal(sys.read(kid)?.data.n, 1, 'and the child is still reached by its address')
   })
 }
+
+// ---- Loud defects and faults (RFC §5.4) ----
+
+/** Captures console.error and console.warn for the duration of a test, restoring both afterwards. */
+const captureConsole = (t) => {
+  const errors = []
+  const warns = []
+  const origError = console.error
+  const origWarn = console.warn
+  console.error = (...args) => void errors.push(args)
+  console.warn = (...args) => void warns.push(args)
+  t.after(() => {
+    console.error = origError
+    console.warn = origWarn
+  })
+  return { errors, warns }
+}
+
+// holds: package.defects-are-loud
+test('system() with no sinks prints defects to console.error and faults to console.warn, and send still settles', async (t) => {
+  const { errors, warns } = captureConsole(t)
+  const boom = new Error('handler broke')
+  const sys = system({ clock: manualClock() })
+  t.after(() => sys.close())
+
+  // 1. Appendix A.2 silent row: handler throws -> send resolves, console.error gets [message, ref, error]
+  const h = sys.start(
+    'example',
+    state()({
+      on: {
+        BOOM: () => {
+          throw boom
+        },
+        UNKNOWN_PEER: (_e, { tell }) => tell({ peer: 'ghost' }, { type: 'PING' }),
+      },
+    }),
+  )
+  await sys.send(h, { type: 'BOOM' })
+  equal(errors.length, 1, 'one console.error call for the handler defect')
+  equal(errors[0].length, 3, 'defect with ref and error passes exactly [message, ref, error]')
+  ok(typeof errors[0][0] === 'string' && errors[0][0].includes('handler broke'), 'first argument is defect.message')
+  equal(errors[0][1], 'example', 'second argument is defect.ref')
+  equal(errors[0][2], boom, 'third argument is defect.error with its stack')
+  ok(typeof errors[0][2].stack === 'string' && errors[0][2].stack.length > 0)
+
+  // 2. Defect with message only (no ref, no error): only [message] is passed
+  errors.length = 0
+  await sys.send(h, { type: 'UNKNOWN_PEER' })
+  equal(errors.length, 1)
+  equal(errors[0], ['ghost was told PING, and nothing has that name'])
+
+  // 3. Defect with message and ref (no error): only [message, ref] is passed
+  errors.length = 0
+  await sys.send(sys.at('never'), { type: 'PING' })
+  equal(errors.length, 1)
+  equal(errors[0], ['never was sent PING, and no state was ever started there or could be', 'never'])
+
+  // 4. Default onFault: throwing subscriber prints one console.warn(what, error)
+  const c = sys.start('c', counter)
+  const subBoom = new Error('subscriber broke')
+  sys.subscribe(() => {
+    throw subBoom
+  })
+  await sys.send(c, { type: 'INC' })
+  equal(warns.length, 1, 'one console.warn call for the subscriber fault')
+  equal(warns[0], ['subscriber', subBoom])
+})
+
+// holds: package.defects-are-loud
+test('a given onDefect or onFault is the only thing called, and a throwing sink is itself reported', async (t) => {
+  const { errors, warns } = captureConsole(t)
+  const breaking = state()({
+    on: {
+      BOOM: () => {
+        throw new Error('handler broke')
+      },
+    },
+  })
+
+  // 1. Custom onDefect: called exclusively; console.error is not called
+  const seen = []
+  const quiet = system({ clock: manualClock(), onDefect: (d) => void seen.push(d) })
+  t.after(() => quiet.close())
+  const q = quiet.start('q', breaking)
+  await quiet.send(q, { type: 'BOOM' })
+  equal(seen.length, 1)
+  equal(errors, [], 'nothing is printed beside a given onDefect')
+  equal(warns, [])
+
+  // 2. Custom onFault: called exclusively; console.warn is not called
+  const seenFaults = []
+  const customFault = system({
+    clock: manualClock(),
+    onFault: (error, what) => void seenFaults.push([what, error]),
+  })
+  t.after(() => customFault.close())
+  const cf = customFault.start('cf', counter)
+  const subErr = new Error('sub err')
+  customFault.subscribe(() => {
+    throw subErr
+  })
+  await customFault.send(cf, { type: 'INC' })
+  equal(seenFaults, [['subscriber', subErr]])
+  equal(warns, [], 'nothing is printed beside a given onFault')
+
+  // 3. Throwing onDefect with no onFault: reported via console.warn('onDefect', err)
+  const sinkErr = new Error('defect sink threw')
+  const badDefect = system({
+    clock: manualClock(),
+    onDefect: () => {
+      throw sinkErr
+    },
+  })
+  t.after(() => badDefect.close())
+  const bd = badDefect.start('bd', breaking)
+  await badDefect.send(bd, { type: 'BOOM' })
+  // Also test runtime-level defect (send to unknown address) with throwing onDefect
+  await badDefect.send(badDefect.at('missing'), { type: 'X' })
+  equal(errors, [], 'console.error is not called when a custom onDefect was given')
+  equal(warns, [
+    ['onDefect', sinkErr],
+    ['onDefect', sinkErr],
+  ])
+
+  // 4. Throwing onDefect with a working onFault: routed to onFault only
+  warns.length = 0
+  const routed = []
+  const badDefectGoodFault = system({
+    clock: manualClock(),
+    onDefect: () => {
+      throw sinkErr
+    },
+    onFault: (error, what) => void routed.push([what, error]),
+  })
+  t.after(() => badDefectGoodFault.close())
+  const bdg = badDefectGoodFault.start('bdg', breaking)
+  await badDefectGoodFault.send(bdg, { type: 'BOOM' })
+  equal(routed, [['onDefect', sinkErr]])
+  equal(warns, [])
+
+  // 5. Throwing onFault (from both a throwing subscriber and a throwing onDefect): reported via console.warn('onFault', err)
+  const faultSinkErr = new Error('fault sink threw')
+  const bothBad = system({
+    clock: manualClock(),
+    onDefect: () => {
+      throw sinkErr
+    },
+    onFault: () => {
+      throw faultSinkErr
+    },
+  })
+  t.after(() => bothBad.close())
+  const bb = bothBad.start('bb', breaking)
+  const bbc = bothBad.start('bbc', counter)
+  bothBad.subscribe(() => {
+    throw new Error('sub fail')
+  })
+  await bothBad.send(bb, { type: 'BOOM' })
+  await bothBad.send(bbc, { type: 'INC' })
+  equal(warns, [
+    ['onFault', faultSinkErr],
+    ['onFault', faultSinkErr],
+  ])
+})
+
+// holds: package.defects-are-loud
+test('defectGuard({ expects }) and fromEvents({ expects }) ignore expected defects and fail on unexpected ones', async (t) => {
+  const mixed = state()({
+    on: {
+      EXPECTED: () => {
+        throw new Error('expected-boom')
+      },
+      SURPRISE: () => {
+        throw new Error('surprise-boom')
+      },
+    },
+  })
+
+  // defectGuard with expects: expected defect passes check(), still recorded in guard.defects
+  const guard = defectGuard({ expects: (d) => d.message.includes('expected-boom') })
+  const sys = system({ clock: manualClock(), onDefect: guard.onDefect })
+  t.after(() => sys.close())
+  const h = sys.start('m', mixed)
+  await sys.send(h, { type: 'EXPECTED' })
+  equal(guard.defects.length, 1)
+  guard.check()
+
+  // unexpected defect still fails check() naming only the unexpected one
+  await sys.send(h, { type: 'SURPRISE' })
+  equal(guard.defects.length, 2)
+  throws(() => guard.check(), /1 defect\(s\):.*surprise-boom/)
+
+  // fromEvents with expects: passes when all defects are expected
+  await fromEvents({
+    state: state()({
+      on: {
+        EXPECTED: () => {
+          throw new Error('expected-boom')
+        },
+      },
+    }),
+    events: { EXPECTED: () => ({ type: 'EXPECTED' }) },
+    always: () => {},
+    expects: (d) => d.message.includes('expected-boom'),
+    steps: 2,
+    runs: 1,
+    seed: 1,
+  })
+
+  // fromEvents with expects: still fails on an unexpected defect
+  await rejects(
+    fromEvents({
+      state: state()({
+        on: {
+          SURPRISE: () => {
+            throw new Error('surprise-boom')
+          },
+        },
+      }),
+      events: { SURPRISE: () => ({ type: 'SURPRISE' }) },
+      always: () => {},
+      expects: (d) => d.message.includes('expected-boom'),
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }),
+    /surprise-boom/,
+  )
+
+  // fromEvents: if expects itself throws, the run fails with that error
+  await rejects(
+    fromEvents({
+      state: state()({
+        on: {
+          BOOM: () => {
+            throw new Error('boom')
+          },
+        },
+      }),
+      events: { BOOM: () => ({ type: 'BOOM' }) },
+      always: () => {},
+      expects: () => {
+        throw new Error('bad predicate')
+      },
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }),
+    /bad predicate/,
+  )
+})

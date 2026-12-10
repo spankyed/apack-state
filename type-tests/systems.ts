@@ -3,7 +3,7 @@
 import { given } from '../contract/index.ts'
 import { type Each, state } from '../door/index.ts'
 import { address, system, windowFrame, type ChildOf, type Port, type Shape, type System } from '../package/index.ts'
-import { connect, fromEvents, waitFor } from '../package/testing.ts'
+import { connect, defectGuard, fromEvents, waitFor } from '../package/testing.ts'
 
 type App = {
   here: {}
@@ -266,4 +266,31 @@ export const noCommitHook = [
   system({ onDefect: () => {} }),
   // @ts-expect-error a system takes no hook to run after a step commits
   system({ afterTransact() {} }),
+]
+
+// holds: package.defects-are-loud
+export const loudDefects = [
+  defectGuard(),
+  defectGuard({ expects: (defect) => defect.message.includes('expected') }),
+  defectGuard({
+    // @ts-expect-error `expects` is called unbound
+    expects(this: Bound) {
+      return this.n > 0
+    },
+  }),
+  fromEvents({
+    ...runs,
+    state: kid,
+    events: { INC: () => ({ type: 'INC' }) },
+    expects: (defect) => defect.ref === 'under test',
+  }),
+  fromEvents({
+    ...runs,
+    state: kid,
+    events: { INC: () => ({ type: 'INC' }) },
+    // @ts-expect-error `expects` is called unbound
+    expects(this: Bound) {
+      return this.n > 0
+    },
+  }),
 ]
