@@ -19,7 +19,7 @@ second program, written to be read, says what that function must give.** The gat
 under every ordering, and a cost for each input all follow from it. Nothing else in this project is as valuable, and
 nothing in this document changes it.
 
-**What is wrong.** One thing, seen seven times: **the discipline stops at the kernel.** Between the kernel and the
+**What is wrong.** One thing, seen nine times: **the discipline stops at the kernel.** Between the kernel and the
 program that imports the package there is a host, a runtime, a draft, a binding and an authoring surface, and none of
 them is held the way the kernel is.
 
@@ -27,13 +27,15 @@ them is held the way the kernel is.
 |---|---|
 | The store's commit throws on a step nobody awaits | The ask is never answered. The process gets an unhandled rejection. No defect, and the system stays open |
 | The store's commit throws on an awaited `send` | The caller gets the store's own error. No defect, and the system stays open and takes the next input |
+| One `send` whose handler raises a second event, on `system({ transact })` | Two transactions, one for each handler, where `legacy` and the paper have one |
 | A handler changes a `Map` and then throws | The snapshot taken before it reads the new value |
+| A draft changes a `Map` and nothing else, and the step is kept | The snapshot taken before it reads the new value, and the read after gives the same snapshot: nothing was published |
 | A handler throws, on a system made with no options | `await send(...)` resolves. Nothing is printed |
 | A component reads field `a`, and five events change only field `b` | The component's effect runs five more times |
 | One event to one root, beside 10,000 roots that ran and stopped | 13 times the cost of the same event alone |
 | One nested edit through a draft, beside 100,000 untouched objects | 100 ms. The same edit written as a plain change costs 23 µs |
 
-`npm run check` passes at this commit, 12 steps of 12. None of the seven shows in it.
+`npm run check` passes at this commit, 12 steps of 12. None of the nine shows in it.
 
 **The direction.** No new idea is needed. **Finish the one we have: take the kernel's discipline out to the edge
 of the package, and hold every claim there, where a program meets it.** Then stop adding to the surface, and spend
@@ -68,7 +70,7 @@ transitions only ran a handler. The states were mostly not the point. Ownership,
 Each of these has been made many times, by others and here.
 
 1. **A guarantee that holds in the core and not at the edge.** The kernel can be right while the program that uses
-   it hangs. [Section 2](#2-what-was-measured) is seven cases of it.
+   it hangs. [Section 2](#2-what-was-measured) is nine cases of it.
 2. **A surface that only grows.** Every form added is typed, checked, taught and read by the graph analyser for
    ever. The open pull requests add about six ways to write things and remove none.
 3. **A framework before its application.** No apack feature runs on this kernel. The exemplars stand in for one,
@@ -101,12 +103,27 @@ configuration is kept. Nothing catches what it throws, and the function that tak
 The simulated store (`sim/index.ts`) confirms a commit late and loses one after the fact. It never throws from
 `committed()`. So no model and no schedule reaches this.
 
+### A step that is several transactions
+
+Under `system({ transact })`, one `send` whose handler raises an event to its own state called `transact` twice,
+one after the other and never nested: begin, the first handler, commit, begin, the second, commit. `Options.transact`
+says it "runs a handler as one unit", so this is as documented. It is not what the paper draws, which is one
+commit for a step of several owners, and it is not what `legacy` did. A crash between the two keeps the first
+handler's rows alone. apack passes `transact` (`packages/apack-host/src/bus/app.ts`), so of everything in this
+section it is the one apack meets as its move is written. Pull request 243 reported it first, and it was run again
+here ([appendix A.10](#a10-a-step-that-is-two-transactions)).
+
 ### A value that is not a value
 
 - A handler ran `data.counts.set('x', 2)` on a `Map` and then threw. A snapshot read before the event gave `2`
   afterwards. One defect was reported, and no publication.
 - An edit of a draft ran `draft.counts.set('x', 2)` and `draft.n = 1`. The snapshot read before the event then held
   `x: 2` beside `n: 0`: a value the state never had.
+- An edit of a draft ran `draft.counts.set('x', 2)` and nothing else, and its step was kept. The snapshot read
+  before gave `2`, and a read after gave the very same snapshot. The door compares fields by identity, finds the
+  same map, and hands the kernel no change. So the one way the door gives to edit data changed what was already
+  read and published nothing. Pull request 243 reported this first
+  ([appendix A.11](#a11-a-draft-that-changes-a-map-and-publishes-nothing)).
 
 This is the contract as written: a `Map` is opaque, "its owner's to keep unchanged". But `Read` types it as a `Map`,
 `type-tests/read.ts` holds that `.set` compiles, and so the natural line of code breaks the one thing a snapshot is
@@ -220,6 +237,10 @@ type Ended =
 ```
 
 - **Ending a transaction and reading a number are two members.** One returns `Ended`. The other reads.
+- **A step is one transaction, whichever way the store is given.** Under `transact` the step runs in one call and
+  each handler in a call nested inside it, which asks that the engine's transaction nests. Whether elmdb's does was
+  not checked. Pull request 243 proposes the port's member for this, a `step` that the store runs whole, and that
+  shape serves here too: what it gives back is `Ended`.
 - **A store that throws from either has said `unknown`.** The host believes a store as little as the kernel
   believes its unit.
 - **`aborted` and `unknown` both close the system, in this build.** The gate already has the path: a loss ends each
@@ -238,6 +259,7 @@ The cases, each held on the simulated store and on SQLite, through the package:
 | `ask` | the same | The ask ends `lost`. No ask is left pending |
 | Work settling, a timer, a view, a peer | the same | Every open ask ends. Nothing reaches the process as an unhandled rejection |
 | Anything | the same | No input is taken afterwards. One defect names the step and the store's reason |
+| One `send` whose handler raises an event, under `transact` | `committed` | `transact` was called once for the step, with each handler nested inside |
 | A start | the same | The start is refused, and its handle says so |
 
 ### 5.2. The simulated store fails every way a store can
@@ -408,10 +430,17 @@ Of the 21, I read the seven that raise more than one and only counted the rest:
 | One step, before its work or after | 14 | `answer({ prepare, work })` or `answer({ work, done })` |
 | One step if the work gave a value, another if it failed | 4: install, replace and both updates of a pack | `answer({ work, done })`, where `done` takes the outcome |
 | A step, work, a step | 2: create a terminal, disable a pack | `answer({ prepare, work, done })` |
-| A step, work, a step, work, a step | 1: restart a terminal | Declared phases. This is the one use apack has for them today |
+| A step, work, a step, work, a step | 1: restart a terminal | States. It is not a line: see below |
 
 So the decision takes the callback out of all 21 kinds of event, and by how many steps each raises, 20 of the 21
 handlers need no more than a two-phase answer has. None was rewritten to see.
+
+The restart is not a use for declared phases, which an earlier version of this section said it was.
+`docs/deferred/phases.md` on `legacy` read the same file at the same commit, site by site, and is right: the second
+step asks whether the terminal was closed while the session opened, the third asks again whether it is still live,
+and the work branches on whether a session was taken up or opened. Each terminal's record already carries a `kind`
+of `live`, `exited` or `closing`, a path kept by hand. That is a terminal that is a state of its own, with
+`restarting` a place in it. So apack has no caller for phases today, as that document found.
 
 **3. A key press carries the page's own event.** Four of the five kinds that others send with a function in them
 are a hotkey with `preventDefault` on it, and the same four carry a `Set` of the actions allowed. They are one
@@ -723,7 +752,7 @@ Each with what I would choose and what it costs.
 | | Builds | Its gate |
 |---|---|---|
 | 1 | Sections 5.1 to 5.4 | The first table of this document, as cases through the package, on SQLite and on the simulated store with every fault of 5.2 |
-| 2 | Decisions 3, 4 and 5 taken. Then 6.1 to 6.4 and 6.6 | No `awaits` at the door or in the contract. The ledger of forms passes. `open-files.ts` rewritten on 6.4. Declared phases have one exemplar, shaped as the terminal's restart is |
+| 2 | Decisions 3, 4 and 5 taken. Then 6.1 to 6.4 and 6.6 | No `awaits` at the door or in the contract. The ledger of forms passes. `open-files.ts` rewritten on 6.4. |
 | 3 | 6.5 and 6.7 | The workspace runs from the manual's examples. Someone who has not read design extends it |
 | 4 | Section 7 | Each row a claim with a measurement in the check |
 | 5 | Section 8, item 1, on the workspace | A seeded race in the workspace is found and replayed |
@@ -737,7 +766,7 @@ Steps 1, 2 and 4 touch different layers and can be built by different people at 
 
 **Run**, at `5e1a62d`, Node 24.16.0, 2026-12-10:
 
-- the six programs of appendix A.1 to A.6, each through `package/index.ts`;
+- the eight programs of appendix A.1 to A.6, A.10 and A.11, each through `package/index.ts`;
 - `npm run check`, 12 steps of 12 passing.
 
 **Run**, at apack `1b6afd4107`, TypeScript 5.9.3, 2026-12-10:
@@ -784,6 +813,7 @@ Steps 1, 2 and 4 touch different layers and can be built by different people at 
 - an `answers` table that is not written out where the state is defined is not in the 205;
 - which of the 21 handlers fit a two-phase answer is from how many steps each raises, and 14 of them were
   counted and not read. None was rewritten;
+- whether elmdb's `transact` nests, which a step that is one transaction asks of it;
 - that a `Date` reaches a window as text is from the encoder. The app was not run to look at one;
 - that the types can refuse a field typed as a `Map` or a `Date` was not tried at the door;
 - the two sketches of 6.4 were not written against an exemplar;
@@ -1431,3 +1461,45 @@ them, walked 154,199 values and looked into 114,664 objects. 34 processes report
 ```
 
 The `result` is the brain's own data reported to what started it, so it is the same `Error` seen twice.
+
+### A.10. A step that is two transactions
+
+```ts
+import { system, state } from '../package/index.ts'
+const log: string[] = []
+const transact = (run: () => unknown) => {
+  log.push('begin')
+  try { return run() } finally { log.push('commit') }
+}
+const sys = system({ transact, onDefect: (d: { message: string }) => log.push('defect ' + d.message) } as never)
+const s = sys.start('s', state<{ data: { n: number }; internal: { type: 'INNER' } }, { type: 'EV' }>()({
+  data: { n: 0 },
+  on: { EV: (_e, { data, raise }) => { log.push('EV'); raise({ type: 'INNER' }); return { data: { n: data.n + 1 } } } },
+  internal: { INNER: (_e, { data }) => { log.push('INNER'); return { data: { n: data.n + 1 } } } },
+} as never))
+await sys.settled?.()
+log.length = 0
+await sys.send(s, { type: 'EV' })
+console.log(log.join(', '))
+process.exit(0)
+```
+
+Gave: `begin, EV, commit, begin, INNER, commit`.
+
+### A.11. A draft that changes a `Map` and publishes nothing
+
+```ts
+import { system, state } from '../package/index.ts'
+const defects: string[] = []
+const sys = system({ onDefect: (d: { message: string }) => void defects.push(d.message) } as never)
+const s = sys.start('s', state<{ data: { counts: Map<string, number>; n: number } }, { type: 'KEPT' }>()({
+  data: { counts: new Map([['x', 1]]), n: 0 },
+  on: { KEPT: () => ({ data: (draft: { counts: Map<string, number> }) => { draft.counts.set('x', 2) } }) },
+} as never))
+const first = sys.read(s) as { data: { counts: Map<string, number> } }
+await sys.send(s, { type: 'KEPT' })
+console.log({ earlierReads: first.data.counts.get('x'), sameSnapshot: sys.read(s) === first, defects })
+process.exit(0)
+```
+
+Gave: `{ earlierReads: 2, sameSnapshot: true, defects: [] }`.
