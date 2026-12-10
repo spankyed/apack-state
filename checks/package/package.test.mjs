@@ -672,6 +672,65 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     bound.state.value.data.saved.sub instanceof MyArr,
     'unwrap preserves subclassed Array prototype beside mirror proxy',
   )
+  const subWithProxy = new MyArr()
+  const expectedSubData = sys.read(h).data
+  subWithProxy.push(bound.state.value.data)
+  subWithProxy.extra = bound.state.value.data
+  await bound.send({ type: 'SAVE', snapshot: subWithProxy })
+  ok(
+    bound.state.value.data.saved instanceof MyArr,
+    'unwrap preserves subclassed Array prototype when it holds a mirror proxy',
+  )
+  equal(bound.state.value.data.saved[0], expectedSubData, 'mirror proxy element inside subclassed Array is unwrapped')
+  equal(
+    bound.state.value.data.saved.extra,
+    expectedSubData,
+    'mirror proxy own property on subclassed Array is unwrapped',
+  )
+
+  // Prototype-inherited `__v_raw` getters/values and plain own `{ __v_raw }` objects are never invoked or collapsed
+  let protoRawCalls = 0
+  const protoWithGetter = Object.defineProperty({}, '__v_raw', {
+    get() {
+      protoRawCalls += 1
+      throw new Error('boom from prototype __v_raw')
+    },
+  })
+  const opaqueWithProtoGetter = Object.create(protoWithGetter)
+  await bound.send({ type: 'SAVE', snapshot: opaqueWithProtoGetter })
+  equal(protoRawCalls, 0, 'prototype __v_raw getter is never invoked by unwrap')
+  ok(
+    bound.state.value.data.saved === opaqueWithProtoGetter,
+    'opaque object with prototype __v_raw getter passes untouched',
+  )
+
+  const customWithProtoRaw = Object.create({ __v_raw: bound.state.value.data })
+  customWithProtoRaw.tag = 'keep-me'
+  await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
+  ok(bound.state.value.data.saved === customWithProtoRaw, 'non-plain object with prototype __v_raw is never collapsed')
+
+  const plainOwnRaw = { __v_raw: bound.state.value.data, tag: 'keep-me' }
+  const expectedOwnRawData = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: plainOwnRaw })
+  equal(
+    bound.state.value.data.saved,
+    { __v_raw: expectedOwnRawData, tag: 'keep-me' },
+    'plain own { __v_raw } is not collapsed',
+  )
+
+  // `readonly(data)` still unwraps cleanly even when state data itself owns a `__v_raw` field
+  const sVraw = state()({
+    data: { __v_raw: 'user-val', n: 1, saved: null },
+    on: { SAVE: (e) => ({ data: { saved: e.snapshot } }) },
+  })
+  const hVraw = sys.start('vraw', sVraw)
+  const vrawScope = effectScope()
+  t.after(() => vrawScope.stop())
+  const bVraw = vrawScope.run(() => app.runWithContext(() => useState('vraw')))
+  const expectedVrawData = sys.read(hVraw).data
+  await bVraw.send({ type: 'SAVE', snapshot: readonly(bVraw.state.value.data) })
+  equal(bVraw.state.value.data.saved, expectedVrawData, 'readonly(data) unwraps even when data owns a __v_raw field')
+
   const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
   cycPlain.snapshot.self = cycPlain.snapshot
   await bound.send(cycPlain)

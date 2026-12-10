@@ -94,8 +94,14 @@ const isPlainObject = (value: object): boolean => {
   return proto === Object.prototype || proto === null
 }
 
-const isPlainArray = (value: object): value is unknown[] =>
-  Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype
+const hasProtoProp = (value: object, key: PropertyKey): boolean => {
+  let proto = Object.getPrototypeOf(value) as object | null
+  while (proto !== null) {
+    if (Object.getOwnPropertyDescriptor(proto, key) !== undefined) return true
+    proto = Object.getPrototypeOf(proto) as object | null
+  }
+  return false
+}
 
 /** Resolves a mirror proxy (or Vue `readonly`/`shallowReadonly` wrapper over one) to its frozen kernel object without invoking getters. */
 const rawOf = (value: object): object | undefined => {
@@ -103,8 +109,11 @@ const rawOf = (value: object): object | undefined => {
   for (let depth = 0; depth < 8; depth++) {
     const direct = mirrorRaw.get(cur)
     if (direct !== undefined) return direct()
-    if (Object.getOwnPropertyDescriptor(cur, '__v_raw') !== undefined) return undefined
+    if (hasProtoProp(cur, '__v_raw')) return undefined
+    const desc = Object.getOwnPropertyDescriptor(cur, '__v_raw')
+    if (desc !== undefined && !('value' in desc)) return undefined
     const next: unknown = (cur as { readonly __v_raw?: unknown }).__v_raw
+    if (desc !== undefined && Object.is(next, desc.value)) return undefined
     if (next === null || typeof next !== 'object' || next === cur) return undefined
     cur = next
   }
@@ -122,7 +131,7 @@ const hasMirror = (root: unknown): boolean => {
     if (seen.has(cur)) continue
     seen.add(cur)
     if (rawOf(cur) !== undefined) return true
-    if (!isPlainArray(cur) && !isPlainObject(cur)) continue
+    if (!Array.isArray(cur) && !isPlainObject(cur)) continue
     for (const key of Reflect.ownKeys(cur)) {
       const desc = Object.getOwnPropertyDescriptor(cur, key)
       if (desc === undefined || !('value' in desc)) continue
@@ -149,11 +158,13 @@ const unwrap = (root: unknown): unknown => {
     if (raw !== undefined) return raw
     const existing = copies.get(value)
     if (existing !== undefined) return existing
-    if (!isPlainArray(value) && !isPlainObject(value)) return value
+    if (!Array.isArray(value) && !isPlainObject(value)) return value
     let dst: object
-    if (isPlainArray(value)) {
+    if (Array.isArray(value)) {
       const arr: unknown[] = []
       arr.length = value.length
+      const proto: unknown = Object.getPrototypeOf(value)
+      if (proto !== Array.prototype) Object.setPrototypeOf(arr, proto as object | null)
       dst = arr
     } else {
       dst = Object.create(Object.getPrototypeOf(value) as object | null) as object
@@ -167,7 +178,7 @@ const unwrap = (root: unknown): unknown => {
   for (let i = 0; i < queue.length; i++) {
     const src = queue[i]!
     const dst = copies.get(src)!
-    const isArr = isPlainArray(src)
+    const isArr = Array.isArray(src)
     for (const key of Reflect.ownKeys(src)) {
       if (isArr && key === 'length') continue
       const desc = Object.getOwnPropertyDescriptor(src, key)
