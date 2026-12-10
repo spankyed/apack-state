@@ -1,7 +1,9 @@
 // Everything a change must pass, and all CI runs: `npm run check`. Each part says what it found, and the command
 // fails if any part did.
 import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
 import * as path from 'node:path'
+import ts from 'typescript-6'
 import { CLAIMS } from './claims.mjs'
 import { docsProblems } from './docs-check.mjs'
 import { LAYERS, layersProblems } from './layers.mjs'
@@ -40,7 +42,32 @@ part(
   layersProblems(ROOT),
   `${Object.keys(LAYERS).length} layers, each a project that references only what it may see`,
 )
-bin('types', 'typescript/bin/tsc', ['-b'], 'every layer compiles, against the language’s own library and nothing else')
+const runStatus = (args) => {
+  const ran = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' })
+  return ran.status === 0 ? [] : `${ran.stdout}${ran.stderr}`.trim().split('\n')
+}
+const importFeatureOnlyPackage = () => {
+  const rel = path.join('checks', 'real', 'import', 'feature.ts')
+  const allowed = '../../../package/index.ts'
+  const info = ts.preProcessFile(fs.readFileSync(path.join(ROOT, rel), 'utf8'), true, true)
+  const problems = []
+  for (const file of info.importedFiles) {
+    if (file.fileName !== allowed) {
+      problems.push(`${rel} imports '${file.fileName}', and may import only '${allowed}'`)
+    }
+  }
+  for (const ref of [...info.referencedFiles, ...info.typeReferenceDirectives]) {
+    problems.push(`${rel} has reference directive '${ref.fileName}', and may import only '${allowed}'`)
+  }
+  return problems
+}
+const tsc = path.join('node_modules', 'typescript/bin/tsc')
+const typeProblems = runStatus([tsc, '-b'])
+if (typeProblems.length === 0) {
+  typeProblems.push(...importFeatureOnlyPackage())
+  typeProblems.push(...runStatus([tsc, '-p', path.join('checks', 'real', 'import', 'tsconfig.json'), '--noEmit']))
+}
+part('types', typeProblems, 'every layer compiles, against the language’s own library and nothing else')
 bin('format', 'oxfmt/bin/oxfmt', ['--check', '.'], 'every file is as the formatter leaves it')
 bin('lint', 'oxlint/bin/oxlint', ['--deny-warnings'], 'the linter finds nothing')
 
