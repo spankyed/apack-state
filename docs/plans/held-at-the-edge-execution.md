@@ -124,7 +124,8 @@ reader of each change.
 
 It is written in the forms on `master` when it is written, which has rows 3 and 5: an answer is declared without
 its name, and `done` may be left out. The work is a real `async` function that reads a file the test
-wrote. Nothing in it is scheduled by the test.
+wrote. The read is real and no clock is faked. A case may hold the work's return on a promise it settles, so
+that what happens while the work runs is sequenced and not raced.
 
 **Must stay true.** Four behaviours, each a case:
 
