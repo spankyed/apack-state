@@ -14,6 +14,9 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
 - **The nine decisions of RFC section 12 are taken**, by the owner on 2026-12-10. No row waits on one.
 - **One pull request does one row of the table below.** If the work needs something a later row owns, stop and
   report. Do not widen the scope and do not add a form, an option or an export the row does not name.
+- **What RFC section 10 lists as not built is not proposed again by argument.** Each row says what would change it:
+  bring that, measured. And what an existing form means is not changed until its real uses are counted, in the
+  exemplars and in apack, with the count in the pull request. A reviewer from outside is given section 10 first.
 - **Order inside a pull request:** the claim (`tools/claims.mjs`), the failing case, the reference, then `core/`.
   The reference stays readable: every lookup a scan, every change a copy.
 - **Both kernels agree.** A change to what a step gives is made in `reference/` and `core/` in the same pull
@@ -919,7 +922,7 @@ the order is the rule's: the claim, the failing case, `reference/`, then `core/`
 - A run is not kept across a system made again: nothing here writes one down.
 
 **The claim.** One is added: an event or an ask that names a run is taken by that run or by none. No claim is
-reworded, and `handle.is-an-address` stays true and held.
+reworded, and `handle.is-an-address` and `package.binding-follows-its-address` stay true and held.
 
 **Cases**, in `conformance/` for both kernels and through the package on SQLite:
 
