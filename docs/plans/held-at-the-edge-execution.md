@@ -11,7 +11,7 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
 
 - **Read first:** `CLAUDE.md`, the RFC sections the pull request names, and `docs/design.md` for the form touched.
 - **Target `master`.** Never touch `legacy`. Start after pull request 244 is merged.
-- **The eight decisions of RFC section 12 are taken**, by the owner on 2026-12-10. No row waits on one.
+- **The nine decisions of RFC section 12 are taken**, by the owner on 2026-12-10. No row waits on one.
 - **One pull request does one row of the table below.** If the work needs something a later row owns, stop and
   report. Do not widen the scope and do not add a form, an option or an export the row does not name.
 - **Order inside a pull request:** the claim (`tools/claims.mjs`), the failing case, the reference, then `core/`.
@@ -68,12 +68,13 @@ Stop, and report the question with what was found, when:
 | 14 | The router binding | 9, and 1 to 8 merged | `package/`, `checks/`, `type-tests/` |
 | 15 | The gate is checked on a store that syncs later | 1 | `sim/`, `models/`, `checks/`, `tools/`, `package/testing.ts` |
 | 16 | The host asks for the sync, and a store says what it is | 15 | `host/`, `runtime/`, `sim/`, `models/`, `checks/`, `package/`, `type-tests/` |
+| 17 | A click reaches the state it was shown | 1, 9 | `contract/`, `reference/`, `core/`, `conformance/`, `host/`, `runtime/`, `package/`, `type-tests/` |
 
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
 
 3 and 5 are merged (pull requests 249 and 250). 0a is next and 1 follows it. Whatever merges after 0a keeps its
-feature passing. 9 is written after 1 is merged. 15 and 16 are taken straight after 1. 12, 13, 15 and 16 land before
+feature passing. 9 is written after 1 is merged. 15 and 16 are taken straight after 1. 12, 13, 15, 16 and 17 land before
 apack moves.
 
 **Not in this plan**, each needing a plan of its own once 1 to 8 are merged: the workspace, the manual, the rest of
@@ -98,6 +99,7 @@ section 8, the paper, and apack's move. Three more are owed before apack moves a
 | 10 | 14 |
 | 11 | 15 |
 | 12 | 16 |
+| 14 | 17 |
 | 8, 9, 13 | none: apack's move, the workspace and manual, the paper |
 | none | 0a: one feature run whole, kept passing by every row after it |
 
@@ -781,7 +783,7 @@ defect naming the bound, and past the hard one the gate closes.
   still shows. An event sent to it through `System.send` gives an `ignored` trace and no defect, and `send`
   resolves. An ask of it ends `unavailable`. An event to an address that never was is still a defect. All three
   are what the runtime and kernel do today (`runtime/index.ts`, `named` and `running`); the case holds them with
-  the sync held, where a reader is behind. Do not add an incarnation to a handle: a handle names a place.
+  the sync held, where a reader is behind. A handle names a place. Row 17 is where what a component sends names a run.
 - **Closing does not wait on the gate** (RFC 5.6). With steps held that carry a launch, a release and an abort,
   the system is closed two ways, by `close` and by the store saying `lost`. In each, every ask ends, the work's
   signal is aborted, each hold's `release` is called once, and `settled()` resolves once those have settled. A
@@ -882,6 +884,56 @@ number, in `sim/`'s store, which the kit's case then fails.
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
 on. Letting a step that touched no store leave early, and starting a load early, wait for that reading, each as a
 claim with a model first.
+
+## 17. A click reaches the state it was shown
+
+RFC 5.7 and decision 9. It needs row 1, and row 9, which is where `Bound.send` is. It changes what a kernel takes, so
+the order is the rule's: the claim, the failing case, `reference/`, then `core/`.
+
+**The rule.**
+
+- The `event` and `ask` inputs gain an optional `run`. One that names a run is taken only where the state running at
+  `to` has that run. Where it has another, or nothing runs there, no handler runs. An event gives one `ignored` trace
+  whose line says the run it named has ended, and an ask ends `unavailable` with that reason. The words are the same
+  in both kernels, and are not the words for an address where nothing runs.
+- An input that names no run is by place, as today. The `stop` input is not changed. What a handler tells or raises,
+  what a peer sends, and what work, a timer or a hold gives are not changed.
+- `Kernel` gains `run(config, address)`, the run of what runs there or `undefined`. `Value` is not changed. The host
+  gives it beside `read`, from the configuration a reader is shown.
+- `Handle` gains an optional `run`. `start`, `startFor`, `at` and `child` give a handle with none, as today.
+  `system.shown(handle)` gives a handle of the same address with the run a reader is shown there now, or `undefined`
+  where it is shown nothing.
+- `system.send` and `system.ask` pass the handle's run where it has one. One that names a run is never the defect "no
+  state was ever started there". `system.stop` and `system.read` do not look at it.
+- The binding keeps, for each address it reads, the run beside the snapshot, taken at the same moment. `Bound.send`
+  names the run last shown at its address, and goes on naming it while it is shown nothing there. It sends by place
+  only where it was never shown a run there. Row 9's mirror carries the run beside it.
+- A `Bound.send` that reached nothing resolves as any send does. Row 14 waits on it and reads nothing from it
+  resolving.
+- A run is not kept across a system made again: nothing here writes one down.
+
+**The claim.** One is added: an event or an ask that names a run is taken by that run or by none. No claim is
+reworded, and `handle.is-an-address` stays true and held.
+
+**Cases**, in `conformance/` for both kernels and through the package on SQLite:
+
+- A state is stopped and started again at its address. An event and an ask that name the first run reach nothing, with
+  the trace and the reason above, and the same two by place reach the second.
+- A child begun again with other arguments is another run: an event naming the first reaches nothing.
+- A state that moves between its own states keeps its run: an event naming it is taken after the move.
+- An event naming a run is postponed, and its state is left: it is not handled by a later run.
+- Through the binding, on row 0a's feature: the component is shown a run, the state is stopped and started again with
+  the sync held, and the click reaches nothing. Then the component is given the new snapshot and the click is taken.
+- Through the binding, for a keyed child: it is removed and that is published, it is added again and that is held, and
+  the click reaches nothing. This is the case a binding that forgets the run when shown nothing fails.
+- A component never shown a run at its address sends by place.
+- `system.shown` gives `undefined` where nothing is shown, and a handle that reaches only that run where one is.
+- A handle from `start` and one from `at` reach whoever is there, before and after a stop and a start.
+
+**Mutants** the cases must kill: compare nothing; give a moved state a new run; let `Bound.send` send by place; let it
+send by place once it is shown nothing; compare the run a reader is shown and not the one committed.
+
+**Verify.** `npm run check` passes with the new claim held, and no case that existed before the row is changed.
 
 ## The adapter over elmdb: apack's, specified here
 
