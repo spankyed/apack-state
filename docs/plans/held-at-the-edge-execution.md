@@ -47,7 +47,7 @@ Stop, and report the question with what was found, when:
 | # | Pull request | Needs | Layers touched |
 |---|---|---|---|
 | 0 | Housekeeping | 244 merged | none |
-| 0a | One feature, run whole | 0 | none: `checks/real/import/` |
+| 0a | One feature, run whole | 0 | none: `checks/real/import/`, and `tools/` for its compile step |
 | 1 | The store runs the step | 0a | `host/`, `runtime/`, `sim/`, `checks/real/`, `checks/package/`, `package/`, `tools/` |
 | 2 | The simulated ports fail every way | 1 | `sim/`, `models/`, `checks/` |
 | 3 | A defect is loud | 0 | `package/` |
@@ -68,10 +68,9 @@ Stop, and report the question with what was found, when:
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
 
-0a is first. 3 and 5 need only row 0 and can be written beside it, and 1 follows it. Whatever merges after 0a
-keeps its feature passing. 1 and 3 both touch `package/`, so the second to merge
-rebases. 9 is written after 1 is merged. 15 and 16 are taken straight after 1. 12, 13, 15 and 16 land before apack
-moves.
+3 and 5 are merged (pull requests 249 and 250). 0a is next and 1 follows it. Whatever merges after 0a keeps its
+feature passing. 9 is written after 1 is merged. 15 and 16 are taken straight after 1. 12, 13, 15 and 16 land before
+apack moves.
 
 **Not in this plan**, each needing a plan of its own once 1 to 8 are merged: the workspace, the manual, the rest of
 section 8, the paper, and apack's move. Three more are owed before apack moves and have no row here:
@@ -104,7 +103,7 @@ section 8, the paper, and apack's move. Three more are owed before apack moves a
   236 to 239 as the stack being built, and this plan replaces it as the handoff (RFC section 11).
 - Merge 245, which takes the router binding off `master`. 246 stays a draft until row 14.
 - Pull requests 237, 238 and 239 are not merged as they are. Rows 5 and 7 take what is kept from them.
-- This is the owner's to do, or to tell an agent to do. It is listed so that row 1 does not start before it.
+- This is the owner's to do, or to tell an agent to do. It is listed so that row 0a does not start before it.
 
 ## 0a. One feature, run whole
 
@@ -123,7 +122,8 @@ reader of each change.
 - `import.test.mjs`, which runs it on `checks/real/sqlite-store.mjs`, a real clock and real promises, and reads
   it through `package/vue.ts` as `checks/package/package.test.mjs` does.
 
-It is written in the forms on `master` today. The work is a real `async` function that reads a file the test
+It is written in the forms on `master` when it is written, which has rows 3 and 5: an answer is declared without
+its name, and `done` may be left out. The work is a real `async` function that reads a file the test
 wrote. Nothing in it is scheduled by the test.
 
 **Must stay true.** Four behaviours, each a case:
@@ -132,9 +132,12 @@ wrote. Nothing in it is scheduled by the test.
   the store has said the commit is durable.
 - An import whose document's revision changed while the work ran is refused: the ask ends as a refusal that
   names the revision, and no row is written.
-- A completion that lands after the state that owned the work was left changes nothing: no row, no output, no
-  defect.
-- A Vue reader shows the accepted document, and is not run again by a step that did not change it.
+- A completion that lands after its owner was stopped changes nothing: the system is stopped while the import's
+  work runs, the ask ends as a stop ends it, and when the work then settles there is no row, no output and no
+  defect. The owner is stopped and not left by an event: an answering state left with its work in flight is a
+  defect that tells the asker `abandoned` (`docs/design.md`), which is another case and not this one.
+- A Vue reader shows the accepted document, and is not run again by a step that changed no state it reads. Row 9
+  narrows that to a field, and tightens this case when it does.
 
 **Not in scope.** A surfaced failed commit: that is row 1's, which adds the case here. A second feature. A
 router. Anything in a layer: this row changes no layer's source.
@@ -146,9 +149,10 @@ after in the description, under "no real use gets worse". If it got longer or ha
 **Verify.** The four cases pass on both kernels. Mutants tried: write the row before the revision is compared;
 let a late completion through; answer before the store says durable. Each fails a case.
 
-**Unsure.** Whether `tools/layers.mjs` takes a compiled project under `checks/`, which it lists as holding no
-layer. If it does not, stop and report: do not move the feature into a layer, and do not leave it unchecked by
-the compiler.
+**Decided.** `feature.ts` has a `tsconfig.json` of its own beside it and is compiled by a step the `types` step of
+`npm run check` runs. It is not a reference of the root `tsconfig.json`: `tools/layers.mjs` holds those to the
+layers' names, and `checks/` holds no layer. Do not move the feature into a layer, and do not leave it unchecked
+by the compiler.
 
 ## 1. The store runs the step
 
@@ -175,7 +179,7 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
   taken afterwards. They stay two kinds in
   the type.
 - An awaited `send` rejects with an error whose `kind` is `'aborted'` or `'unknown'` and whose `cause` is the
-  store's reason. It is one exported class, so a caller can test for it.
+  store's reason. It is one exported class, so a caller can test for it. Row 16 adds a third kind, `'lost'`.
 - A `start` whose commit fails still returns its handle and does not throw. The host's `taken` is told `false`,
   the system is closed as above, and the handle reads as any handle of a closed system does.
 - After a step that did not commit, the configuration in memory is the one from before the step, and none of the
@@ -213,7 +217,8 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
   simulated store, for each of: awaited `send`, `ask`, a `start`, work settling, a timer, a view and a peer. Each ends
   as the table in 5.1 says.
 - Row 0a's feature gains its fifth case: a commit that SQLite refuses during an import closes the system, the
-  ask ends `unconfirmed`, and the Vue reader shows that the system closed and why.
+  ask ends `unconfirmed`, `onClose` is told a reason that begins `aborted: `, and the Vue reader still shows the
+  last accepted document. The binding has no way to say a system closed, and this row does not give it one.
 - A.10 gives `begin, begin, EV, commit, begin, INNER, commit, commit`: one outer pair around the step, and a
   nested pair around each handler. Today it gives two pairs side by side.
 - Pull request 243's cases 1.1 to 1.3 pass on both kernels. Read them in 243: RFC section 13 makes them part of
@@ -401,9 +406,9 @@ as `prepare`'s result.
 - The walk for functions in a configuration is a case, and a mutant that stores a closure in an entry fails it.
 - The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
 - One apack file is written in the declared form (see Decided) and no real use in it is longer than today.
-- **Before `awaits` is deleted**, the two handlers Decided names are written in the forms that remain, each shown
-  before and after in the pull request. If either is longer or harder to read than apack's, stop and report it
-  as a finding, with `awaits` still on the tree: the decision can then be looked at again on evidence.
+- The two handlers Decided names are written in the forms this row leaves, each shown beside apack's in the pull
+  request. If either is longer or harder to read than apack's, stop and report it as a finding and do not merge
+  the row: `awaits` is then still on `master`, and the owner has the evidence.
 
 **Decided.**
 
@@ -413,11 +418,15 @@ as `prepare`'s result.
   first comment.
 - **Two more handlers are transcribed, the ones the RFC's census could only count**, both at apack's
   `1b6afd4107`, each naming its source and commit in its first comment:
-  - `INSTALL_PACK` of `packages/apack-host/src/features/packs/be/system.ts`, which takes one step if its work
-    gave a value and another if it failed. It becomes `answer({ work, done })` in `exemplars/pack-install.ts`.
+  - `INSTALL_PACK` of `packages/apack-host/src/features/packs/be/system.ts`, which refuses `busy` before
+    any work, then takes one step if its work gave a value and another if it failed. It becomes
+    `answer({ prepare, work, done })` in `exemplars/pack-install.ts`, with the refusal in `prepare`.
   - `terminal.RESTART_TERMINAL` of `packages/default-setup/src/features/code/be/features/terminal.ts`, the one
     handler that is a step, work, a step, work, a step. It becomes states, with `restarting` one of them, in
     `exemplars/terminal-restart.ts`. It is not written as a sequence, and declared phases are not built for it.
+    The handler answers its asker only when the whole restart is done, and a state that answers may not be left
+    with its work unsettled (`docs/design.md`). How the asker is answered across the states is what this
+    transcription is to find. If it cannot be done without a use worse than apack's, that is the finding.
   Each keeps what its handler does and leaves out what is apack's alone, as `exemplars/library.ts` does.
 - **`forward`'s entry is `{ to, ask, args }`**: the address forwarded to, the ask's name, and its args.
 
@@ -450,9 +459,11 @@ This row makes the wrapped forms the same, since it is the row that rewrites the
 
 - The short hold's `release`, the one the door supplies, returns what the cleanup returned, so the host waits on
   it as on any `release`.
-- A work's `defer`: the work's result is passed on once every deferred cleanup has settled, last first. Where the
-  work is dropped, the drain waits for them.
-- A cleanup that rejects is a defect, as one that throws is. It is never an unhandled rejection.
+- A work's `defer`: the cleanups run one after another, last first, each awaited before the next, and the work's
+  result is passed on once the last has settled. Where the work is dropped, the drain waits for them.
+- A cleanup that rejects is treated as one that throws is today, and is never an unhandled rejection: a hold's
+  cleanup is a defect; a deferred cleanup of work that ended fails the work; a deferred cleanup of work that was
+  dropped is a defect.
 - When a drain resolves, every cleanup that was registered has settled. This is a claim, held by cases.
 - No bound is added. A cleanup that never settles holds the drain open, as a `release` that never settles does
   today. Whether a release is bounded is row 11's question.
@@ -461,10 +472,11 @@ This row makes the wrapped forms the same, since it is the row that rewrites the
 asynchronous cleanup in place of waiting for it: closing a handle is asynchronous, and the host already waits.
 
 **Verify.** `flow-runs.ts` behaves as before under its existing cases. No exemplar uses `stateIn` or `effect`.
-Type tests for `defineNet` cover a wrong peer name and a wrong ask. For each of a short hold's cleanup and a
-work's `defer`, on work that ended and on work that was dropped, a case holds the cleanup open on a promise the
-case settles: the drain and `idle` stay pending until it does. A cleanup that rejects raises one defect and no
-unhandled rejection. Mutant tried: drop the promise a cleanup returns.
+Type tests for `defineNet` cover a wrong peer name and a wrong ask. Three cases each hold a cleanup open on a
+promise the case settles: a short hold's cleanup as its state is left, a work's `defer` as the work ends, and a
+work's `defer` as the work is dropped. In each, the drain's promise and `settled` stay pending, and `idle` stays
+false, until the cleanup settles. Three more reject the cleanup: the first and third raise one defect, the
+second fails the work, and none is an unhandled rejection. Mutant tried: drop the promise a cleanup returns.
 
 **Decided.** Pull request 238's hold with a function entry is taken: it is the short form `effect` becomes, as the
 RFC's table for 238 says. It is the same hold, not a second form: the contract's `Hold` still requires `release`, and
@@ -741,10 +753,11 @@ defect naming the bound, and past the hard one the gate closes.
   `volatile` keeps nothing outside memory, as today, and is volatile.
 - A store with a watermark keeps telling the host as it does today, through the watcher in `host/index.ts`:
   `durable(upTo)` and `lost(durable, why)`. It gains one member, which the host calls to ask that a commit be
-  made durable.
+  made durable. The answer comes through the watcher, as `durable` or `lost`. The member returns nothing or a
+  promise: a throw from it, or a promise it returns that rejects, says the ask could not be made or confirmed.
 - The host calls that member when the gate holds an output.
 - Two bounds, a time and a count.
-- `sim/`'s store can answer that ask each way: `durable`, `lost`, a throw, never, and late. It can also
+- `sim/`'s store can answer that ask each way: `durable`, `lost`, a throw, a rejection, never, and late. It can also
   lose its tail at a recovery and number the next commit in a new epoch.
 
 **Must stay true.**
@@ -754,7 +767,7 @@ defect naming the bound, and past the hard one the gate closes.
   first. A write with no output asks for none. Quiescence asks for one. No sync is asked for by a clock: the two
   time bounds below are the only timers this row adds.
 - One ask in flight. When the store tells `durable`, the watermark rises to the number it gives, and the host asks
-  again if a held step with an output is past it. On `lost` or a throw the gate closes through the loss path, at the
+  again if a held step with an output is past it. On `lost` the gate closes through the loss path, at the
   highest number the gate has been told. That number is kept, as the floor: it is not discarded.
 - A step that read the store depends on the number it read at. No step leaves ahead of the watermark in this row.
 - **The time bound.** Soft: a sync that has not answered in a set time. Hard: a second, much longer time. A sync
@@ -771,7 +784,10 @@ defect naming the bound, and past the hard one the gate closes.
   with `kind: 'lost'`. A store cannot tell the watcher instead: the host takes one thing at a time (`turn`,
   `host/index.ts`), so what the watcher is told while a step runs is taken after the step has ended, by which time
   `unknown` has closed the system as unconfirmed. A case holds it: a loss found inside `step` ends open asks `lost`,
-  raises the loss defect, and not the defect of a failed commit. Past a hard bound the host sends the gate's `stop`
+  raises the loss defect, and not the defect of a failed commit. The exported error class's `kind` gains
+  `'lost'`, `onClose` is told a reason that begins `lost: `, and a `start` whose step ends `lost` returns its
+  handle with `taken(false)`, as row 1's failed `start` does.
+- Past a hard bound the host sends the gate's `stop`
   input at once (`core/gate.ts`), asking for no further sync: what the store has told durable leaves, the rest is
   dropped as `unconfirmed`, and open asks end. Nothing is said to be lost.
 - A `stop` the program asks for is different: it asks for one last sync and waits for it no longer than the soft
@@ -814,8 +830,9 @@ and the claim is recorded held for those two. Row 15's firing case stays: it now
 volatile, and shows the output leaving early, which is what volatile means. The prefix check passes on the simulated
 store under every schedule, with every answer the ask can get. The sync counts hold. Mutants tried: raise the
 watermark to the commit at resolve time; ask for a sync on a step with nothing to send; drop a bound; close the gate
-as a loss on the soft time; close it as a loss on the hard time; make `stop` wait for a sync without limit; raise the
-watermark across an epoch on the number, in `sim/`'s store, which the kit's case then fails.
+as a loss on the soft time; close it as a loss when the ask rejects; treat a step that ends `lost` as `unknown`; close
+it as a loss on the hard time; make `stop` wait for a sync without limit; raise the watermark across an epoch on the
+number, in `sim/`'s store, which the kit's case then fails.
 
 **Decided.**
 
@@ -884,10 +901,10 @@ place.
 - **The step is not run again.** elmdb's author suggests waiting on the commit and running the step again where
   it was kept. Decision 2 builds no replay, so the system closes and a restart reads the rows. `holds` removes
   the case.
-- The adapter keeps the highest number it has reported. Where it uses the read that does not sync
-  (`admin.durable`), a `not_yet` for a number at or below that is not a loss. hardwood's author reports that the
-  commit is on disk, and names `crates/kernel/tests/epochs.rs` in `spankyed/hardwood`. Read that test first. A
-  `lost` is always reported, whatever number is kept, and a rejection is passed on as a rejection: the host
+- The adapter keeps the highest number it has reported. Where it uses the read that does not sync (`admin.durable`), a
+  `not_yet` for a number at or below that is not a loss. hardwood's author reports that the commit is on disk, and
+  names `crates/kernel/tests/epochs.rs` in `spankyed/hardwood`. Read that test first. A `lost` is always reported,
+  whatever number is kept, and a rejection of the wait is passed on as the ask's own promise rejecting: the host
   closes as a stop on it (row 16).
 - It passes the kit's cases for a store. Losing writes that were not synced needs a filesystem that drops them,
   which a killed process does not give.

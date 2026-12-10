@@ -239,6 +239,9 @@ three: the binding and the two costs are [milestone 3](#7-milestone-3-locality)'
 
 ### 5.1. A commit ends one of three ways
 
+A fourth, `lost`, is added by [5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) for a store with a
+watermark that finds, as a step begins, that what it committed is gone. This section is the three every store has.
+
 The paper already asks for it (section 5.4): "Adapter contracts must distinguish a definite abort from an uncertain
 outcome." The store's port does not. `committed()` reads the last commit's number and, in the SQLite store, also
 ends the transaction, and the port says nothing of what a throw from it means.
@@ -778,12 +781,12 @@ Design's Open section has two questions that every real resource asks, and apack
 - A handler of a step is handed no `use`, so undoing a step never means undoing a call on a handle.
 - When the state is left, the work's signal aborts, and `release` runs once what borrowed the value has let go. A
   borrower that does not let go is a defect.
-- A third thing found by a review is not design and is fixed with `effect`'s move into `holds`: a cleanup that
-  returns a promise is not waited for in the forms the door wraps, though a hold's own `release` is. A drain
-  resolves with the cleanup still running.
 - Two things the design has to settle, found by a review. A bare `await use(name)` does not say when the borrow
   ends, short of the work settling, where `use(name, (held) => ...)` does. And a borrower blocked on a call that
   only `release` unblocks, as a read on a handle that closing ends, waits for ever if `release` waits for it.
+- One more thing a review found is not design, and is fixed with `effect`'s move into `holds`: a cleanup that
+  returns a promise is not waited for in the forms the door wraps, though a hold's own `release` is. A drain
+  resolves with the cleanup still running.
 
 Neither `update` nor `use` is built in the first three steps of section 13. They are written against `open-files.ts`
 first, and they are answered before apack moves. Until then an author's way through is a handle in a table beside the
@@ -913,8 +916,9 @@ None of it is started before the first step of milestone 1, the store running th
    step sent. A function over that log answers the questions an author asks: why this is running, why that result
    was dropped, what this ask is waiting for. Text first. An inspector is the same function drawn.
 4. **A system starts from its rows.** The settled writes RFC, section 11.1: the rows are the configuration, and
-   reconciling it launches again what was in flight. [Section 6.1](#61-the-configuration-is-data) decided that
-   it can, and found what it still needs: what each piece of work was given, kept in its entry.
+   reconciling it launches again what was in flight. [Section 6.1](#61-the-configuration-is-data) decided what
+   it needs first, a configuration that is data, and found two things still missing: what each piece of work was
+   given, kept in its entry, and a rule for a definition's identity across builds, which nothing here specifies.
 
 5. **In development, each step runs on the reference as well.** The reference is a second answer to every input,
    so a difference between it and `core/` is a defect that names the input, found while an application is being
@@ -1030,39 +1034,34 @@ All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the
 not enough. That agreement is not a review by anyone independent: the four were written by
 agents of one lineage.
 
-1. **The configuration is data.** It costs `awaits`, and makes a sequence of work a declaration.
-   [Section 6.1](#61-the-configuration-is-data) has what the decision finds and what follows.
-2. **A failed commit closes the system**, for `aborted` and for `unknown`, which stay two kinds in the type. No
-   replay is built, and pull request 236 waits. It costs a restart where a retry might have served.
-3. **A value is plain data and nothing else:** nothing, a truth, a number, text, a list, and an object of these. A
-   `Map`, a `Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a state's
-   data, an event, an ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set`
-   or instance in any state's data, and its wire is JSON. It costs apack three dates and one error in data, twelve
-   kinds of event with a date and four with a set, two answers, one arm of one type, and the hotkey's
-   `preventDefault`, which has no replacement yet. **Taken in two stages.** The rule is on in this package from
-   the second step of section 13, which costs apack nothing while it installs `legacy`. It is on for apack only once
-   the three items of [section 5.3](#53-data-is-values) are done and each date and set that changes is shown to
-   make no use of it worse. That second stage is where the decision may be looked at again, with the evidence.
-4. **State data may not hold itself, and a value reached twice is a value, not a cell.** A cycle is refused. An
-   object may sit in two places, and an edit through one of them changes that place alone. That is what the
-   data is after it has crossed the wire or been read back from rows, where nothing is shared, so it is the only
-   meaning that survives a restart. It changes what the draft does today, which is to change both places
-   (`door/draft.ts`). Refusing a cycle alone would not do: what is left is a graph with shared nodes, and a
-   draft that finishes from the paths it wrote would leave the other place stale. Together they buy a draft
-   that costs what it touches.
-5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
-   `follows`, `exit` and `invariants` are owed.
-6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
-   [section 13](#13-sequence-and-gates) puts before it, once what the move
-   measures is written down (pull request 241, section 8). An earlier version of this document put the workspace
-   first.
-7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9 and
-   11, and gives up nothing the present evidence could hold anyway.
-8. **What leaves waits for the disk, on apack's store too.**
-   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step with an
-   output one sync, about three milliseconds on the one machine read, and a write with no output nothing. The
-   figure is confirmed by a reading on apack's own store when its adapter is written. That reading is where the
-   decision may be looked at again, and the bounds are options, so a worse figure changes a number first.
+1. **The configuration is data.** It costs `awaits`, and with it a sequence of work inside one ask, which is written
+as states until declared phases are built. [Section 6.1](#61-the-configuration-is-data) has what the decision finds
+and what follows. 2. **A failed commit closes the system**, for `aborted` and for `unknown`, which stay two kinds in
+the type. No replay is built, and pull request 236 waits. It costs a restart where a retry might have served. 3. **A
+value is plain data and nothing else:** nothing, a truth, a number, text, a list, and an object of these. A `Map`, a
+`Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a state's data, an event, an
+ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set` or instance in any state's
+data, and its wire is JSON. It costs apack three dates and one error in data, twelve kinds of event with a date and
+four with a set, two answers, one arm of one type, and the hotkey's `preventDefault`, which has no replacement yet.
+**Taken in two stages.** The rule is on in this package from the second step of section 13, which costs apack nothing
+while it installs `legacy`. It is on for apack only once the three items of [section 5.3](#53-data-is-values) are done
+and each date and set that changes is shown to make no use of it worse. That second stage is where the decision may be
+looked at again, with the evidence. 4. **State data may not hold itself, and a value reached twice is a value, not a
+cell.** A cycle is refused. An object may sit in two places, and an edit through one of them changes that place alone.
+That is what the data is after it has crossed the wire or been read back from rows, where nothing is shared, so it is
+the only meaning that survives a restart. It changes what the draft does today, which is to change both places
+(`door/draft.ts`). Refusing a cycle alone would not do: what is left is a graph with shared nodes, and a draft that
+finishes from the paths it wrote would leave the other place stale. Together they buy a draft that costs what it
+touches. 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the
+exemplars `follows`, `exit` and `invariants` are owed. 6. **The workspace gates the paper, not apack's move.** apack
+moves after milestones 1 and 2 and the other steps [section 13](#13-sequence-and-gates) puts before it, once what the
+move measures is written down (pull request 241, section 8). An earlier version of this document put the workspace
+first. 7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9
+and 11, and gives up nothing the present evidence could hold anyway. 8. **What leaves waits for the disk, on apack's
+store too.** [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step
+with an output one sync, about three milliseconds on the one machine read, and a write with no output nothing. The
+figure is confirmed by a reading on apack's own store when its adapter is written. That reading is where the decision
+may be looked at again, and the bounds are options, so a worse figure changes a number first.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
@@ -1075,8 +1074,9 @@ The first three go in this order, and the execution plan cuts them into eight pu
 step: no real use gets worse.** An exemplar, or an apack file written against the change, is no longer and no harder
 to read than before, and where one is, the step stops and reports it. The plan adds one feature before step 1, an
 import on SQLite through the public package and the Vue binding, that every step after it keeps passing: it is the one
-place the package, a real store and the binding meet before the workspace of step 9. Step 2 is where this is most at
-risk: a field that held a `Date` holds a number, and an event that carried a `Set` carries a list.
+place the package, a real store and the binding meet before the workspace of step 9. Step 2 is where a real use is
+most at risk of getting worse: a field that held a `Date` holds a number, and an event that carried a `Set` carries a
+list.
 
 | | Builds | Its gate |
 |---|---|---|
@@ -1145,6 +1145,11 @@ risk: a field that held a `Date` holds a number, and an event that carried a `Se
 - pull request 239 at its head `49f27af`: `givenOf` gives the contract's symbol;
 - on elmdb's `feat/elmdb-v3`: `last_commit` gives the reading sequence inside a unit; in `spankyed/hardwood`:
   `reader` recovers a poisoned session first.
+
+**Read and not run, for the corrections after this document merged:** `host/index.ts`, where `turn` queues what
+a watcher is told while a step runs; `door/forms.ts`, where the list of cleanups drops what each returns, and
+`type-tests/forms.ts`, which takes an asynchronous one; `checks/real/sqlite-store.mjs`, which has a watermark and
+checkpoints on a timer; and in apack at `1b6afd4107`, where `INSTALL_PACK` and `terminal.RESTART_TERMINAL` are.
 
 **Not verified:**
 
