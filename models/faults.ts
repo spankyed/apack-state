@@ -143,7 +143,22 @@ const runStepFault = async (kernel: Kernel, kind: StoreStepFault): Promise<numbe
             shownTicked === undefined || shownTicked === 0 ? undefined : shownTicked,
             'row ticked matches published state',
           )
+        } else if (kind === 'throw-after') {
+          // For `throw-after`, a writing step committed its row and advanced `commit` even though `step()` threw.
+          if (defect.startsWith('step event commit ')) {
+            equal(w.get('n'), 1, 'throw-after on PUT left row n committed in store')
+            equal(w.read('s')?.data['n'], 0, 'throw-after on PUT did not publish uncommitted step')
+            equal(w.commit(), 1, 'throw-after on PUT advanced store commit count')
+          } else if (defect.startsWith('step settled commit ')) {
+            equal(w.get('saved'), 1, 'throw-after on SAVE settled left row saved committed in store')
+            equal(w.read('s')?.data['saved'], 0, 'throw-after on SAVE settled did not publish')
+          } else if (defect.startsWith('step expired commit ')) {
+            equal(w.get('ticked'), 1, 'throw-after on timer expired left row ticked committed in store')
+            equal(w.read('s')?.data['ticked'], 0, 'throw-after on timer expired did not publish')
+          }
         }
+        // In-memory configuration must remain untouched by the failed step (matches `read` when watermark is off).
+        equal(w.ahead('s'), w.read('s'), 'in-memory config is unchanged after a failed commit')
         // Any outputs that did leave match only steps that actually committed.
         equal(w.of('log').length, w.took.length, 'no output of the failed step left')
       }
@@ -324,6 +339,8 @@ export const watcherAnomalies: Model['run'] = async (kernel) => {
   let total = 0
 
   // 1. Normal commits with duplicate + out-of-order (regressing) durable notifications
+  let sawDuplicateDurable = 0
+  let sawRegressingDurable = 0
   total += await every(kernel, { watermark: true, faults: { watch: 'both' } }, (w, schedule) => {
     w.start('s', writer(w))
     schedule.does(
@@ -339,6 +356,19 @@ export const watcherAnomalies: Model['run'] = async (kernel) => {
       lastCommit = commit
     })
     return () => {
+      const seenDurable = new Set<number>()
+      let maxSeen = 0
+      let hadDup = false
+      let hadRegression = false
+      for (const [kind, upTo] of w.watchEvents) {
+        if (kind !== 'durable') continue
+        if (seenDurable.has(upTo)) hadDup = true
+        if (upTo < maxSeen) hadRegression = true
+        seenDurable.add(upTo)
+        if (upTo > maxSeen) maxSeen = upTo
+      }
+      if (hadDup) sawDuplicateDurable += 1
+      if (hadRegression) sawRegressingDurable += 1
       equal(w.defects, [], 'duplicate and regressing durable notifications raise no defect')
       equal(w.commit(), 2, 'both PUTs committed')
       equal(w.read('s')?.data['n'], 2, 'both PUTs published')
@@ -348,22 +378,36 @@ export const watcherAnomalies: Model['run'] = async (kernel) => {
       ok(w.idle(), 'host comes to rest after anomalous watcher notifications')
     }
   })
+  ok(sawDuplicateDurable > 0, 'watch: both actually delivered duplicate durable notifications')
+  ok(sawRegressingDurable > 0, 'watch: both actually delivered regressing durable notifications')
 
   // 2. Lost commit with duplicate `lost` and `durable`-after-`lost` notifications
+  let sawDuplicateLost = 0
+  let sawDurableAfterLost = 0
   total += await every(kernel, { watermark: true, loses: 2, faults: { watch: 'both' } }, (w, schedule) => {
     w.start('s', writer(w))
     schedule.does('caller', ['put 1', () => w.event('s', 'PUT')], ['put 2', () => w.event('s', 'PUT')])
     w.leaving(({ commit }) => ok(commit < 2, 'lost commit never leaves'))
     return () => {
+      let lostCount = 0
+      let durableAfterLost = false
+      for (const [kind] of w.watchEvents) {
+        if (kind === 'lost') lostCount += 1
+        else if (lostCount > 0) durableAfterLost = true
+      }
+      if (lostCount >= 2) sawDuplicateLost += 1
+      if (durableAfterLost) sawDurableAfterLost += 1
       ok(w.closed(), 'lost commit closes the system')
       equal(w.defects.length, 1, 'duplicate lost / durable-after-lost produces only one defect')
       ok((w.read('s')?.data['n'] as number | undefined) !== 2, 'lost commit never shown to readers')
     }
   })
+  ok(sawDuplicateLost > 0, 'watch: both actually delivered duplicate lost notifications')
+  ok(sawDurableAfterLost > 0, 'watch: both actually delivered durable after lost')
 
   // 3. Out-of-order regressing `durable(1)` after `durable(2)` followed by an `aborted` commit:
   //    host must keep `durable = Math.max(durable, input.upTo)` so `failCommit`'s stop does not emit a false `'lost'` defect.
-  let sawAbortedAfterDurable2 = 0
+  let sawAbortedAfterRegression = 0
   total += await every(
     kernel,
     { watermark: true, catchSendRejections: true, faults: { watch: 'out-of-order', store: ['aborted'] } },
@@ -404,12 +448,19 @@ export const watcherAnomalies: Model['run'] = async (kernel) => {
           const outcomes = w.ends.get('reader')
           equal(outcomes?.length, 1, 'aborted ask ended once')
           ok(!outcomes![0]!.ok && outcomes![0]!.failure.kind === 'unconfirmed', 'aborted ask ended unconfirmed')
-          if (w.durable() === 2 && w.commit() === 2) sawAbortedAfterDurable2 += 1
+          let maxSeen = 0
+          let regressed = false
+          for (const [kind, upTo] of w.watchEvents) {
+            if (kind !== 'durable') continue
+            if (upTo < maxSeen) regressed = true
+            if (upTo > maxSeen) maxSeen = upTo
+          }
+          if (regressed && w.durable() === 2 && w.commit() === 2) sawAbortedAfterRegression += 1
         }
       }
     },
   )
-  ok(sawAbortedAfterDurable2 > 0, 'explored aborted commit after durable(2) and out-of-order durable(1)')
+  ok(sawAbortedAfterRegression > 0, 'explored aborted commit after durable(2) and out-of-order durable(1)')
 
   return total
 }
@@ -434,7 +485,7 @@ export const clockAndCallsFaults: Model['run'] = async (kernel) => {
 
   // 1a. Clock faults on explicit disarm: throwing cancel + duplicate expiry
   let sawCancelFault = 0
-  let sawExpired = 0
+  let sawDuplicateExpired = 0
   total += await every(
     kernel,
     { watermark: false, faults: { clock: ['cancel-throws', 'duplicate-expiry'] } },
@@ -443,7 +494,8 @@ export const clockAndCallsFaults: Model['run'] = async (kernel) => {
       schedule.does('caller', ['arms', () => w.event('t', 'ARM')], ['disarms', () => w.event('t', 'DISARM')])
       return () => {
         const fired = (w.read('t')?.data['fired'] as number) ?? 0
-        if (fired === 1) sawExpired += 1
+        const expiredDeliveries = w.took.filter((t) => t.input.kind === 'expired').length
+        if (fired === 1 && expiredDeliveries >= 2) sawDuplicateExpired += 1
         if (w.faults.length > 0) sawCancelFault += 1
         ok(fired <= 1, `duplicate timer expiry handled at most once (fired=${fired})`)
         equal(w.defects, [], 'throwing cancel and duplicate expiry raise no defect')
@@ -452,7 +504,7 @@ export const clockAndCallsFaults: Model['run'] = async (kernel) => {
     },
   )
   ok(sawCancelFault > 0, 'cancel-throws actually threw on disarm and was caught as a host fault')
-  ok(sawExpired > 0, 'duplicate-expiry actually fired the timer')
+  ok(sawDuplicateExpired > 0, 'duplicate-expiry actually delivered the expiry twice while firing at most once')
 
   // 1b. Clock fault on host close (`shut()`): cancelling a live timer catches throwing cancel
   let sawShutCancelFault = 0

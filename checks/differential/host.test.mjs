@@ -2090,15 +2090,6 @@ for (const [name, kernel] of kernels) {
       const def = define({
         data: { n: 0 },
         on: { PUT: (_e, { data }) => (s.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
-        answers: {
-          SAVE: {
-            work: () => 'v',
-            done: (outcome, { data }) => (
-              s.store.put('saved', outcome.ok ? 1 : 0),
-              answered('saved', { data: { n: data.n + 1 } })
-            ),
-          },
-        },
       })
       schedule.does(
         'caller',
@@ -2123,14 +2114,21 @@ for (const [name, kernel] of kernels) {
           },
         ],
         [
-          'put',
+          'put 1',
           () =>
             void h.send('s', { type: 'PUT' }).catch((error) => {
               ok(error instanceof CommitFailed, 'send rejection must be CommitFailed')
               sendErrors.push(error.kind)
             }),
         ],
-        ['ask', () => void h.ask('s', 'SAVE', undefined, { from: 'a1' })],
+        [
+          'put 2',
+          () =>
+            void h.send('s', { type: 'PUT' }).catch((error) => {
+              ok(error instanceof CommitFailed, 'send rejection must be CommitFailed')
+              sendErrors.push(error.kind)
+            }),
+        ],
       )
       return () => {
         ok(ends.length <= 1, 'ask ended at most once')
@@ -2152,26 +2150,34 @@ for (const [name, kernel] of kernels) {
       }
     }
 
-    // 1. Same seed replays the exact same sequence of faulted runs across all store member faults and watch anomalies
-    const runA = []
-    const runB = []
-    const faults = {
-      store: ['aborted', 'throw-before', 'throw-after', 'throw-committed', 'throw-durable', 'throw-watch'],
-      watch: 'both',
+    // 1. Same seed replays the exact same sequence for every store member fault (plus watch anomalies on step faults),
+    //    exploring both faulted runs and clean runs (reaching commit >= 2 so watch out-of-order also fires).
+    for (const [index, faults] of [
+      { store: ['aborted'], watch: 'both' },
+      { store: ['unknown'], watch: 'both' },
+      { store: ['throw-before'], watch: 'both' },
+      { store: ['throw-after'], watch: 'both' },
+      { store: ['throw-committed'], watch: 'both' },
+      { store: ['throw-durable'] },
+      { store: ['throw-watch'] },
+    ].entries()) {
+      const runA = []
+      const runB = []
+      const seed = 42 + index
+      const resA = await sample(buildScenario(faults, runA), { seed, runs: 40 })
+      const resB = await sample(buildScenario(faults, runB), { seed, runs: 40 })
+      equal(resA.failure, undefined)
+      equal(resB.failure, undefined)
+      equal(runA, runB, `identical seed replays identical outcomes for ${faults.store[0]}`)
+      ok(
+        runA.some((r) => r.closed.length > 0),
+        `${faults.store[0]}: sampled runs hit the store fault`,
+      )
+      ok(
+        runA.some((r) => r.closed.length === 0 && r.commit >= 2),
+        `${faults.store[0]}: sampled runs include clean runs reaching commit >= 2`,
+      )
     }
-    const resA = await sample(buildScenario(faults, runA), { seed: 42, runs: 30 })
-    const resB = await sample(buildScenario(faults, runB), { seed: 42, runs: 30 })
-    equal(resA.failure, undefined)
-    equal(resB.failure, undefined)
-    equal(runA, runB, 'identical seed replays identical fault outcomes')
-    ok(
-      runA.some((r) => r.closed.length > 0),
-      'sampled runs actually hit store faults',
-    )
-    ok(
-      new Set(runA.map((r) => JSON.stringify(r))).size > 1,
-      'sampled runs explore multiple distinct fault interleavings from the seed',
-    )
 
     // 2. A deliberate assertion failure under a schedule-driven fault replays cleanly via `replay(scenario, choices)`
     let seenFail = false

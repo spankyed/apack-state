@@ -76,7 +76,7 @@ Stop, and report the question with what was found, when:
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
 
-0a, 1, 2, 3 and 5 are merged (pull requests 252, 247, row 2, 249 and 250). Whatever merges after 0a keeps its feature
+0a, 1, 2, 3 and 5 are merged (pull requests 252, 247, 256, 249 and 250). Whatever merges after 0a keeps its feature
 passing. 9 is written now that 1 is merged, and 17 after 9. 15 and 16 are taken straight after 1. 12, 13, 15, 16 and
 17 land before apack moves.
 

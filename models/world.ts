@@ -101,6 +101,8 @@ export interface World {
   readonly faults: readonly unknown[]
   /** Every error that rejected an awaited `event()` call (e.g., `CommitFailed`). */
   readonly sendRejections: readonly unknown[]
+  /** Every store watcher notification delivered to the host, in delivery order. */
+  readonly watchEvents: readonly (readonly ['durable' | 'lost', number])[]
   readonly idle: () => boolean
 }
 
@@ -125,11 +127,27 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
   const still = { aborted: false }
   const signals = new Map<number, { readonly aborted: boolean }>()
   const sendRejections: unknown[] = []
+  const watchEvents: (readonly ['durable' | 'lost', number])[] = []
   let closeReason: string | undefined
+
+  const observedStore = {
+    ...s.store,
+    watch: (tell: Parameters<typeof s.store.watch>[0]) =>
+      s.store.watch({
+        durable: (upTo) => {
+          watchEvents.push(['durable', upTo])
+          tell.durable(upTo)
+        },
+        lost: (upTo, why) => {
+          watchEvents.push(['lost', upTo])
+          tell.lost(upTo, why)
+        },
+      }),
+  }
 
   const h = host({
     kernel,
-    store: s.store,
+    store: observedStore,
     clock: s.clock,
     // A signal is the host's to keep only while what it was given to runs, so it is taken as that is called
     calls: (kind, id, run, done) => {
@@ -234,6 +252,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
     closedWhy: () => closeReason,
     faults: h.faults,
     sendRejections,
+    watchEvents,
     idle: h.idle,
   }
 }
