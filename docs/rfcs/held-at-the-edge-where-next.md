@@ -1,6 +1,6 @@
 # Held at the edge: where apack-state and the paper go next
 
-Status: proposed, 2026-12-10. Its nine decisions are taken, by the owner on 2026-12-10.
+Status: proposed, 2026-12-10. Its eight decisions are taken, by the owner on 2026-12-10.
 [Section 12](#12-what-was-decided) lists them and what each costs.
 
 Everything under "Measured" was run for this document on `master` at `5e1a62d`, on Node 24.16.0.
@@ -522,16 +522,12 @@ nothing is held and nothing is said to be durable.
 | | What is kept | What the caller learns | The system | Still owed |
 |---|---|---|---|---|
 | A handler refuses or throws | That handler's changes are undone. The rest of the step stands | An ask ends as the refusal, or `failed`. A throw is a defect. A `send` resolves | Goes on | Nothing |
-| The step passes its budget | Nothing of the step. Its input, where it says something happened, is recorded with no handler run | One defect, saying how many handlers ran. The step is `halted`. A `send` resolves. An ask it was, or one waiting on work it ended, ends `failed` | Goes on | Nothing |
+| The step reaches its budget | What it did up to there. What was still queued is dropped | One defect, saying how many handlers ran. The step is `halted`. A `send` resolves. An ask still queued ends `failed` | Goes on | Reconciling may be unfinished, and a later step goes on with it |
 | The commit ends `aborted` | Nothing of the step. The rows are the last step's | Its `send` rejects with `kind: 'aborted'`. Every open ask ends `unconfirmed` | Closed | What it held outside is released and its work aborted |
 | The commit ends `unknown` | Not known. The commit is finished: it will not land later. Whether it landed has to be read from the rows | Its `send` rejects with `kind: 'unknown'`. Every open ask ends `unconfirmed` | Closed | The same |
 | The step committed, and the gate closed as a stop before it was durable | The rows, if the store kept them. Its outputs never leave | Its `send` resolves. Its asks end `unconfirmed` | Closed | The same |
 | The store says `lost` | What it had told durable. Committed steps above that are gone | Every open ask ends `lost`, one whose own step left long before among them. A `send` whose step was held resolves, and one whose own step ended `lost` rejects with `kind: 'lost'`. One defect says rows were lost | Closed | The same |
 | Something outside fails after the step was published | Everything. The step is not undone | Nothing through the step. A sink or a peer that throws is told to `onFault` | Goes on | Nothing |
-
-The second row is decision 9 and is not what the kernel does today. Today a halted step keeps what it did up to the
-budget, drops what was still queued, and may leave reconciling for a later step (`step.runaway-halts`,
-`conformance/step.ts`). The plan's row 17 changes it.
 
 `unconfirmed` does not say the operation did not happen, after `unknown` or after a stop. It says nobody
 confirmed it. A caller that must know reads the rows.
@@ -575,16 +571,16 @@ confirmed it. A caller that must know reads the rows.
   step or never will. A store whose commit could still land after it answered would break this, and is not a
   store this package can run on: it is an assumption on every store, stated in the plan.
 
-**A step that passes its budget is undone, and its input is not lost.** Undoing the step alone would be wrong for five
-kinds of input. Work that ended, a timer that fired, an acquire or a release that finished, and rows a view sent each
-say something happened outside, once. Roll the configuration back past one and it says the work is still running, and
-nothing will ever end it: its ask waits for ever and so does a `stop`. The kernel already has the answer, for a system
-past its limit on steps: it takes such an input with no handler run, records what ended, and ends what was owed
-(`refusing`, `core/index.ts`). So a step that passes its budget is undone, and its input is taken again that way, in
-the same step. No handler runs the second time, so it cannot pass the budget again. The rows are undone by one unit of
-the store around the step's handlers, a savepoint inside the step's transaction, so the commit that follows is an
-ordinary one and the system is not closed. A handler that never returns is not stopped by any of this: the budget is
-looked at between handlers.
+**A step that reaches its budget keeps what it did, and that stays.** Undoing the whole step was considered, now that
+a step is one transaction, and drafted, and a read of both kernels turned it down. Three things it would break. The
+budget also paces: a state that asks for more children than the budget starts them across several steps
+(`conformance/reconcile.ts`), and undone, the same start would fail every time. An input that says something happened
+once, work that ended or a timer that fired, would be used up with its handler never run, and a state that moves only
+on that handler would wait for ever; today the first handler always runs, because the budget is looked at before the
+next one. And the mode the kernel has for taking an input with no handler, for a system past its limit on steps, is
+not a base for a system that goes on: under it a load that polls stops polling for good, and a stop runs no exit. It
+would also reword claims the frozen `graph/` layer holds. What the budget chooses is how much of a program that does
+not stop is kept, and the defect says so each time.
 
 **What makes a step the same step twice.** A step is a function of two things: the configuration and the
 input. The input carries the time, as `now`. The definitions arrive in a `start` input and live in the
@@ -1128,7 +1124,7 @@ Two that are merged, which reviews of this document asked about:
 
 ## 12. What was decided
 
-All nine are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
+All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
 244) converged on the same day, and decision 4 was widened after a later review found that refusing a cycle was
 not enough. That agreement is not a review by anyone independent: the four were written by
 agents of one lineage.
@@ -1165,13 +1161,6 @@ agents of one lineage.
    sync, about three milliseconds on the one machine read, and a write with no output nothing. The figure is confirmed
    by a reading on apack's own store when its adapter is written. That reading is where the decision may be looked at
    again, and the bounds are options, so a worse figure changes a number first.
-9. **A step that passes its budget is undone, whole.** Today it keeps what it did up to there. The budget is a guard
-   against a program that does not stop, and it should not choose how much of an operation is kept. So nothing of the
-   step is kept: not its changes, its rows or its outputs. Its input is then taken with no handler run, so that work
-   which ended, a timer that fired and a hold that was acquired are still recorded, and nothing waits for ever on a
-   thing that already happened. The system goes on. [Section 5.6](#56-the-contract-in-one-place) has the rule and the
-   plan's row 17 builds it. It costs a step that got partway what it did, and it rewords the claim
-   `step.runaway-halts`. Taken 2026-12-10, after the other eight.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
@@ -1267,7 +1256,8 @@ checkpoints on a timer; and in apack at `1b6afd4107`, where `INSTALL_PACK` and `
 **Read and not run, for section 5.6:** `core/gate.ts`, where a held step keeps all its outputs and a dropped one
 settles only its askers; `host/index.ts`, where `defect` and `trace` are acted on as a step leaves; `docs/design.md`,
 "the kernel undoes a handler that throws", and the step's budget; `conformance/held.ts` and `conformance/drain.ts`,
-which already hold an acquire that lands after its state was left.
+which already hold an acquire that lands after its state was left; and for the budget, `halt`, `drain` and
+`refusing` in `core/index.ts` and `reference/index.ts`, with the cases and claims that hold a halted step's prefix.
 
 **Not verified:**
 

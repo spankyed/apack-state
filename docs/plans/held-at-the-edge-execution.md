@@ -11,7 +11,7 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
 
 - **Read first:** `CLAUDE.md`, the RFC sections the pull request names, and `docs/design.md` for the form touched.
 - **Target `master`.** Never touch `legacy`. Start after pull request 244 is merged.
-- **The nine decisions of RFC section 12 are taken**, by the owner on 2026-12-10. No row waits on one.
+- **The eight decisions of RFC section 12 are taken**, by the owner on 2026-12-10. No row waits on one.
 - **One pull request does one row of the table below.** If the work needs something a later row owns, stop and
   report. Do not widen the scope and do not add a form, an option or an export the row does not name.
 - **Order inside a pull request:** the claim (`tools/claims.mjs`), the failing case, the reference, then `core/`.
@@ -68,7 +68,6 @@ Stop, and report the question with what was found, when:
 | 14 | The router binding | 9, and 1 to 8 merged | `package/`, `checks/`, `type-tests/` |
 | 15 | The gate is checked on a store that syncs later | 1 | `sim/`, `models/`, `checks/`, `tools/`, `package/testing.ts` |
 | 16 | The host asks for the sync, and a store says what it is | 15 | `host/`, `runtime/`, `sim/`, `models/`, `checks/`, `package/`, `type-tests/` |
-| 17 | A step that passes its budget is undone | 1 | `contract/`, `reference/`, `core/`, `conformance/`, `sim/`, `models/`, `checks/`, `tools/`, `docs/` |
 
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
@@ -880,59 +879,6 @@ number, in `sim/`'s store, which the kit's case then fails.
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
 on. Letting a step that touched no store leave early, and starting a load early, wait for that reading, each as a
 claim with a model first.
-
-## 17. A step that passes its budget is undone
-
-RFC 5.6 and decision 9. It needs row 1, which gives a step one transaction. It changes what a kernel gives, so
-the order is the rule's: the claim, the failing case, `reference/`, then `core/`.
-
-**Write a note first**, `docs/budget-undone.md`, and stop for a review of it before any kernel is changed. It is
-one table: each kind of `Input` in `contract/index.ts`, what a step past `limits.steps` leaves for it today
-(`refusing`), and what an undone step leaves for it. The two columns should agree but for the three differences
-below. A kind where they cannot agree is the finding: report it.
-
-**The rule.**
-
-- A step runs its handlers inside one unit of the store, around the unit each handler has. When the step has a
-  handler to begin and has run its budget, the kernel throws out of that unit, so every row the step wrote is
-  undone, and drops the working configuration for the one the step began from.
-- It then takes the same input with no handler run, as `refusing` does. Three things differ from a system past
-  its limit on steps. It is for this step only, and `spent` is not set. An ask ends `failed`, saying the step was
-  halted, where `refusing` says `unavailable`: the system does take more steps. And the defect is the budget's,
-  once, saying how many handlers ran and what began the step.
-- An event leaves nothing. An ask ends `failed`. A start is not made, and `taken` is `false`. Work that ended is
-  recorded as ended, an ask waiting on it ends `failed`, and a failure nothing was declared to handle is a defect
-  as now. A timer that fired is gone. A hold that was acquired is held, and released when its state is left.
-- The log's `status` is `halted`, as now, with nothing in `handled`. The step uses a number.
-- The store's unit is not believed, as for a handler: where the step's unit throws by itself, the step is undone
-  the same way.
-- Nothing is run again by itself. A program that passes its budget on every timer gets a defect each time.
-- A move refused because its setups would pass the budget is not touched (`setupMoves`).
-
-**What goes.** An undone step changed no data, so it owes no reconciling. The reloads a halted step kept for the
-next (`reloads`) and the place a declaration was halted at (`begun`) should have no user left. Remove them if
-so. If a path still needs one, stop and report which.
-
-**The claim.** `step.runaway-halts` is reworded to the rule above. Decision 9 is what allows it. No other claim
-changes: if one must, stop.
-
-**Cases**, in `conformance/` for both kernels, and through the package on `sim/`'s store and SQLite for rows:
-
-- The case in `conformance/step.ts` today, turned round: after `LOOP` the data is `{ n: 0 }`, one defect, and
-  `SET` is then taken.
-- A step that runs exactly its budget and has nothing more to begin is committed, with all of it.
-- A handler wrote a row, another was refused, a third passed the budget: no row is there, on both stores.
-- The step had said an answer, a launch, a timer and a message to a peer: none of them is an output.
-- One for each of work that ended, a timer that fired and an acquire that finished, where the handler it runs
-  passes the budget: the ask waiting ends `failed`, `stop` of its owner settles, and `idle` is true.
-- A batch of progress that passes the budget: no update of it was applied.
-- A model in `models/`: under every order, a system with one runaway handler closes with nothing owed.
-
-**Mutants** the cases must kill: keep what was done up to the budget; run the handlers again on the second
-pass; set `spent`; drop the input and not record what ended; leave the rows.
-
-**Verify.** `npm run check` passes with the reworded claim held by the turned case. The note's table is in the
-pull request, and the differential check agrees on every kind of input.
 
 ## The adapter over elmdb: apack's, specified here
 
