@@ -7,6 +7,15 @@
 //   const { state: thread } = useState(() => child('thread', props.id))
 //
 // A component reads and sends. It does not ask: an ask is work with an owner, and a component is not one.
+//
+// Each running state is mirrored a field at a time over the kernel's own frozen snapshot: on each publication the
+// mirror swaps `current` atomically and bumps one step version, while lazy per-field `computed` slots (held via
+// `WeakRef` + `FinalizationRegistry` so unsubscribed slots and dynamic keys are collected once readers unmount)
+// compare values by identity (`Object.is`). That guarantees:
+// - zero torn snapshots and zero duplicate runs even for `{ flush: 'sync' }` watchers reading multiple fields or `within`,
+// - zero needless runs of `watchEffect` or `computed` reading untouched fields,
+// - exact kernel key order (`Reflect.ownKeys`) on `data`, `pending`, `armed`, and their per-key tables,
+// - values handed out as the kernel froze them, never copied and never deep-proxied.
 import {
   computed,
   inject,
@@ -20,7 +29,7 @@ import {
   type MaybeRefOrGetter,
   type ShallowRef,
 } from 'vue'
-import type { AnyEvent } from '../contract/index.ts'
+import type { AnyEvent, Armed, Pending, Value } from '../contract/index.ts'
 import type { AnyState, Asks, Read, Shape, State } from '../door/index.ts'
 import { address, type ChildOf, type Handle, type Shown, type System } from '../runtime/index.ts'
 
@@ -28,10 +37,10 @@ const SYSTEM: InjectionKey<System> = Symbol.for('@apackdev/state/vue/system')
 
 /** A running state of the shape `S`, as a component has it. */
 export interface Bound<V, E extends AnyEvent, S = Shape> {
-  /** Where it is and the fields there, as of the last step that left. It changes when a step that changed it leaves. */
+  /** Where it is and the fields there, as of the last step that left. Each field is tracked apart. */
   readonly state: ComputedRef<V>
-  /** What is sent may be what was read from a state, as it is. */
-  readonly send: (event: Read<E>) => void
+  /** What is sent may be what was read from a state, as it is. Resolves once the step leaves, or rejects if its commit fails. */
+  readonly send: (event: Read<E>) => Promise<void>
   /**
    * A state it started, by the name it is declared under and the key where it is one of many, as the shape says it
    * starts: its handle is that state's.
@@ -42,28 +51,475 @@ export interface Bound<V, E extends AnyEvent, S = Shape> {
 /** What `useState` gives for a state the window runs by name. */
 export type BoundTo<X> = X extends State<infer S, infer E, Asks> ? Bound<Shown<S>, E, S> : never
 
-/** What every component reading one address shares: one box, told by one subscription for the whole system. */
+const EMPTY_RECORD: Readonly<Record<string, never>> = Object.freeze(Object.create(null))
+const MISSING = Symbol('missing')
+const deny = (): false => false
+
+/** Maps any reactive mirror proxy back to its current frozen kernel object so `Bound.send` can forward it as-is. */
+const mirrorRaw = new WeakMap<object, () => object>()
+
+/** Removes collected `WeakRef` slot entries from per-record slot maps so dynamic keys never accumulate. */
+const slotCleanup = new FinalizationRegistry<{
+  readonly map: Map<PropertyKey, WeakRef<ComputedRef<unknown>>>
+  readonly key: PropertyKey
+  readonly ref: WeakRef<ComputedRef<unknown>>
+}>(({ map, key, ref }) => {
+  if (map.get(key) === ref) map.delete(key)
+})
+
+const readValue = (system: System, ref: string): Value | undefined => {
+  const raw = system.read({ ref }) as Partial<Value> | undefined
+  if (raw === undefined) return undefined
+  if (raw.at !== undefined && raw.data !== undefined && raw.pending !== undefined && raw.armed !== undefined) {
+    return raw as Value
+  }
+  return {
+    at: raw.at ?? '',
+    data: raw.data ?? EMPTY_RECORD,
+    pending: raw.pending ?? EMPTY_RECORD,
+    armed: raw.armed ?? EMPTY_RECORD,
+  }
+}
+
+const keysDiffer = (a: object, b: object): boolean => {
+  const ak = Reflect.ownKeys(a)
+  const bk = Reflect.ownKeys(b)
+  if (ak.length !== bk.length) return true
+  for (let i = 0; i < ak.length; i++) if (ak[i] !== bk[i]) return true
+  return false
+}
+
+const isPlainObject = (value: object): boolean => {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/** Resolves a mirror proxy (or Vue wrapper over one) to its frozen kernel object without touching opaque objects or invoking getters. */
+const rawOf = (value: object): object | undefined => {
+  let cur: object = value
+  for (let depth = 0; depth < 8; depth++) {
+    const direct = mirrorRaw.get(cur)
+    if (direct !== undefined) return direct()
+    if (!isPlainObject(cur)) return undefined
+    const desc = Object.getOwnPropertyDescriptor(cur, '__v_raw')
+    if (desc !== undefined && !('value' in desc)) return undefined
+    const next: unknown = (cur as { readonly __v_raw?: unknown }).__v_raw
+    if (desc !== undefined && Object.is(next, desc.value)) return undefined
+    if (next === null || typeof next !== 'object' || next === cur) return undefined
+    cur = next
+  }
+  return undefined
+}
+
+/** Iterative cycle-safe check for whether an event payload contains any mirror proxy (never invokes getters). */
+const hasMirror = (root: unknown): boolean => {
+  if (root === null || typeof root !== 'object') return false
+  if (rawOf(root) !== undefined) return true
+  const seen = new Set<object>()
+  const stack: object[] = [root]
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    if (seen.has(cur)) continue
+    seen.add(cur)
+    if (rawOf(cur) !== undefined) return true
+    if (!Array.isArray(cur) && !isPlainObject(cur)) continue
+    for (const key of Reflect.ownKeys(cur)) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key)
+      if (desc === undefined || !('value' in desc)) continue
+      const child: unknown = desc.value
+      if (child !== null && typeof child === 'object' && !seen.has(child)) stack.push(child)
+    }
+  }
+  return false
+}
+
+/**
+ * Replaces any mirror proxy anywhere inside a plain event payload with its current frozen kernel object.
+ * Iterative and cycle-safe; preserves accessor descriptors verbatim without invoking getters so the kernel's own
+ * getter refusal still fires.
+ */
+const unwrap = (root: unknown): unknown => {
+  if (!hasMirror(root)) return root
+  const copies = new Map<object, object>()
+  const queue: object[] = []
+
+  const mapped = (value: unknown): unknown => {
+    if (value === null || typeof value !== 'object') return value
+    const raw = rawOf(value)
+    if (raw !== undefined) return raw
+    const existing = copies.get(value)
+    if (existing !== undefined) return existing
+    if (!Array.isArray(value) && !isPlainObject(value)) return value
+    let dst: object
+    if (Array.isArray(value)) {
+      const arr: unknown[] = []
+      arr.length = value.length
+      const proto: unknown = Object.getPrototypeOf(value)
+      if (proto !== Array.prototype) Object.setPrototypeOf(arr, proto as object | null)
+      dst = arr
+    } else {
+      dst = Object.create(Object.getPrototypeOf(value) as object | null) as object
+    }
+    copies.set(value, dst)
+    queue.push(value)
+    return dst
+  }
+
+  const result = mapped(root)
+  for (let i = 0; i < queue.length; i++) {
+    const src = queue[i]!
+    const dst = copies.get(src)!
+    const isArr = Array.isArray(src)
+    for (const key of Reflect.ownKeys(src)) {
+      if (isArr && key === 'length') continue
+      const desc = Object.getOwnPropertyDescriptor(src, key)
+      if (desc === undefined) continue
+      if ('value' in desc) {
+        Object.defineProperty(dst, key, { ...desc, value: mapped(desc.value) })
+      } else {
+        Object.defineProperty(dst, key, desc)
+      }
+    }
+  }
+  return result
+}
+
+interface EachTracker {
+  keysVer: number
+  readonly view: Readonly<Record<string, true>>
+}
+
+interface Mirror {
+  current: Value
+  readonly version: ShallowRef<number>
+  readonly view: Value
+  dataKeysVer: number
+  pendingKeysVer: number
+  armedKeysVer: number
+  readonly pendingEach: Map<string, EachTracker>
+  readonly armedEach: Map<string, EachTracker>
+  readonly onStop: (() => void)[]
+  stopped: boolean
+  readonly stop: () => void
+}
+
+const makeTracked = (
+  mirror: Mirror,
+  getObj: () => Record<PropertyKey, unknown>,
+  getKeysVer: () => number,
+  proto: object | null,
+  shallow: boolean,
+  transform?: (prop: PropertyKey, value: unknown) => unknown,
+): Readonly<Record<string, unknown>> => {
+  const valSlots = new Map<PropertyKey, WeakRef<ComputedRef<unknown>>>()
+  const hasSlots = new Map<PropertyKey, WeakRef<ComputedRef<boolean>>>()
+  const keysSlot = computed(() => {
+    void mirror.version.value
+    return getKeysVer()
+  })
+  mirror.onStop.push(() => {
+    valSlots.clear()
+    hasSlots.clear()
+  })
+
+  const readProp = (prop: PropertyKey): unknown => {
+    const obj = getObj()
+    if (!Object.hasOwn(obj, prop)) return MISSING
+    const raw = obj[prop]
+    return transform === undefined ? raw : transform(prop, raw)
+  }
+
+  const valOf = (prop: PropertyKey): unknown => {
+    if (mirror.stopped) return readProp(prop)
+    let slot = valSlots.get(prop)?.deref()
+    if (slot === undefined) {
+      slot = computed(() => {
+        void mirror.version.value
+        return readProp(prop)
+      })
+      const ref = new WeakRef(slot)
+      valSlots.set(prop, ref)
+      slotCleanup.register(slot, { map: valSlots, key: prop, ref })
+    }
+    return slot.value
+  }
+
+  const hasOf = (prop: PropertyKey): boolean => {
+    if (mirror.stopped) return Object.hasOwn(getObj(), prop)
+    let slot = hasSlots.get(prop)?.deref()
+    if (slot === undefined) {
+      slot = computed(() => {
+        void mirror.version.value
+        return Object.hasOwn(getObj(), prop)
+      })
+      const ref = new WeakRef(slot)
+      hasSlots.set(prop, ref)
+      slotCleanup.register(slot, {
+        map: hasSlots as unknown as Map<PropertyKey, WeakRef<ComputedRef<unknown>>>,
+        key: prop,
+        ref: ref as unknown as WeakRef<ComputedRef<unknown>>,
+      })
+    }
+    return slot.value
+  }
+
+  const rawCarrier = {
+    get __v_isReactive(): boolean {
+      return true
+    },
+    get __v_raw(): Record<PropertyKey, unknown> {
+      return getObj()
+    },
+  }
+
+  const view = new Proxy(Object.create(proto) as Record<string, unknown>, {
+    get: (_, prop, receiver) => {
+      if (prop === '__v_isReadonly' && !Object.hasOwn(getObj(), prop)) return true
+      if (prop === '__v_isShallow' && !Object.hasOwn(getObj(), prop)) return shallow
+      if (prop === '__v_raw' && !Object.hasOwn(getObj(), prop)) return rawCarrier
+      const v = valOf(prop)
+      if (v !== MISSING) return v
+      return proto !== null ? Reflect.get(proto, prop, receiver) : undefined
+    },
+    has: (_, prop) => hasOf(prop) || (proto !== null && prop in proto),
+    ownKeys: () => {
+      if (!mirror.stopped) void keysSlot.value
+      return Reflect.ownKeys(getObj())
+    },
+    getOwnPropertyDescriptor: (_, prop) => {
+      if (!hasOf(prop)) return undefined
+      const v = readProp(prop)
+      return v !== MISSING ? { configurable: true, enumerable: true, writable: false, value: v } : undefined
+    },
+    set: deny,
+    deleteProperty: deny,
+    defineProperty: deny,
+    setPrototypeOf: deny,
+    preventExtensions: deny,
+  })
+  mirrorRaw.set(view, getObj)
+  return view
+}
+
+const makeGroupView = (
+  mirror: Mirror,
+  getGroup: () => Readonly<Record<string, Pending | Armed>>,
+  getKeysVer: () => number,
+  eachMap: Map<string, EachTracker>,
+): Readonly<Record<string, Pending | Armed>> => {
+  const eachOf = (name: string): Readonly<Record<string, true>> => {
+    let tracker = eachMap.get(name)
+    if (tracker === undefined) {
+      const created: EachTracker = {
+        keysVer: 0,
+        view: undefined as unknown as Readonly<Record<string, true>>,
+      }
+      const view = makeTracked(
+        mirror,
+        () => {
+          const entry = getGroup()[name]
+          return entry !== null && typeof entry === 'object' ? (entry as Record<PropertyKey, unknown>) : EMPTY_RECORD
+        },
+        () => created.keysVer,
+        null,
+        true,
+      ) as Readonly<Record<string, true>>
+      tracker = {
+        get keysVer() {
+          return created.keysVer
+        },
+        set keysVer(v: number) {
+          created.keysVer = v
+        },
+        view,
+      }
+      eachMap.set(name, tracker)
+    }
+    return tracker.view
+  }
+
+  return makeTracked(
+    mirror,
+    () => getGroup() as Record<PropertyKey, unknown>,
+    getKeysVer,
+    null,
+    false,
+    (prop, value) => (typeof prop === 'string' && value !== null && typeof value === 'object' ? eachOf(prop) : value),
+  ) as Readonly<Record<string, Pending | Armed>>
+}
+
+const makeMirror = (now: Value): Mirror => {
+  const version = shallowRef(0)
+  const mirror: Mirror = {
+    current: now,
+    version,
+    view: undefined as unknown as Value,
+    dataKeysVer: 0,
+    pendingKeysVer: 0,
+    armedKeysVer: 0,
+    pendingEach: new Map(),
+    armedEach: new Map(),
+    onStop: [],
+    stopped: false,
+    stop: () => {
+      if (mirror.stopped) return
+      mirror.stopped = true
+      for (const clear of mirror.onStop) clear()
+      mirror.onStop.length = 0
+    },
+  }
+
+  const atSlot = computed(() => {
+    void version.value
+    return mirror.current.at
+  })
+  const dataView = makeTracked(
+    mirror,
+    () => mirror.current.data as Record<PropertyKey, unknown>,
+    () => mirror.dataKeysVer,
+    Object.prototype,
+    true,
+  )
+  const pendingView = makeGroupView(
+    mirror,
+    () => mirror.current.pending,
+    () => mirror.pendingKeysVer,
+    mirror.pendingEach,
+  )
+  const armedView = makeGroupView(
+    mirror,
+    () => mirror.current.armed,
+    () => mirror.armedKeysVer,
+    mirror.armedEach,
+  )
+
+  const readField = (prop: PropertyKey): unknown => {
+    if (prop === 'at') return mirror.stopped ? mirror.current.at : atSlot.value
+    if (prop === 'data') return dataView
+    if (prop === 'pending') return pendingView
+    if (prop === 'armed') return armedView
+    return MISSING
+  }
+
+  const stateRawCarrier = {
+    get __v_isReactive(): boolean {
+      return true
+    },
+    get __v_raw(): Value {
+      return mirror.current
+    },
+  }
+
+  const stateView = new Proxy({} as Value, {
+    get: (_, prop, receiver) => {
+      if (prop === '__v_isReadonly') return true
+      if (prop === '__v_isShallow') return false
+      if (prop === '__v_raw') return stateRawCarrier
+      const v = readField(prop)
+      if (v !== MISSING) return v
+      return Reflect.get(Object.prototype, prop, receiver)
+    },
+    has: (_, prop) =>
+      prop === 'at' || prop === 'data' || prop === 'pending' || prop === 'armed' || prop in Object.prototype,
+    ownKeys: () => ['at', 'data', 'pending', 'armed'],
+    getOwnPropertyDescriptor: (_, prop) => {
+      if (prop === 'at') return { configurable: true, enumerable: true, writable: false, value: mirror.current.at }
+      if (prop === 'data') return { configurable: true, enumerable: true, writable: false, value: dataView }
+      if (prop === 'pending') return { configurable: true, enumerable: true, writable: false, value: pendingView }
+      if (prop === 'armed') return { configurable: true, enumerable: true, writable: false, value: armedView }
+      return undefined
+    },
+    set: deny,
+    deleteProperty: deny,
+    defineProperty: deny,
+    setPrototypeOf: deny,
+    preventExtensions: deny,
+  })
+  mirrorRaw.set(stateView, () => mirror.current)
+  ;(mirror as { view: Value }).view = stateView
+  return mirror
+}
+
+const syncEachKeys = (
+  prev: Readonly<Record<string, Pending | Armed>>,
+  next: Readonly<Record<string, Pending | Armed>>,
+  eachMap: Map<string, EachTracker>,
+): void => {
+  for (const [name, tracker] of eachMap) {
+    const p = prev[name]
+    const n = next[name]
+    const prevObj = p !== null && typeof p === 'object' ? p : EMPTY_RECORD
+    const nextObj = n !== null && typeof n === 'object' ? n : EMPTY_RECORD
+    if (prevObj !== nextObj && keysDiffer(prevObj, nextObj)) tracker.keysVer += 1
+  }
+}
+
+const syncMirror = (mirror: Mirror, now: Value): void => {
+  const prev = mirror.current
+  if (prev.at === now.at && prev.data === now.data && prev.pending === now.pending && prev.armed === now.armed) return
+  if (prev.data !== now.data && keysDiffer(prev.data, now.data)) mirror.dataKeysVer += 1
+  if (prev.pending !== now.pending) {
+    if (keysDiffer(prev.pending, now.pending)) mirror.pendingKeysVer += 1
+    syncEachKeys(prev.pending, now.pending, mirror.pendingEach)
+  }
+  if (prev.armed !== now.armed) {
+    if (keysDiffer(prev.armed, now.armed)) mirror.armedKeysVer += 1
+    syncEachKeys(prev.armed, now.armed, mirror.armedEach)
+  }
+  // Swap the backing snapshot atomically BEFORE triggering so no synchronous watcher ever sees a torn step.
+  mirror.current = now
+  mirror.version.value += 1
+}
+
+interface Entry {
+  readonly box: ShallowRef<Value | undefined>
+  mirror: Mirror | undefined
+  readers: number
+}
+
+/** What every component reading one address shares: one mirror, told by one subscription for the whole system. */
 interface Boxes {
-  readonly at: Map<string, { readonly box: ShallowRef<unknown>; readers: number }>
+  readonly at: Map<string, Entry>
   readonly stop: () => void
 }
 const boxes = new WeakMap<System, Boxes>()
 
-const reading = (system: System, ref: string): { readonly box: ShallowRef<unknown>; readonly done: () => void } => {
+const reading = (
+  system: System,
+  ref: string,
+): { readonly box: ShallowRef<Value | undefined>; readonly done: () => void } => {
   let all = boxes.get(system)
   if (all === undefined) {
     const at: Boxes['at'] = new Map()
     const stop = system.subscribe((refs) => {
       for (const changed of refs) {
         const found = at.get(changed)
-        if (found !== undefined) found.box.value = system.read({ ref: changed })
+        if (found === undefined) continue
+        const now = readValue(system, changed)
+        if (now === undefined) {
+          // Stop tracking on the previous mirror while keeping its last snapshot readable for named readers.
+          found.mirror?.stop()
+          found.mirror = undefined
+          found.box.value = undefined
+        } else if (found.mirror === undefined) {
+          const mirror = makeMirror(now)
+          found.mirror = mirror
+          found.box.value = mirror.view
+        } else {
+          syncMirror(found.mirror, now)
+        }
       }
     })
     all = { at, stop }
     boxes.set(system, all)
   }
-  const found = all.at.get(ref) ?? { box: shallowRef<unknown>(system.read({ ref })), readers: 0 }
-  all.at.set(ref, found)
+  let found = all.at.get(ref)
+  if (found === undefined) {
+    const initial = readValue(system, ref)
+    const mirror = initial === undefined ? undefined : makeMirror(initial)
+    found = { box: shallowRef<Value | undefined>(mirror?.view), mirror, readers: 0 }
+    all.at.set(ref, found)
+  }
   found.readers += 1
   const mine = all
   return {
@@ -71,6 +527,7 @@ const reading = (system: System, ref: string): { readonly box: ShallowRef<unknow
     done: () => {
       found.readers -= 1
       if (found.readers > 0) return
+      found.mirror?.stop()
       mine.at.delete(ref)
       if (mine.at.size > 0) return
       mine.stop()
@@ -87,7 +544,7 @@ const reading = (system: System, ref: string): { readonly box: ShallowRef<unknow
 export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resolve?: (name: string) => string) => {
   const bound = (system: System, state: ComputedRef<unknown>, refOf: () => string): Bound<unknown, AnyEvent> => ({
     state,
-    send: (event) => system.send({ ref: refOf() }, event as never),
+    send: (event) => system.send({ ref: refOf() }, unwrap(event) as never),
     child: ((name: string, key?: string) => system.at(address(refOf(), name, key))) as ChildOf<Shape>,
   })
 
@@ -110,7 +567,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       const { box, done } = reading(system, ref)
       onScopeDispose(done)
       // A component that is being taken down still reads what it last drew
-      const last = shallowRef(box.value)
+      const last = shallowRef<Value | undefined>(box.value)
       watch(box, (now) => now !== undefined && (last.value = now), { flush: 'sync' })
       const state = computed(() => {
         if (last.value === undefined) throw new Error(`${ref} is read by a component, and no state has run there`)
@@ -118,7 +575,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       })
       return bound(system, state, () => ref)
     }
-    const held = shallowRef<{ readonly box: ShallowRef<unknown>; readonly done: () => void }>()
+    const held = shallowRef<{ readonly box: ShallowRef<Value | undefined>; readonly done: () => void }>()
     watch(
       () => toValue(source).ref,
       (ref) => {

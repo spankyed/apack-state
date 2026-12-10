@@ -18,9 +18,10 @@ const { useState } = vueBinding<{ counter: typeof counter; parent: typeof parent
 
 const top = useState('counter')
 // holds: handle.component-reads-and-sends
+// holds: package.binding-per-field
 export const named = [
   top.state.value.data.n satisfies number,
-  top.send({ type: 'GO', id: 'x' }),
+  top.send({ type: 'GO', id: 'x' }) satisfies Promise<void>,
   // @ts-expect-error a name the window does not run
   useState('nobody'),
   // @ts-expect-error an event the state does not take
@@ -37,8 +38,9 @@ declare const anyName: any
 const kid = useState(() => above.child('kid', 'key'))
 // holds: handle.component-reads-and-sends
 // holds: door.children-typed
+// holds: package.binding-per-field
 export const started = [
-  kid.send({ type: 'INC' }),
+  kid.send({ type: 'INC' }) satisfies Promise<void>,
   useState(() => above.child('one')).send({ type: 'INC' }),
   // @ts-expect-error a state started for each key is reached by its key
   above.child('kid'),

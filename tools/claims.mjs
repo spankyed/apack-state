@@ -1256,6 +1256,12 @@ export const CLAIMS = [
     needs: PACKAGE,
   },
   {
+    id: 'package.binding-per-field',
+    says: 'A component reading a state tracks each field of its data, its path, and what it has pending or armed separately, so a step that replaces other fields does not re-run what read only unchanged ones; `Bound.send` returns the promise `System.send` gives, carrying a failed commit to the caller.',
+    from: 'held-at-the-edge RFC, section 7',
+    needs: { package: 6, types: 6 },
+  },
+  {
     id: 'package.wait-ends',
     says: 'A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state is not running as it begins or stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed that state as it is bounded by have left with the test not holding; steps that changed only other states do not count. Once it has settled it holds nothing of the system’s or the signal’s.',
     from: PARITY,

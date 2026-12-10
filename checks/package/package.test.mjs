@@ -8,8 +8,33 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import v8 from 'node:v8'
 import vm from 'node:vm'
-import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
-import { defined, given, isRefusal, state, stateIn, system, windowFrame, within } from '../../package/index.ts'
+import {
+  computed,
+  createApp,
+  effectScope,
+  isProxy,
+  isReactive,
+  isReadonly,
+  nextTick,
+  reactive,
+  readonly,
+  ref,
+  shallowReadonly,
+  toRaw,
+  watch,
+  watchEffect,
+} from 'vue'
+import {
+  CommitFailed,
+  defined,
+  given,
+  isRefusal,
+  state,
+  stateIn,
+  system,
+  windowFrame,
+  within,
+} from '../../package/index.ts'
 import { connect, defectGuard, fromEvents, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
 import { core } from '../../core/index.ts'
@@ -165,6 +190,779 @@ test('two components reading one state share one box, and the system is listened
   await sys.settled()
   equal(again.bound.state.value.data.n, 2, 'and told')
   again.scope.stop()
+})
+
+// holds: package.binding-per-field
+test('a binding tracks data fields separately for watchEffect and computed, and shares kernel values read-only', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const fields = state()({
+    data: { a: 0, b: 0, list: [1, 2, 3], late: 'first' },
+    on: {
+      B: (_e, { data }) => ({ data: { b: data.b + 1 } }),
+      A: (_e, { data }) => ({ data: { a: data.a + 1 } }),
+      LATE: (e) => ({ data: { late: e.value } }),
+    },
+  })
+  const h = sys.start('s', fields)
+  let readsA = 0
+  let readsB = 0
+  let readsList = 0
+  let compA = 0
+  let compB = 0
+  let compList = 0
+  const { scope, got } = setup(() => {
+    const bound = useState('s')
+    const byHandle = useState(() => h)
+    const ca = computed(() => {
+      compA += 1
+      return bound.state.value.data.a
+    })
+    const cb = computed(() => {
+      compB += 1
+      return bound.state.value.data.b
+    })
+    const cl = computed(() => {
+      compList += 1
+      return byHandle.state.value?.data.list
+    })
+    watchEffect(() => {
+      void bound.state.value.data.a
+      readsA += 1
+    })
+    watchEffect(() => {
+      void bound.state.value.data.b
+      readsB += 1
+    })
+    watchEffect(() => {
+      void byHandle.state.value?.data.list
+      readsList += 1
+    })
+    return { bound, byHandle, ca, cb, cl }
+  })
+  t.after(() => scope.stop())
+  equal([got.ca.value, got.cb.value, got.cl.value], [0, 0, [1, 2, 3]])
+  await nextTick()
+
+  // Appendix A.3: 5 updates to `b` cause zero needless runs of `a` or `list` (both watchEffect and computed)
+  for (let i = 0; i < 5; i++) {
+    await got.bound.send({ type: 'B' })
+    await nextTick()
+    equal(got.ca.value, 0)
+    equal(got.cb.value, i + 1)
+    equal(got.cl.value, [1, 2, 3])
+  }
+  equal([readsA, readsList, compA, compList], [1, 1, 1, 1], 'unchanged fields caused zero needless runs')
+  equal([readsB, compB], [6, 6], 'changed field re-ran on every update')
+  ok(got.bound.state.value.data.list === sys.read(h).data.list, 'field value is the exact kernel object (no proxy)')
+  throws(() => {
+    got.bound.state.value.data.a = 99
+  }, TypeError)
+  throws(() => {
+    got.bound.state.value.data.newKey = 99
+  }, TypeError)
+
+  // Updating `a` triggers `a` without re-running `b` or `list`
+  await got.bound.send({ type: 'A' })
+  await nextTick()
+  equal(got.ca.value, 1)
+  equal([readsA, compA, readsB, readsList], [2, 2, 6, 1], 'updating a triggers only a')
+
+  // `Object.keys` tracks key presence, not value changes of existing keys
+  let keyRuns = 0
+  const keyScope = effectScope()
+  t.after(() => keyScope.stop())
+  keyScope.run(() => {
+    watchEffect(
+      () => {
+        void Object.keys(got.bound.state.value.data)
+        keyRuns += 1
+      },
+      { flush: 'sync' },
+    )
+  })
+  await got.bound.send({ type: 'B' })
+  equal(keyRuns, 1, 'updating an existing field value does not re-run Object.keys(data)')
+
+  // Stop & restart with both named and handle readers on the same address:
+  // named reader keeps its last snapshot untouched (including unread fields) while handle reader sees undefined.
+  await sys.stop(h)
+  equal(got.bound.state.value.data.a, 1, 'named reader keeps last snapshot through stop')
+  equal(got.bound.state.value.data.late, 'first', 'named reader can read previously-unread field after stop')
+  equal(got.byHandle.state.value, undefined, 'handle reader sees undefined while stopped')
+  sys.start('s', fields)
+  await sys.settled()
+  equal(got.bound.state.value.data.a, 0, 'named reader updates when the address starts again')
+  equal(got.byHandle.state.value?.data.a, 0, 'handle reader updates when the address starts again')
+
+  // A field read for the first time after a publication sees the current value, and tracks changes afterward
+  await got.bound.send({ type: 'LATE', value: 'second' })
+  await nextTick()
+  equal(got.bound.state.value.data.late, 'second', 'unread field already holds the published value')
+  let readsLate = 0
+  const lateScope = effectScope()
+  t.after(() => lateScope.stop())
+  lateScope.run(() => {
+    watchEffect(
+      () => {
+        void got.bound.state.value.data.late
+        readsLate += 1
+      },
+      { flush: 'sync' },
+    )
+  })
+  await got.bound.send({ type: 'B' })
+  equal(readsLate, 1, 'late-read field ignores unrelated updates')
+  await got.bound.send({ type: 'LATE', value: 'third' })
+  equal([readsLate, got.bound.state.value.data.late], [2, 'third'], 'late-read field tracks its own updates')
+})
+
+// holds: package.binding-per-field
+test('a binding tracks at, substate fields, pending work and armed timers independently of other fields', async (t) => {
+  const clock = manualClock()
+  const sys = system({ clock })
+  t.after(() => sys.close())
+  const { provide, useState } = vueBinding()
+  const app = createApp({ render: () => null })
+  provide(app, sys)
+
+  const gates = new Map()
+  const wait = (key) =>
+    new Promise((resolve) => {
+      gates.set(key, resolve)
+    })
+
+  const machine = state()({
+    data: { note: 'init', tick: 0 },
+    initial: 'idle',
+    states: {
+      idle: {
+        on: { GO: () => ({ at: 'busy', data: { extra: 'yes' } }) },
+      },
+      busy: {
+        data: { extra: '' },
+        on: { BACK: () => ({ at: 'idle' }) },
+      },
+    },
+    calls: ({ single, each, many }) => ({
+      one: single({ work: () => wait('one') }),
+      each: each({ work: (key) => wait(key) }),
+      many: many({ work: (tag) => wait(tag) }),
+    }),
+    arms: {
+      single: { after: 50, expired: () => {} },
+      byKey: { each: true, after: 50, expired: () => {} },
+    },
+    on: {
+      NOTE: (e) => ({ data: { note: e.note } }),
+      CALL_ONE: (_e, { call }) => void call('one'),
+      CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
+      CALL_MANY: (e, { call }) => void call('many', e.tag),
+      ARM_ONE: (_e, { arm }) => void arm('single'),
+      ARM_KEY: (e, { arm }) => void arm('byKey', e.key),
+    },
+  })
+  sys.start('m', machine)
+
+  const seenAt = []
+  const seenExtra = []
+  const seenHasExtra = []
+  const seenHasOwnExtra = []
+  const seenHasOwnArmedK1 = []
+  const seenKeys = []
+  const seenNote = []
+  const seenPendingOne = []
+  const seenPendingK1 = []
+  const seenPendingMany = []
+  const seenArmedOne = []
+  const seenArmedK1 = []
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const bound = scope.run(() =>
+    app.runWithContext(() => {
+      const b = useState('m')
+      watchEffect(() => void seenAt.push(b.state.value.at), { flush: 'sync' })
+      watchEffect(() => void seenExtra.push(b.state.value.data.extra), { flush: 'sync' })
+      watchEffect(() => void seenHasExtra.push('extra' in b.state.value.data), { flush: 'sync' })
+      watchEffect(() => void seenHasOwnExtra.push(Object.hasOwn(b.state.value.data, 'extra')), { flush: 'sync' })
+      watchEffect(() => void seenHasOwnArmedK1.push(Object.hasOwn(b.state.value.armed.byKey, 'k1')), { flush: 'sync' })
+      watchEffect(() => void seenKeys.push(Object.keys(b.state.value.data)), { flush: 'sync' })
+      watchEffect(() => void seenNote.push(b.state.value.data.note), { flush: 'sync' })
+      watchEffect(() => void seenPendingOne.push(b.state.value.pending.one), { flush: 'sync' })
+      watchEffect(() => void seenPendingK1.push(b.state.value.pending.each.k1), { flush: 'sync' })
+      watchEffect(() => void seenPendingMany.push(b.state.value.pending.many), { flush: 'sync' })
+      watchEffect(() => void seenArmedOne.push(b.state.value.armed.single), { flush: 'sync' })
+      watchEffect(() => void seenArmedK1.push(b.state.value.armed.byKey.k1), { flush: 'sync' })
+      return b
+    }),
+  )
+
+  equal(
+    [
+      seenAt,
+      seenExtra,
+      seenHasExtra,
+      seenNote,
+      seenPendingOne,
+      seenPendingK1,
+      seenPendingMany,
+      seenArmedOne,
+      seenArmedK1,
+    ],
+    [['idle'], [undefined], [false], ['init'], [false], [undefined], [0], [false], [undefined]],
+  )
+  equal(seenKeys, [['note', 'tick']])
+
+  // Updating `note` re-runs only `seenNote`
+  await bound.send({ type: 'NOTE', note: 'two' })
+  equal(seenNote, ['init', 'two'])
+  equal(
+    [
+      seenAt.length,
+      seenExtra.length,
+      seenHasExtra.length,
+      seenKeys.length,
+      seenPendingOne.length,
+      seenPendingK1.length,
+      seenPendingMany.length,
+      seenArmedOne.length,
+      seenArmedK1.length,
+    ],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1],
+    'data change does not re-run at, substate data, key-presence, pending, or armed readers',
+  )
+
+  // Moving to `busy` updates `at` and adds `extra`, without re-running `note`, `pending`, or `armed`
+  await bound.send({ type: 'GO' })
+  equal(seenAt, ['idle', 'busy'])
+  equal(seenExtra, [undefined, 'yes'])
+  equal(seenHasExtra, [false, true], '`in` reactively observed added substate field')
+  equal(seenHasOwnExtra, [false, true], 'Object.hasOwn reactively observed added substate field')
+  equal(seenKeys.length, 2, 'Object.keys reactively observed added substate field')
+  equal(seenNote.length, 2, 'transition did not re-run unchanged root field reader')
+
+  // Moving back removes `extra`
+  await bound.send({ type: 'BACK' })
+  equal(seenAt, ['idle', 'busy', 'idle'])
+  equal(seenExtra, [undefined, 'yes', undefined])
+  equal(seenHasExtra, [false, true, false], '`in` reactively observed removed substate field')
+  equal(seenHasOwnExtra, [false, true, false], 'Object.hasOwn reactively observed removed substate field')
+  equal(seenKeys.length, 3, 'Object.keys reactively observed removed substate field')
+  equal('extra' in bound.state.value.data, false, 'removed substate field is deleted from the reactive data view')
+
+  // Pending work: calling `each` for `k2` does not re-run `k1`, `one`, or `many`
+  await bound.send({ type: 'CALL_KEY', key: 'k2' })
+  equal(seenPendingK1, [undefined], 'unrelated key k2 did not re-run k1 reader')
+  equal(seenPendingOne, [false], 'unrelated call did not re-run single call reader')
+  equal(seenPendingMany, [0], 'unrelated call did not re-run many call reader')
+  await bound.send({ type: 'CALL_KEY', key: 'k1' })
+  equal(seenPendingK1, [undefined, true], 'k1 reader updated when k1 became pending')
+  await bound.send({ type: 'CALL_ONE' })
+  equal(seenPendingOne, [false, true], 'single call reader updated when pending')
+  await bound.send({ type: 'CALL_MANY', tag: 'm1' })
+  equal(seenPendingMany, [0, 1], 'many call reader updated count to 1')
+  gates.get('k1')()
+  gates.get('k2')()
+  gates.get('one')()
+  gates.get('m1')()
+  await sys.settled()
+  equal(seenPendingK1, [undefined, true, undefined], 'k1 cleared when k1 settled')
+  equal(seenPendingOne, [false, true, false], 'single call cleared when settled')
+  equal(seenPendingMany, [0, 1, 0], 'many call count returned to 0 when settled')
+
+  // Armed timers: arming `byKey` for `k2` does not re-run `k1` or `single`
+  await bound.send({ type: 'ARM_KEY', key: 'k2' })
+  equal(seenArmedK1, [undefined], 'arming k2 did not re-run k1 reader')
+  equal(seenArmedOne, [false], 'arming byKey did not re-run single timer reader')
+  await bound.send({ type: 'ARM_KEY', key: 'k1' })
+  equal(seenArmedK1, [undefined, true], 'k1 armed updated')
+  await bound.send({ type: 'ARM_ONE' })
+  equal(seenArmedOne, [false, true], 'single timer armed updated')
+  clock.advance(50)
+  await sys.settled()
+  equal(seenArmedK1, [undefined, true, undefined], 'k1 timer disarmed on expiry')
+  equal(seenHasOwnArmedK1, [false, true, false], 'Object.hasOwn(armed.byKey, k1) tracked key add and remove')
+  equal(seenArmedOne, [false, true, false], 'single timer disarmed on expiry')
+  equal(Object.getPrototypeOf(bound.state.value.pending), null, 'pending table has null prototype')
+  equal(Object.getPrototypeOf(bound.state.value.pending.each), null, 'pending each table has null prototype')
+  equal(Object.getPrototypeOf(bound.state.value.armed), null, 'armed table has null prototype')
+  equal(Object.getPrototypeOf(bound.state.value.armed.byKey), null, 'armed each table has null prototype')
+})
+
+// holds: package.binding-per-field
+test('Bound.send returns the promise from System.send and passes a failed commit to the caller', async (t) => {
+  for (const mode of ['aborted', 'unknown']) {
+    let fail = false
+    const store = {
+      watermark: false,
+      step: (run) => {
+        if (fail) return { kind: mode, why: new Error(`store ${mode}`) }
+        run((fn) => fn())
+        return { kind: 'committed', commit: 1 }
+      },
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const defects = []
+    const sys = system({ clock: manualClock(), store, onDefect: (d) => void defects.push(d.message) })
+    t.after(() => sys.close())
+    const { provide, useState } = vueBinding()
+    const app = createApp({ render: () => null })
+    provide(app, sys)
+    const h = sys.start('c', counter)
+    const scope = effectScope()
+    t.after(() => scope.stop())
+    const { byName, byHandle } = scope.run(() =>
+      app.runWithContext(() => ({ byName: useState('c'), byHandle: useState(() => h) })),
+    )
+
+    await byName.send({ type: 'INC' })
+    equal(byName.state.value.data.n, 1, 'named Bound.send resolves once the step has left')
+    await byHandle.send({ type: 'INC' })
+    equal(byHandle.state.value?.data.n, 2, 'handle Bound.send resolves once the step has left')
+
+    fail = true
+    await rejects(
+      () => byName.send({ type: 'INC' }),
+      (error) => error instanceof CommitFailed && error.kind === mode,
+      `Bound.send rejects with CommitFailed(${mode}) when the commit fails`,
+    )
+    equal(defects.length, 1, 'failed commit reported one defect')
+  }
+})
+
+// holds: package.binding-per-field
+test('a binding updates atomically for sync watchers, supports Vue watch/isReactive, keeps kernel key order, and unwraps data sent back', async (t) => {
+  const clock = manualClock()
+  const defects = []
+  const sys = system({ clock, onDefect: (d) => void defects.push(d.message) })
+  t.after(() => sys.close())
+  const { provide, useState } = vueBinding()
+  const app = createApp({ render: () => null })
+  provide(app, sys)
+
+  const gates = new Map()
+  const wait = (key) =>
+    new Promise((resolve) => {
+      gates.set(key, resolve)
+    })
+
+  const machine = state()({
+    data: { a: 0, b: 0, saved: null },
+    initial: 'idle',
+    states: {
+      idle: {
+        on: {
+          ENTER: () => ({ at: 'busy', data: { a: 1, b: 1, doc: { id: 'doc-1' } } }),
+        },
+      },
+      busy: {
+        data: { doc: { id: '' } },
+        on: { LEAVE: () => ({ at: 'idle' }) },
+      },
+    },
+    calls: ({ each }) => ({ each: each({ work: (key) => wait(key) }) }),
+    arms: { byKey: { each: true, after: 50, expired: () => {} } },
+    on: {
+      BOTH: (_e, { data }) => ({ data: { a: data.a + 1, b: data.b + 1 } }),
+      SAVE: (e) => ({ data: { saved: e.snapshot } }),
+      ARM_KEY: (e, { arm }) => void arm('byKey', e.key),
+      REARM_KEY: (e, { arm, data }) => (arm('byKey', e.key), { data: { a: data.a + 1 } }),
+      CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
+    },
+  })
+  const h = sys.start('s', machine)
+
+  const withinSeen = []
+  const atWatchLog = []
+  const pairs = []
+  let dataWatchCount = 0
+  let pendingWatchCount = 0
+  let armedWatchCount = 0
+  const armedKeySnapshots = []
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const bound = scope.run(() =>
+    app.runWithContext(() => {
+      const b = useState('s')
+      watchEffect(
+        () => {
+          if (within(b.state.value, 'busy')) withinSeen.push(b.state.value.data.doc.id)
+          else withinSeen.push('idle')
+        },
+        { flush: 'sync' },
+      )
+      watch(
+        () => b.state.value.at,
+        (at) => void atWatchLog.push({ at, a: b.state.value.data.a }),
+        { flush: 'sync' },
+      )
+      watchEffect(() => void pairs.push([b.state.value.data.a, b.state.value.data.b]), { flush: 'sync' })
+      watch(b.state.value.data, () => void (dataWatchCount += 1), { flush: 'sync' })
+      watch(b.state.value.pending, () => void (pendingWatchCount += 1), { flush: 'sync' })
+      watch(b.state.value.armed, () => void (armedWatchCount += 1), { flush: 'sync' })
+      watchEffect(() => void armedKeySnapshots.push(Object.keys(b.state.value.armed.byKey)), { flush: 'sync' })
+      return b
+    }),
+  )
+
+  // Vue reactivity flags and interoperability (`isProxy`, `isReadonly`, `toRaw`, `ref`, `reactive` including reassignment)
+  equal(isReactive(bound.state.value), true, 'state view is reactive')
+  equal(isReadonly(bound.state.value), true, 'state view is readonly')
+  equal(isProxy(bound.state.value), true, 'state view is a Vue proxy')
+  ok(toRaw(bound.state.value) === sys.read(h), 'toRaw(state) returns the exact current frozen kernel snapshot')
+  equal(isReactive(bound.state.value.data), true, 'data view is reactive')
+  equal(isReadonly(bound.state.value.data), true, 'data view is readonly')
+  equal(isProxy(bound.state.value.data), true, 'data view is a Vue proxy')
+  ok(toRaw(bound.state.value.data) === sys.read(h).data, 'toRaw(data) returns the exact current frozen kernel data')
+  ok(ref(bound.state.value.data).value === bound.state.value.data, 'ref(data) does not double-wrap mirror proxy')
+  ok(reactive({ d: bound.state.value.data }).d === bound.state.value.data, 'reactive({ d: data }) does not double-wrap')
+  equal(isReactive(bound.state.value.pending), true, 'pending view is reactive')
+  equal(isReadonly(bound.state.value.pending), true, 'pending view is readonly')
+  equal(isReactive(bound.state.value.armed), true, 'armed view is reactive')
+  equal(isReadonly(bound.state.value.armed), true, 'armed view is readonly')
+  equal(isReactive(bound.state.value.armed.byKey), true, 'armed each view is reactive')
+  equal(isReadonly(bound.state.value.armed.byKey), true, 'armed each view is readonly')
+
+  const rState = ref(null)
+  rState.value = bound.state.value
+  const rStateReassign = ref(bound.state.value)
+  const rPending = ref(null)
+  rPending.value = bound.state.value.pending
+  const rArmed = ref(null)
+  rArmed.value = bound.state.value.armed
+  const rx = reactive({ s: null, p: null, a: null })
+  rx.s = bound.state.value
+  rx.p = bound.state.value.pending
+  rx.a = bound.state.value.armed
+  const rxArr = reactive([])
+  rxArr.push(bound.state.value)
+  ok(rState.value === bound.state.value, 'ref.value = state preserves mirror proxy')
+  ok(rPending.value === bound.state.value.pending, 'ref.value = pending preserves mirror proxy')
+  ok(rArmed.value === bound.state.value.armed, 'ref.value = armed preserves mirror proxy')
+  ok(rx.s === bound.state.value, 'reactive.s = state preserves mirror proxy')
+  ok(rx.p === bound.state.value.pending, 'reactive.p = pending preserves mirror proxy')
+  ok(rx.a === bound.state.value.armed, 'reactive.a = armed preserves mirror proxy')
+  ok(rxArr[0] === bound.state.value, 'reactive([]).push(state) preserves mirror proxy')
+  const rStateSeen = []
+  scope.run(() => {
+    watchEffect(() => void rStateSeen.push(rState.value.data.a), { flush: 'sync' })
+  })
+  equal(rStateSeen, [0])
+
+  // Atomic transition + multi-field step: no torn state and no duplicate sync run
+  await bound.send({ type: 'ENTER' })
+  rStateReassign.value = bound.state.value
+  equal(withinSeen, ['idle', 'doc-1'], 'within() never sees at=busy before substate doc is installed')
+  equal(atWatchLog, [{ at: 'busy', a: 1 }], 'watch(at) sees the new step data, never stale')
+  equal(
+    pairs,
+    [
+      [0, 0],
+      [1, 1],
+    ],
+    'multi-field sync watcher runs once with atomic values',
+  )
+  ok(dataWatchCount >= 1, 'watch(bound.state.value.data) fires on data change')
+
+  await bound.send({ type: 'BOTH' })
+  equal(rStateSeen, [0, 1, 2], 'state mirror assigned to ref stays reactive across subsequent steps')
+  equal(rStateReassign.value.data.a, 2, 'reassigned ref(state) keeps tracking live updates')
+  equal(rx.s.data.a, 2, 'state mirror assigned to reactive object stays reactive')
+  equal(rxArr[0].data.a, 2, 'state mirror pushed to reactive array stays reactive')
+  equal(
+    pairs,
+    [
+      [0, 0],
+      [1, 1],
+      [2, 2],
+    ],
+    'two-field atomic step produces no torn pair or duplicate sync run',
+  )
+  await bound.send({ type: 'LEAVE' })
+  equal(withinSeen, ['idle', 'doc-1', 'idle'])
+
+  // Passing bound.state.value.data, whole state, ref(data).value, arrays with mirror proxies, and cyclic payloads into Bound.send
+  const expectedData = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: bound.state.value.data })
+  equal(bound.state.value.data.saved, expectedData, 'Bound.send accepts bound.state.value.data as-is')
+  const expectedWhole = sys.read(h)
+  await bound.send({ type: 'SAVE', snapshot: bound.state.value })
+  equal(bound.state.value.data.saved, expectedWhole, 'Bound.send accepts bound.state.value as-is')
+  const expectedInArr = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: [bound.state.value.data] })
+  equal(bound.state.value.data.saved, [expectedInArr], 'Bound.send unwraps mirror proxies inside arrays')
+  const expectedFromRef = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: ref(bound.state.value.data).value })
+  equal(bound.state.value.data.saved, expectedFromRef, 'Bound.send accepts ref(bound.state.value.data).value')
+  const expectedFromRo = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: readonly(bound.state.value.data) })
+  equal(bound.state.value.data.saved, expectedFromRo, 'Bound.send accepts readonly(bound.state.value.data)')
+  const expectedFromSro = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: shallowReadonly(bound.state.value.data) })
+  equal(bound.state.value.data.saved, expectedFromSro, 'Bound.send accepts shallowReadonly(bound.state.value.data)')
+  class MyArr extends Array {}
+  const sub = new MyArr()
+  sub.push(42)
+  await bound.send({ type: 'SAVE', snapshot: { d: bound.state.value.data, sub } })
+  ok(
+    bound.state.value.data.saved.sub instanceof MyArr,
+    'unwrap preserves subclassed Array prototype beside mirror proxy',
+  )
+  const subWithProxy = new MyArr()
+  const expectedSubData = sys.read(h).data
+  subWithProxy.push(bound.state.value.data)
+  subWithProxy.extra = bound.state.value.data
+  await bound.send({ type: 'SAVE', snapshot: subWithProxy })
+  ok(
+    bound.state.value.data.saved instanceof MyArr,
+    'unwrap preserves subclassed Array prototype when it holds a mirror proxy',
+  )
+  equal(bound.state.value.data.saved[0], expectedSubData, 'mirror proxy element inside subclassed Array is unwrapped')
+  equal(
+    bound.state.value.data.saved.extra,
+    expectedSubData,
+    'mirror proxy own property on subclassed Array is unwrapped',
+  )
+
+  // Prototype-inherited `__v_raw` getters/values and plain own `{ __v_raw }` objects are never invoked or collapsed
+  let protoRawCalls = 0
+  const protoWithGetter = Object.defineProperty({}, '__v_raw', {
+    get() {
+      protoRawCalls += 1
+      throw new Error('boom from prototype __v_raw')
+    },
+  })
+  const opaqueWithProtoGetter = Object.create(protoWithGetter)
+  await bound.send({ type: 'SAVE', snapshot: opaqueWithProtoGetter })
+  equal(protoRawCalls, 0, 'prototype __v_raw getter is never invoked by unwrap')
+  ok(
+    bound.state.value.data.saved === opaqueWithProtoGetter,
+    'opaque object with prototype __v_raw getter passes untouched',
+  )
+
+  const customWithProtoRaw = Object.create({ __v_raw: bound.state.value.data })
+  customWithProtoRaw.tag = 'keep-me'
+  await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
+  ok(bound.state.value.data.saved === customWithProtoRaw, 'non-plain object with prototype __v_raw is never collapsed')
+
+  // Opaque class instance wrapped in a Proxy whose get trap throws passes untouched through Bound.send (zero property reads)
+  class Opaque {}
+  let opaqueGetCalls = 0
+  const opaqueProxy = new Proxy(new Opaque(), {
+    get() {
+      opaqueGetCalls += 1
+      throw new Error('opaque proxy get should not be called')
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: opaqueProxy })
+  equal(opaqueGetCalls, 0, 'opaque Proxy get trap is never invoked by unwrap')
+  ok(bound.state.value.data.saved === opaqueProxy, 'opaque Proxy passes untouched through Bound.send')
+
+  const plainOwnRaw = { __v_raw: bound.state.value.data, tag: 'keep-me' }
+  const expectedOwnRawData = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: plainOwnRaw })
+  equal(
+    bound.state.value.data.saved,
+    { __v_raw: expectedOwnRawData, tag: 'keep-me' },
+    'plain own { __v_raw } is not collapsed',
+  )
+
+  // `readonly(data)` still unwraps cleanly even when state data itself owns a truthy or falsy `__v_raw` field
+  const sVraw = state()({
+    data: { __v_raw: 'user-val', n: 1, saved: null },
+    on: { SAVE: (e) => ({ data: { saved: e.snapshot } }) },
+  })
+  const hVraw = sys.start('vraw', sVraw)
+  const vrawScope = effectScope()
+  t.after(() => vrawScope.stop())
+  const bVraw = vrawScope.run(() => app.runWithContext(() => useState('vraw')))
+  const expectedVrawData = sys.read(hVraw).data
+  await bVraw.send({ type: 'SAVE', snapshot: readonly(bVraw.state.value.data) })
+  equal(bVraw.state.value.data.saved, expectedVrawData, 'readonly(data) unwraps when data owns truthy __v_raw')
+
+  const sVrawFalsy = state()({
+    data: { __v_raw: '', n: 1, saved: null },
+    on: { SAVE: (e) => ({ data: { saved: e.snapshot } }) },
+  })
+  const hVrawFalsy = sys.start('vrawFalsy', sVrawFalsy)
+  const bVrawFalsy = vrawScope.run(() => app.runWithContext(() => useState('vrawFalsy')))
+  const expectedVrawFalsyData = sys.read(hVrawFalsy).data
+  const roVrawFalsy = readonly(bVrawFalsy.state.value.data)
+  ok(roVrawFalsy !== bVrawFalsy.state.value.data, 'Vue wraps mirror proxy in readonly when data owns falsy __v_raw')
+  await bVrawFalsy.send({ type: 'SAVE', snapshot: roVrawFalsy })
+  equal(
+    bVrawFalsy.state.value.data.saved,
+    expectedVrawFalsyData,
+    'readonly(data) wrapper unwraps when data owns falsy __v_raw',
+  )
+
+  const expectedNullProtoData = sys.read(h).data
+  const nullProtoBox = Object.create(null)
+  nullProtoBox.d = bound.state.value.data
+  await bound.send({ type: 'SAVE', snapshot: nullProtoBox })
+  equal(
+    Object.getPrototypeOf(bound.state.value.data.saved),
+    null,
+    'null-prototype container holding a mirror proxy preserves null prototype',
+  )
+  equal(
+    bound.state.value.data.saved.d,
+    expectedNullProtoData,
+    'mirror proxy inside null-prototype container is unwrapped',
+  )
+
+  const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
+  cycPlain.snapshot.self = cycPlain.snapshot
+  await bound.send(cycPlain)
+  const cycWithProxy = { type: 'SAVE', snapshot: { d: bound.state.value.data } }
+  cycWithProxy.snapshot.self = cycWithProxy.snapshot
+  await bound.send(cycWithProxy)
+  equal(
+    defects,
+    [],
+    'sending mirror proxies, arrays, refs, readonly wrappers, subclassed arrays and cycles raises no defect',
+  )
+
+  // Accessor descriptors before/after a mirror proxy and on arrays are preserved without invoking getters (kernel refuses them)
+  let getterCalled = 0
+  const objBefore = { type: 'SAVE' }
+  Object.defineProperty(objBefore, 'g', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      getterCalled += 1
+      return 1
+    },
+  })
+  objBefore.d = bound.state.value.data
+  await bound.send(objBefore)
+  equal(getterCalled, 0, 'object getter before a mirror proxy is never invoked by unwrap')
+  equal(defects.length, 1, 'kernel still refuses object getter placed before a mirror proxy')
+  ok(defects[0].includes('reads g through a getter'), `defect names getter g (got ${defects[0]})`)
+
+  const objAfter = { type: 'SAVE', d: bound.state.value.data }
+  Object.defineProperty(objAfter, 'g', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      getterCalled += 1
+      return 1
+    },
+  })
+  await bound.send(objAfter)
+  equal(getterCalled, 0, 'object getter after a mirror proxy is never invoked by unwrap')
+  equal(defects.length, 2, 'kernel still refuses object getter placed after a mirror proxy')
+  ok(defects[1].includes('reads g through a getter'), `defect names getter g (got ${defects[1]})`)
+
+  const arrWithGetter = [bound.state.value.data]
+  Object.defineProperty(arrWithGetter, 1, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      getterCalled += 1
+      return 42
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: arrWithGetter })
+  equal(getterCalled, 0, 'array element getter beside a mirror proxy is never invoked by unwrap')
+  equal(defects.length, 3, 'kernel still refuses array element getter beside a mirror proxy')
+  ok(defects[2].includes('reads 1 through a getter'), `defect names array index 1 (got ${defects[2]})`)
+
+  let ownRawGetterCalls = 0
+  const ownRawGetterObj = Object.defineProperty({ tag: 1 }, '__v_raw', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      ownRawGetterCalls += 1
+      return bound.state.value.data
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: ownRawGetterObj })
+  equal(ownRawGetterCalls, 0, 'own __v_raw getter is never invoked by unwrap')
+  equal(defects.length, 4, 'kernel still refuses object with own __v_raw getter')
+  ok(defects[3].includes('reads __v_raw through a getter'), `defect names getter __v_raw (got ${defects[3]})`)
+  defects.length = 0
+
+  // Key order matches kernel (`Reflect.ownKeys`): array indices smallest-first, re-armed keys moved to end
+  await bound.send({ type: 'ARM_KEY', key: 'a' })
+  await bound.send({ type: 'ARM_KEY', key: 'b' })
+  await bound.send({ type: 'REARM_KEY', key: 'a' })
+  equal(Object.keys(sys.read(h).armed.byKey), ['b', 'a'], 'kernel snapshot moved re-armed key a to the end')
+  equal(armedKeySnapshots.at(-1), ['b', 'a'], 'Object.keys(armed.byKey) tracked length-preserving key reorder')
+  await bound.send({ type: 'ARM_KEY', key: '10' })
+  await bound.send({ type: 'ARM_KEY', key: '2' })
+  equal(
+    Object.keys(bound.state.value.armed.byKey),
+    Object.keys(sys.read(h).armed.byKey),
+    'armed.byKey key order matches kernel snapshot exactly',
+  )
+  equal(Object.keys(bound.state.value.armed.byKey), ['2', '10', 'b', 'a'])
+  equal(armedKeySnapshots.at(-1), ['2', '10', 'b', 'a'], 'Object.keys(armed.byKey) tracked key reorders')
+  equal(rArmed.value.byKey.a, true, 'armed mirror assigned to ref stays reactive')
+  equal(rx.a.byKey.b, true, 'armed mirror assigned to reactive object stays reactive')
+  ok(armedWatchCount >= 1, 'watch(bound.state.value.armed) traverses nested byKey changes')
+
+  await bound.send({ type: 'CALL_KEY', key: 'a' })
+  await bound.send({ type: 'CALL_KEY', key: 'b' })
+  await bound.send({ type: 'CALL_KEY', key: '10' })
+  await bound.send({ type: 'CALL_KEY', key: '2' })
+  equal(
+    Object.keys(bound.state.value.pending.each),
+    Object.keys(sys.read(h).pending.each),
+    'pending.each key order matches kernel snapshot exactly',
+  )
+  equal(Object.keys(bound.state.value.pending.each), ['2', '10', 'a', 'b'])
+  equal(rPending.value.each.a, true, 'pending mirror assigned to ref stays reactive')
+  equal(rx.p.each.b, true, 'pending mirror assigned to reactive object stays reactive')
+  ok(pendingWatchCount >= 1, 'watch(bound.state.value.pending) traverses nested each changes')
+  for (const done of gates.values()) done()
+  await sys.settled()
+  equal(defects, [], 'no defects')
+})
+
+// holds: package.binding-per-field
+test('unmounting a child reader does not retain replaced field values while another reader stays mounted', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const holder = state()({
+    data: { keep: 1, big: null },
+    on: {
+      SET: (e) => ({ data: { big: e.big } }),
+      CLEAR: () => ({ data: { big: null } }),
+    },
+  })
+  const h = sys.start('h', holder)
+  const putBig = async () => {
+    const big = { payload: 'x'.repeat(1024) }
+    await sys.send(h, { type: 'SET', big })
+    return new WeakRef(big)
+  }
+  const wrBig = await putBig()
+
+  const root = setup(() => {
+    const b = useState('h')
+    watchEffect(() => void b.state.value.data.keep, { flush: 'sync' })
+    return b
+  })
+  t.after(() => root.scope.stop())
+
+  const mountAndUnmountChild = () => {
+    const child = setup(() => {
+      const b = useState('h')
+      watchEffect(() => void b.state.value.data.big, { flush: 'sync' })
+      return b
+    })
+    ok(child.got.state.value.data.big !== null, 'child read the big field before unmounting')
+    child.scope.stop()
+  }
+  mountAndUnmountChild()
+
+  await sys.send(h, { type: 'CLEAR' })
+  equal(
+    await stillHeld([wrBig]),
+    0,
+    'cleared field value is collected after child unmounts even while root stays mounted',
+  )
 })
 
 test('a clock moved by hand runs each timer as it falls due, in order', () => {

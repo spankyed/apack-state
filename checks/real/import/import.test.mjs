@@ -197,7 +197,7 @@ for (const [name, makeSystem] of runners) {
     equal(ctx.defects, [], 'stopping the system with in-flight work raises no defect')
   })
 
-  test(`${name}: a Vue reader shows the accepted document and does not re-run on unrelated state changes`, async (t) => {
+  test(`${name}: a Vue reader shows the accepted document and does not re-run on unrelated state or field changes`, async (t) => {
     const ctx = setupFeature(t, makeSystem, { checkpointAfter: 5 })
     const file = ctx.writeDoc('vue.txt', 'shown in vue')
 
@@ -221,6 +221,15 @@ for (const [name, makeSystem] of runners) {
     await ctx.sys.settled()
     equal(ctx.sys.read(ctx.other)?.data.ticks, 1, 'the unrelated state updated')
     equal(ctx.views.length, runsAfterAccept, 'the Vue reader did not re-run when another state changed')
+
+    await ctx.bound.send({ type: 'BUMP_REVISION' })
+    await ctx.sys.settled()
+    equal(ctx.bound.state.value.data.revision, 2, 'the sibling field updated on the same state')
+    equal(
+      ctx.views.length,
+      runsAfterAccept,
+      'the Vue reader did not re-run when another field of the same state changed',
+    )
     equal(ctx.defects, [], 'no defects')
   })
 
