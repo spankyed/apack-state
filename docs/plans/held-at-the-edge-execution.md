@@ -441,10 +441,30 @@ read in `checks/graph/inspect-graph.test.mts`.
 that reports to an `internal` handler, which tells. Nothing an effect could do is lost, and nothing is added to
 what `acquire` is given.
 
-**Pitfalls.** Giving `acquire` a `tell` to make the conversion shorter. Keeping `effect` as an alias.
+**Cleanup that is asynchronous is waited for.** Today it is not, in the forms the door wraps: the list of
+cleanups in `door/forms.ts` calls each one and drops what it returns, so an effect's cleanup, its `onExit`, its
+`defer` and a work's `defer` may each return a promise that nothing waits on, while the types take one
+(`type-tests/forms.ts`, `defer(async () => {})`). A drain resolves and the system reads as idle with the cleanup
+still running. A hold's own `release` is right: the host waits on what it returns (`giveBack`, `host/index.ts`).
+This row makes the wrapped forms the same, since it is the row that rewrites them:
+
+- The short hold's `release`, the one the door supplies, returns what the cleanup returned, so the host waits on
+  it as on any `release`.
+- A work's `defer`: the work's result is passed on once every deferred cleanup has settled, last first. Where the
+  work is dropped, the drain waits for them.
+- A cleanup that rejects is a defect, as one that throws is. It is never an unhandled rejection.
+- When a drain resolves, every cleanup that was registered has settled. This is a claim, held by cases.
+- No bound is added. A cleanup that never settles holds the drain open, as a `release` that never settles does
+  today. Whether a release is bounded is row 11's question.
+
+**Pitfalls.** Giving `acquire` a `tell` to make the conversion shorter. Keeping `effect` as an alias. Refusing an
+asynchronous cleanup in place of waiting for it: closing a handle is asynchronous, and the host already waits.
 
 **Verify.** `flow-runs.ts` behaves as before under its existing cases. No exemplar uses `stateIn` or `effect`.
-Type tests for `defineNet` cover a wrong peer name and a wrong ask.
+Type tests for `defineNet` cover a wrong peer name and a wrong ask. For each of a short hold's cleanup and a
+work's `defer`, on work that ended and on work that was dropped, a case holds the cleanup open on a promise the
+case settles: the drain and `idle` stay pending until it does. A cleanup that rejects raises one defect and no
+unhandled rejection. Mutant tried: drop the promise a cleanup returns.
 
 **Decided.** Pull request 238's hold with a function entry is taken: it is the short form `effect` becomes, as the
 RFC's table for 238 says. It is the same hold, not a second form: the contract's `Hold` still requires `release`, and
@@ -548,7 +568,8 @@ RFC 6.4.
 note. The exemplar on the tree is not changed, because it must compile. No code in the layers. It answers: how
 `update` is ordered and cancelled, what `use` gives and when it rejects, when `release` runs while something still
 borrows the value, how a borrow says when it ends (`use(name, (held) => ...)` against a bare `await use(name)`), what
-happens to a borrower blocked on a call that only `release` unblocks, and what each looks like in the configuration
+happens to a borrower blocked on a call that only `release` unblocks, whether a `release` or a cleanup that never
+settles is bounded and what a drain then says, and what each looks like in the configuration
 (the value itself never is).
 
 **Why design only.** The semantics in 6.4 are pull request 242's and nothing holds them yet. The RFC lists them

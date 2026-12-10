@@ -778,6 +778,9 @@ Design's Open section has two questions that every real resource asks, and apack
 - A handler of a step is handed no `use`, so undoing a step never means undoing a call on a handle.
 - When the state is left, the work's signal aborts, and `release` runs once what borrowed the value has let go. A
   borrower that does not let go is a defect.
+- A third thing found by a review is not design and is fixed with `effect`'s move into `holds`: a cleanup that
+  returns a promise is not waited for in the forms the door wraps, though a hold's own `release` is. A drain
+  resolves with the cleanup still running.
 - Two things the design has to settle, found by a review. A bare `await use(name)` does not say when the borrow
   ends, short of the work settling, where `use(name, (held) => ...)` does. And a borrower blocked on a call that
   only `release` unblocks, as a read on a handle that closing ends, waits for ever if `release` waits for it.
