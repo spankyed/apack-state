@@ -740,15 +740,24 @@ place.
   it in the installed type definitions before writing against it. On `feat/elmdb-v3` it is `Promise<'durable' |
   'lost'>`, and it is to become `{ state: 'durable', durableSeq }` or `{ state: 'lost' }`. When it carries
   `durableSeq`, take that number: it is of the asked sequence's epoch.
-- **No step is written on top of one that may be lost.** A sequence is `epoch * 2**32 + place`
-  (`Math.floor(seq / 2**32)` is the epoch). The adapter keeps the last sequence it committed and the highest it
-  has told durable. At the start of a step, inside the transaction and before a handler runs, it reads the
-  engine's epoch. Where that is later than its last commit's and that commit was not told durable, it writes
-  nothing, ends the step `aborted`, and tells `lost`. Looking only when the commit comes back is too late: the
-  step has run on a configuration that holds what the lost step did. Where the last commit was told durable, the
-  step goes on, and the watermark is then told only numbers of the new epoch.
-- How the epoch is read inside a transaction was not read in version 3's types. If there is no such read, ask
-  elmdb for one before writing this.
+- **No step is written on top of one that may be lost.** Looking only when a commit comes back is too late: the
+  step has run on a configuration that holds what the lost step did. The check is one function, called at the top
+  of the step's `transactWithReceipt` callback, before a handler runs. Its body is one of two, by what the
+  installed elmdb offers.
+- **Today, on `feat/elmdb-v3`: compare epochs.** Inside the callback `lastCommit()` gives the sequence the unit
+  reads at (`last_commit`, `crates/elmdb/src/db.rs`), and opening the unit has already recovered a failed
+  session. The epoch of a sequence is `Math.floor(seq / 2**32)`. Where it differs from the epoch of the adapter's
+  last commit, and that commit was not told durable, throw: nothing is written, the step ends `aborted`, and
+  the system closes (row 1). Then call `waitDurable` on that commit and tell `lost` only on `lost`. An epoch
+  that changed means a recovery happened, not that the commit went. Do not call `lastCommit()` outside a
+  transaction for this: there it does not recover a failed session first.
+- **Once elmdb ships it: `holds`.** `transactWithReceipt(fn, { holds: seq })`, with the adapter's last commit. The
+  engine checks under its writer lock, before the callback, that the history holds that commit, and throws a
+  typed error where it does not. On that error tell `lost`. This refuses only a step whose base is really gone,
+  so a recovery that kept the commit closes nothing, and the adapter no longer reads a sequence's layout. Read
+  the error's name in the installed types. The option is refused on a nested call, so it goes on the outer one.
+- **The step is not run again.** elmdb's author suggests running it again when the wait says `durable`. Decision 2
+  builds no replay, so the system closes and a restart reads the rows. `holds` removes the case.
 - The adapter keeps the highest number it has reported. Where it uses the read that does not sync
   (`admin.durable`), a `not_yet` for a number at or below that is not a loss. hardwood's author reports that the
   commit is on disk, and names `crates/kernel/tests/epochs.rs` in `spankyed/hardwood`. Read that test first. A

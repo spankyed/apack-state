@@ -391,9 +391,13 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   compares the two as numbers (`step.commit > durable`, `core/gate.ts`). The watermark never crosses an epoch
   on a number alone. And waiting until that next commit comes back is too late: the step ran on a configuration in
   memory that still holds what the lost step did, and has written rows that follow from it. So the adapter looks
-  before a step writes. At the start of a step it reads the engine's epoch. Where that is later than the epoch of
-  its last commit, and that commit was not yet told durable, it writes nothing, ends the step `aborted`, and
-  tells `lost`. Where the last commit was told durable, nothing was at risk and the step goes on.
+  before a step writes. At the start of a step it reads the sequence the step reads at. Where that is of a later epoch
+  than its last commit, and that commit was not yet told durable, it writes nothing and the step ends `aborted`,
+  which closes the system ([5.1](#51-a-commit-ends-one-of-three-ways)). It then waits on that commit and tells
+  `lost` only if the wait says so: a recovery usually keeps the commit. Where the last commit was told durable,
+  nothing was at risk and the step goes on. elmdb's author has agreed an option that makes this exact, `holds`:
+  the engine refuses a step whose history does not hold the commit named, and no other. With it a recovery that
+  kept the commit closes nothing.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The first
   tier refuses new asks from outside, and a `send` is still taken and counts towards the second. The second closes the
   gate.
