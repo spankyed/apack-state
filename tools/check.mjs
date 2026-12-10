@@ -1,15 +1,19 @@
-// Everything a change must pass, and all CI runs: `npm run check`. Each part says what it found, and the command
-// fails if any part did.
-import { spawnSync } from 'node:child_process'
+// Everything a change must pass: `npm run check`. Each part says what it found, and the command fails if any part
+// did. The two long parts run side by side after the fast checks and are reported in their place. A checkout that
+// has changed documents alone since it left `origin/master` skips those two, and says so; `--all` runs them whatever
+// changed, and is what CI runs.
+import { spawn, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import ts from 'typescript-6'
+import { changedPaths, onlyDocuments } from './changed.mjs'
 import { CLAIMS } from './claims.mjs'
 import { docsProblems } from './docs-check.mjs'
 import { LAYERS, layersProblems } from './layers.mjs'
 import { ROOT, readTree, renderDoc, writtenDoc } from './tree.mjs'
 
 const failed = []
+const skipped = []
 const part = (name, problems, passed) => {
   if (problems.length === 0) console.log(`ok    ${name}: ${passed}`)
   else {
@@ -22,6 +26,25 @@ const run = (name, args, passed) => {
   const said = `${ran.stdout}${ran.stderr}`.trim().split('\n')
   part(name, ran.status === 0 ? [] : said, passed ?? said.at(-1))
 }
+// A long part: started beside its peer, and reported where its returned settle function is awaited
+const begin = (name, args, passed) => {
+  const child = spawn(process.execPath, args, { cwd: ROOT })
+  let said = ''
+  child.stdout.on('data', (chunk) => (said += chunk))
+  child.stderr.on('data', (chunk) => (said += chunk))
+  const ended = new Promise((resolve) => {
+    child.on('error', (error) => resolve([String(error)]))
+    child.on('close', (status, signal) => {
+      if (status === 0) return resolve([])
+      const lines = said.trim() === '' ? [] : said.trim().split('\n')
+      if (signal !== null) lines.push(`exited on signal ${signal}`)
+      else if (lines.length === 0) lines.push(`exited with status ${status}`)
+      resolve(lines)
+    })
+  })
+  return async () => part(name, await ended, passed)
+}
+
 // A command of a package this one depends on for development
 const bin = (name, file, args, passed) => run(name, [path.join('node_modules', file), ...args], passed)
 
@@ -74,13 +97,25 @@ bin('lint', 'oxlint/bin/oxlint', ['--deny-warnings'], 'the linter finds nothing'
 // The tooling's own cases
 run('tools', ['--test', 'tools/*.test.mjs'], 'its cases pass')
 
-// The reference against the conformance suite
-run('conformance', ['--test', 'checks/**/*.test.mjs'], 'the reference does what every case says')
+// The reference against the conformance suite, and the graph analyser against what it is held to read: started
+// together after the fast checks so `tsc -b` finishes first and no synchronous check blocks draining their pipes.
+const changed = process.argv.includes('--all') ? undefined : changedPaths(ROOT)
+const documentsAlone = changed !== undefined && onlyDocuments(changed)
+const long = (name, args, passed) => {
+  if (!documentsAlone) return begin(name, args, passed)
+  return async () => {
+    skipped.push(name)
+    console.log(`skip  ${name}: only documents changed since origin/master (${changed.length}), and it reads none`)
+  }
+}
+const conformance = long('conformance', ['--test', 'checks/**/*.test.mjs'], 'the reference does what every case says')
+const graph = long('graph', ['--test', 'checks/graph/*.test.mts'], 'the analyser reads what every case says')
 
-// The graph analyser against what it is held to read
-run('graph', ['--test', 'checks/graph/*.test.mts'], 'the analyser reads what every case says')
+await conformance()
+await graph()
 
 if (failed.length > 0) {
   console.error(`\n${failed.length} of the checks failed: ${failed.join(', ')}`)
   process.exit(1)
 }
+if (skipped.length > 0) console.log(`\n${skipped.join(' and ')} did not run: \`npm run check -- --all\` runs them`)
