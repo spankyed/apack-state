@@ -465,8 +465,9 @@ of `live`, `exited` or `closing`, a path kept by hand. That is a terminal that i
 are a hotkey with `preventDefault` on it, and the same four carry a `Set` of the actions allowed. They are one
 type, `HotkeyEvent` in `@apackdev/sdk/fe`, sent inside a window and never across the wire. A step cannot call back
 into the page's event under the decision. So whether to stop the key has to be known before the event is sent, or
-read from what the step gives back before the page's handler returns. That is not designed here, and it is designed before the
-refusal of [section 5.3](#53-data-is-values) is turned on. The fifth kind is the `Predicate` type again.
+read from what the step gives back before the page's handler returns. That is not designed here, and it is
+designed before the refusal of [section 5.3](#53-data-is-values) is turned on. The fifth kind is the `Predicate`
+type again.
 
 **4. The wire has already decided, and two types have not heard.** A backend and its windows speak JSON
 (`safeJsonCodec`, in `packages/server/src/transport/link-bus.ts`). A `Date` arrives as text, a `Set` or a `Map` as
