@@ -286,7 +286,7 @@ Against the kernel on `legacy`:
 | | |
 |---|---|
 | **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which an `effect` does. A step's `onExit`, which its state's `exit` does |
-| **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare, work, done }` |
+| **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare?, work, done? }` |
 | **Changes** | `setup` is written `entered` at the door, and may move. A call is launched once its handler has returned, and undone with a handler that fails. `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
 | **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, what a state starts in its shape, and a peer told by its name |
 
@@ -332,7 +332,7 @@ A state declares:
 | `data`, with `given` | Its fields. Each belongs to the state that declares it: it starts as declared when that state is entered and is gone when it is left. A field marked `given` must be given |
 | `initial`, `states` | The states inside it and the one it starts in |
 | `on`, `internal` | Handlers of events. `internal` takes only what the state itself raised |
-| `answers` | A function, or `{ prepare?, work, done }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)` to answer at once and launch nothing |
+| `answers` | A function, or `{ prepare?, work, done? }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)` to answer at once and launch nothing; without `done`, `work`’s value is the answer |
 | `postpones` | Names kept while the state is active |
 | `arms` | Timers a handler may set, one to a name, or with `each` one to a key |
 | `calls` | Work a handler may call by name, each `{ kind, whenPending?, concurrency?, args?, work, progress?, done? }`: a `single` one at a time, an `each` one at a time for each key, a `many` as many as are called |
@@ -1193,7 +1193,7 @@ What it reads:
   started, told and forwarded to as one, and a `read` of it is no edge. In a net, a name its `peers` lists is a peer's,
   told and asked bare as by `{ peer }`, and every other name is a root's, told and asked as by `{ root }`.
   `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
-- **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer('X', { prepare, work, done }) })`,
+- **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer({ prepare?, work, done? }) })`,
   and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
   whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose
   every return a run can end at is one. What it returns in more than one place is each read, and an entry written the

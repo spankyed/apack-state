@@ -563,18 +563,89 @@ export const optionalDone = [
       closed,
     },
   }),
-  // Without `done`, work returning a wrong answer type is refused
+  // Without `done`, work returning a wrong answer type is refused (both without and with `prepare`)
   counter({
     data: { count: 0 },
     initial: 'open',
     states: {
       open: {
+        // @ts-expect-error READ answers number, not string
         answers: (answer) => ({
-          // @ts-expect-error READ answers number, not string
           READ: answer({
             work: async () => 'wrong',
           }),
         }),
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        // @ts-expect-error READ answers number, not string (with prepare, without done)
+        answers: (answer) => ({
+          READ: answer({
+            prepare: () => 1,
+            work: async (n) => String(n),
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  // Without `done`, literal answers (sync string literal, sync and async object with literal-union field) compile without `as const`
+  state<
+    { states: { open: {} } },
+    never,
+    { CLOSE: { args: {}; answer: 'closed' }; OBJ: { args: {}; answer: { kind: 'a' | 'b'; items: number[] } } }
+  >()({
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          CLOSE: answer({ work: () => 'closed' }),
+          OBJ: answer({ work: async () => ({ kind: 'a', items: [1, 2] }) }),
+        }),
+      },
+    },
+  }),
+  state<{ states: { open: {} } }, never, { OBJ: { args: {}; answer: { kind: 'a' | 'b'; items: number[] } } }>()({
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          OBJ: answer({ work: () => ({ kind: 'a', items: [1, 2] }) }),
+        }),
+      },
+    },
+  }),
+  // Answer built outside the table literal compiles in a multi-ask state and rejects mismatched asks
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => {
+          const read = answer({ work: async () => 1 })
+          const add = answer({ work: async () => 1, done: () => 1 })
+          return { READ: read, ADD: add }
+        },
+      },
+      closed,
+    },
+  }),
+  counter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        // @ts-expect-error an extracted answer returning number cannot answer CLOSE ('closed')
+        answers: (answer) => {
+          const read = answer({ work: async () => 1 })
+          return { CLOSE: read }
+        },
       },
       closed,
     },

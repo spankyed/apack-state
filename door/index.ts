@@ -1036,7 +1036,8 @@ export type PreparedWith<In, N> = Prepared & { readonly [TYPED]?: readonly [In, 
  * coming with none, and not with whatever change the place it is returned to would take.
  */
 export const answered: {
-  <T>(answer: T & Settled<T>): AnsweredWith<T, undefined>
+  <T>(answer: T & Settled<T>, next?: undefined): AnsweredWith<T, undefined>
+  <T, At extends string, N extends { readonly at: At }>(answer: T & Settled<T>, next: N): AnsweredWith<T, N>
   <T, N>(answer: T & Settled<T>, next: N): AnsweredWith<T, N>
 } = (answer: unknown, next?: unknown) => answeredPlain(answer as never, next as never) as never
 
@@ -1134,6 +1135,7 @@ interface Phases<
   K extends string,
   In,
   Out,
+  Res extends Ends<R, H, Q> = Ends<R, H, Q>,
 > {
   /** A step: it may refuse, answer at once, await work instead, or say what the work is given and change its state. */
   readonly prepare: (
@@ -1152,7 +1154,7 @@ interface Phases<
     this: void,
     outcome: Outcome<NoInfer<Out>>,
     scope: AnswerScope<R, H, E, I, Q, K> & { readonly args: ArgsOf<Q> },
-  ) => Ends<R, H, Q>
+  ) => Res
 }
 
 interface DirectPhases<
@@ -1163,6 +1165,7 @@ interface DirectPhases<
   Q extends AskShape,
   K extends string,
   Out,
+  Res extends Ends<R, H, Q> = Ends<R, H, Q>,
 > {
   readonly prepare?: undefined
   /** What it reports is for whoever asked, and is what the ask says its progress is. */
@@ -1172,7 +1175,7 @@ interface DirectPhases<
     this: void,
     outcome: Outcome<NoInfer<Out>>,
     scope: AnswerScope<R, H, E, I, Q, K> & { readonly args: ArgsOf<Q> },
-  ) => Ends<R, H, Q>
+  ) => Res
 }
 
 interface PhasesNoDone<
@@ -1183,6 +1186,7 @@ interface PhasesNoDone<
   Q extends AskShape,
   K extends string,
   In,
+  Out,
 > {
   /** A step: it may refuse, answer at once, await work instead, or say what the work is given and change its state. */
   readonly prepare: (
@@ -1195,18 +1199,27 @@ interface PhasesNoDone<
     | Awaiting<Q>
     | AnsweredWith<Answer<Q> | Refusal | Awaiting<Q>, Next<R, H> | undefined>
   /** Without `done`, the work's value is the answer and a work failure ends the ask `failed`. */
-  readonly work: Work<Handed<In>, Answer<Q>, ProgressOf<Q>, NetOf<R>>
+  readonly work: Work<Handed<In>, Out, ProgressOf<Q>, NetOf<R>>
   readonly done?: undefined
 }
 
-interface DirectPhasesNoDone<R, Q extends AskShape> {
+interface DirectPhasesNoDone<R, Q extends AskShape, Out> {
   readonly prepare?: undefined
   /** Without `done`, the work's value is the answer and a work failure ends the ask `failed`. */
-  readonly work: Work<ArgsOf<Q>, Answer<Q>, ProgressOf<Q>, NetOf<R>>
+  readonly work: Work<ArgsOf<Q>, Out, ProgressOf<Q>, NetOf<R>>
   readonly done?: undefined
 }
 
-/** A two-phase answer the builder made, for the state at `H` under `R` alone. */
+declare const ANSWERS: unique symbol
+/** What an answer handler's return value gives as the ask's answer value, stripped of refusals and awaits. */
+type AnswerResult<Res> =
+  Res extends AnsweredWith<infer V, unknown> ? Exclude<V, Refusal | Awaits> : Exclude<Res, Refusal | Awaits>
+
+/**
+ * A two-phase answer the builder made, for the state at `H` under `R` alone. Contravariant in `K` so an entry built
+ * outside a table literal fits any ask whose shape it satisfies while an explicitly typed `answer<'A'>` still rejects
+ * placement under another ask; covariant in `Ans` so mismatched `work` results report the type mismatch directly.
+ */
 type TwoPhase<
   R,
   H extends string,
@@ -1214,23 +1227,33 @@ type TwoPhase<
   A extends Asks,
   I extends AnyEvent,
   K extends keyof A & string,
-> = BuiltFor<`answer ${K}`, readonly [R, H, E, I, A[K]]>
+  Ans = Answer<A[K]>,
+> = BuiltFor<'answer', readonly [R, H, E, I]> & {
+  readonly [ANSWERS]: (key: K) => Ans
+}
 
 type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = {
   /** Key-less two-phase answer without `prepare`, with `done`. */
-  <K extends keyof A & string, Out = unknown>(
-    phases: DirectPhases<R, H, E, I, A[NoInfer<K>], NoInfer<K>, Out>,
-  ): TwoPhase<R, H, E, A, I, K>
+  <K extends keyof A & string, const Out = unknown, Res extends Ends<R, H, A[NoInfer<K>]> = Ends<R, H, A[NoInfer<K>]>>(
+    phases: DirectPhases<R, H, E, I, A[NoInfer<K>], NoInfer<K>, Out, Res>,
+  ): TwoPhase<R, H, E, A, I, K, IsUnion<K> extends true ? AnswerResult<Res> : Answer<A[K]>>
   /** Key-less two-phase answer without `prepare` or `done`: `work`'s value is the answer. */
-  <K extends keyof A & string>(phases: DirectPhasesNoDone<R, A[NoInfer<K>]>): TwoPhase<R, H, E, A, I, K>
+  <K extends keyof A & string, const Out = unknown>(
+    phases: DirectPhasesNoDone<R, A[NoInfer<K>], Out>,
+  ): TwoPhase<R, H, E, A, I, K, Awaited<Out>>
   /** Key-less two-phase answer with `prepare` and without `done`: `work`'s value is the answer. */
-  <K extends keyof A & string, In = ArgsOf<A[NoInfer<K>]>>(
-    phases: PhasesNoDone<R, H, E, I, A[NoInfer<K>], NoInfer<K>, In>,
-  ): TwoPhase<R, H, E, A, I, K>
+  <K extends keyof A & string, In = ArgsOf<A[NoInfer<K>]>, const Out = unknown>(
+    phases: PhasesNoDone<R, H, E, I, A[NoInfer<K>], NoInfer<K>, In, Out>,
+  ): TwoPhase<R, H, E, A, I, K, Awaited<Out>>
   /** Key-less two-phase answer with `prepare` and `done`. */
-  <K extends keyof A & string, In = ArgsOf<A[NoInfer<K>]>, Out = unknown>(
-    phases: Phases<R, H, E, I, A[NoInfer<K>], NoInfer<K>, In, Out>,
-  ): TwoPhase<R, H, E, A, I, K>
+  <
+    K extends keyof A & string,
+    In = ArgsOf<A[NoInfer<K>]>,
+    Out = unknown,
+    Res extends Ends<R, H, A[NoInfer<K>]> = Ends<R, H, A[NoInfer<K>]>,
+  >(
+    phases: Phases<R, H, E, I, A[NoInfer<K>], NoInfer<K>, In, Out, Res>,
+  ): TwoPhase<R, H, E, A, I, K, IsUnion<K> extends true ? AnswerResult<Res> : Answer<A[K]>>
 }
 
 type Answerer<R, H extends string, E extends AnyEvent, I extends AnyEvent, Q extends AskShape, K extends string> = (

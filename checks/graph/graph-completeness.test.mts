@@ -2112,7 +2112,7 @@ export const missingOpts = netState<Shape, never, Asks>()({
     idle: {
       answers: (answer) => ({
         // @ts-expect-error testing missing opts argument
-        GO: answer('GO'),
+        GO: answer(),
       }),
     },
     done: {},
