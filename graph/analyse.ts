@@ -2564,6 +2564,15 @@ const analyseState = (
               : 'once'
     const feature = name === 'follows' ? written('feature') : undefined
     const view = name === 'follows' ? written('view') : undefined
+    const cancelOpt = name === 'work' ? optionOf(entries, 'cancel') : undefined
+    const cancelVal =
+      name === 'work'
+        ? cancelOpt === '?'
+          ? '?'
+          : cancelOpt
+            ? (staticString(propValue(cancelOpt.node)) ?? '?')
+            : 'abort'
+        : undefined
     const what =
       name === 'follows'
         ? `${feature ? nodeText(ts, unwrapTransparentOrFreeze(env, feature) ?? feature) : '?'} ${view ? nodeText(ts, unwrapTransparentOrFreeze(env, view) ?? view) : '?'}`
@@ -2572,7 +2581,9 @@ const analyseState = (
           : own
             ? name === 'holds'
               ? undefined
-              : 'work'
+              : name === 'work'
+                ? cancelVal
+                : 'work'
             : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`
     const detail = [what, depends].filter(Boolean).join(', ')
     if (name === 'follows' || !own) {

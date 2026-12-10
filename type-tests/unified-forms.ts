@@ -82,8 +82,8 @@ export const badWork = [
   state<{ data: { id: string } }>()({
     data: { id: 'a' },
     work: (work) =>
+      // @ts-expect-error without args, run receives frozen state data, not a number
       work({
-        // @ts-expect-error without args, run receives frozen state data, not a number
         run: async (wrong: number) => wrong,
       }),
   }),
@@ -100,8 +100,8 @@ export const badWork = [
     data: { id: 'a' },
     work: (work) =>
       work({
-        args: (data) => data.id,
         // @ts-expect-error run parameter must match args return type
+        args: (data) => data.id,
         run: async (wrong: number) => wrong,
       }),
   }),
@@ -137,15 +137,63 @@ export const shorthandHolds = appNet.define('worker')<S>()({
   states: { idle: {}, working: {} },
 })
 
-// HoldBuilder omitted-args diagnostic lands directly on acquire (single object overload)
+// Regression: unannotated `args` combined with annotated `work`/`acquire`/`run` compiles across all builders
+export const annotatedInputWithArgs = [
+  state<{ data: { id: string } }>()({
+    data: { id: 'a' },
+    run: (run) =>
+      run({
+        args: (data) => data.id,
+        work: (id: string) => id.length,
+        done: (o) => {
+          if (o.ok) o.value satisfies number
+        },
+      }),
+    holds: (hold) => ({
+      h: hold({
+        args: (data) => data.id,
+        acquire: (id: string) => ({ id }),
+        release: (held) => void held.id,
+      }),
+    }),
+  }),
+  state<{ data: { id: string } }>()({
+    data: { id: 'a' },
+    write: (write) =>
+      write({
+        args: (data) => data.id,
+        work: (id: string) => id.length,
+        done: (o) => {
+          if (o.ok) o.value satisfies number
+        },
+      }),
+  }),
+  state<{ data: { id: string } }>()({
+    data: { id: 'a' },
+    work: (work) =>
+      work({
+        args: (data) => data.id,
+        run: (id: string) => id.length,
+        done: (o) => {
+          if (o.ok) o.value satisfies number
+        },
+      }),
+  }),
+]
+
+// HoldBuilder omitted-args rejection and shorthand return-value rejection
 export const badHold = state<{ data: { n: number } }>()({
   data: { n: 0 },
   holds: (hold) => ({
+    // @ts-expect-error without args, acquire receives undefined, not a number
     h: hold({
-      // @ts-expect-error without args, acquire receives undefined, not a number
       acquire: (wrong: number) => wrong,
       release: () => {},
     }),
+    // @ts-expect-error shorthand hold cannot be async (must return cleanup function or undefined)
+    a: hold(async () => {}),
+    // @ts-expect-error shorthand hold cannot return a non-function value
+    b: hold(() => 42),
   }),
 })
 

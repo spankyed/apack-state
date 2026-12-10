@@ -1269,37 +1269,42 @@ interface HoldOptions<R, H extends string, E extends AnyEvent, I extends AnyEven
   readonly failed?: (this: void, failure: WorkFailure, scope: Scope<R, H, E, I>) => Next<R, H> | void
 }
 
-type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = <In = undefined, Held = unknown>(
-  hold:
-    | ((this: void, scope: HoldScope<R, H, E, I>) => (() => unknown) | void)
-    | (HoldOptions<R, H, E, I, NoInfer<In>, Held> & {
-        /** A part of a step: what it makes of the data is what acquiring is given. */
-        readonly args?: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
-      }),
-) => Built<'hold'>
+type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = {
+  <Held = unknown>(
+    hold:
+      | ((this: void, scope: HoldScope<R, H, E, I>) => (() => unknown) | undefined)
+      | (HoldOptions<R, H, E, I, undefined, Held> & { readonly args?: undefined }),
+  ): Built<'hold'>
+  <In = undefined, Held = unknown>(
+    hold: HoldOptions<R, H, E, I, In, Held> & {
+      /** A part of a step: what it makes of the data is what acquiring is given. */
+      readonly args: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
+    },
+  ): Built<'hold'>
+}
 
 type OwnOptions<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run', In, Out> = {
   /** What it reports is what the shape of its state says its work's progress is. */
-  readonly work: Work<NoInfer<In>, Out, Reports<At<R, H>>, NetOf<R>>
+  readonly work: Work<In, Out, Reports<At<R, H>>, NetOf<R>>
   /** A step for each update the work reports, in the order it reported them and before its `done`. */
   readonly progress?: (this: void, update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
 } & (Kind extends 'write'
   ? { readonly done: (this: void, outcome: Outcome<NoInfer<Out>>, scope: Scope<R, H, E, I>) => Next<R, H> | void }
   : { readonly done?: (this: void, outcome: Outcome<NoInfer<Out>>, scope: Scope<R, H, E, I>) => Next<R, H> | void })
 
-type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run'> = <
-  In = undefined,
-  Out = unknown,
->(
-  own: OwnOptions<R, H, E, I, Kind, In, Out> & {
-    /** A part of a step: what it makes of the data is what the work is given. */
-    readonly args?: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
-  },
-) => Built<Kind>
+type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kind extends 'write' | 'run'> = {
+  <Out = unknown>(own: OwnOptions<R, H, E, I, Kind, undefined, Out> & { readonly args?: undefined }): Built<Kind>
+  <In = undefined, Out = unknown>(
+    own: OwnOptions<R, H, E, I, Kind, In, Out> & {
+      /** A part of a step: what it makes of the data is what the work is given. */
+      readonly args: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
+    },
+  ): Built<Kind>
+}
 
 type WorkBase<R, H extends string, E extends AnyEvent, I extends AnyEvent, In, Out> = {
   /** The external work, run outside any step. */
-  readonly run: Work<NoInfer<In>, Out, Reports<At<R, H>>, NetOf<R>>
+  readonly run: Work<In, Out, Reports<At<R, H>>, NetOf<R>>
   /** A step for each update `run` reports, in the order reported and before `done`. */
   readonly progress?: (this: void, update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
 }

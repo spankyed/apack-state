@@ -418,6 +418,7 @@ export const g = stateIn<Net>({ peers: { git: true } })<S, E, A>()({
       ok(edges(g!).includes('tell system log LINE'), 'shorthand hold local tell read')
       ok(edges(g!).includes('tell peer git SYNC'), 'shorthand hold peer tell read')
       ok(edges(g!).includes('ask peer git STATUS'), 'work and key-less answer ask read')
+      ok(g!.text.includes('work: settle'), `expected work: settle in graph text, got:\n${g!.text}`)
     },
   ],
 ])
