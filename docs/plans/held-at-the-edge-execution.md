@@ -842,13 +842,16 @@ defect naming the bound, and past the hard one the gate closes.
   step ends `lost` and writes nothing, and so no number of the later epoch is told.
 - Leaving `transact` meaning "volatile" without the word appearing where the caller writes it.
 
-**One case of the three together, on `sim/`'s store.** It needs a sync that answers `lost` and one that rejects,
-which SQLite's store cannot give, and a hold, which row 0a's feature has none of. So it is a small program of its
-own under `checks/`: a state with a hold acquired, a piece of work running, and a save. The save commits and its
-sync is held. The system is closed. The work then settles. Then the sync answers one of three ways: `durable`,
-`lost`, or a rejection. For each, the case reads all of these at once: the snapshot a reader has, the rows, what
-each ask ended as, that the late result changed nothing, and that the hold was released once. No assertion in
-it is new; that they hold together is what it shows.
+**One case of the three together, on `sim/`'s store.** It needs a sync that answers `lost` and one that rejects, which
+SQLite's store cannot give, and a hold, which row 0a's feature has none of. So it is a small program of its own under
+`checks/`: a state with a hold acquired, a piece of work running, and a save. The save commits and its sync is held.
+Then one of four things happens while it is held, and the work settles after it. The sync answers `durable`: the save
+is published, its ask gets its answer, and the work's result is taken as any is. The sync answers `lost`: the system
+closes as `lost`. The sync rejects: the system closes as a stop and the save's ask ends `unconfirmed`. The system is
+closed by `close`: the same, and a sync that answers afterwards changes nothing, since a closed gate takes no more
+from the store. For each of the four, the case reads all of these at once: the snapshot a reader has, the rows, what
+each ask ended as, that a result landing after a close changed nothing, and that the hold was released once. No
+assertion in it is new; that they hold together is what it shows.
 
 **Verify.** Row 15's crash check passes with the gate on, for a store with a watermark and for one durable on return,
 and the claim is recorded held for those two. Row 15's firing case stays: it now runs on a store that says it is
