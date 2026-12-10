@@ -9,15 +9,15 @@
 // A component reads and sends. It does not ask: an ask is work with an owner, and a component is not one.
 //
 // Each running state is mirrored a field at a time over the kernel's own frozen snapshot: on each publication the
-// mirror swaps `current` atomically and bumps one step version, while lazy per-field `computed` slots compare values
-// by identity (`Object.is`). That guarantees:
+// mirror swaps `current` atomically and bumps one step version, while lazy per-field `computed` slots (held via
+// `WeakRef` + `FinalizationRegistry` so unsubscribed slots and dynamic keys are collected once readers unmount)
+// compare values by identity (`Object.is`). That guarantees:
 // - zero torn snapshots and zero duplicate runs even for `{ flush: 'sync' }` watchers reading multiple fields or `within`,
 // - zero needless runs of `watchEffect` or `computed` reading untouched fields,
 // - exact kernel key order (`Reflect.ownKeys`) on `data`, `pending`, `armed`, and their per-key tables,
 // - values handed out as the kernel froze them, never copied and never deep-proxied.
 import {
   computed,
-  effectScope,
   inject,
   onScopeDispose,
   shallowRef,
@@ -25,7 +25,6 @@ import {
   watch,
   type App,
   type ComputedRef,
-  type EffectScope,
   type InjectionKey,
   type MaybeRefOrGetter,
   type ShallowRef,
@@ -59,6 +58,15 @@ const deny = (): false => false
 /** Maps any reactive mirror proxy back to its current frozen kernel object so `Bound.send` can forward it as-is. */
 const mirrorRaw = new WeakMap<object, () => object>()
 
+/** Removes collected `WeakRef` slot entries from per-record slot maps so dynamic keys never accumulate. */
+const slotCleanup = new FinalizationRegistry<{
+  readonly map: Map<PropertyKey, WeakRef<ComputedRef<unknown>>>
+  readonly key: PropertyKey
+  readonly ref: WeakRef<ComputedRef<unknown>>
+}>(({ map, key, ref }) => {
+  if (map.get(key) === ref) map.delete(key)
+})
+
 const readValue = (system: System, ref: string): Value | undefined => {
   const raw = system.read({ ref }) as Partial<Value> | undefined
   if (raw === undefined) return undefined
@@ -81,47 +89,80 @@ const keysDiffer = (a: object, b: object): boolean => {
   return false
 }
 
-/** Replaces any mirror proxy anywhere inside a plain event payload with its current frozen kernel object. */
-const unwrap = (value: unknown, seen?: Map<object, unknown>): unknown => {
-  if (value === null || typeof value !== 'object') return value
-  const getRaw = mirrorRaw.get(value)
-  if (getRaw !== undefined) return getRaw()
-  if (seen?.has(value)) return seen.get(value)
-  if (Array.isArray(value)) {
-    let copy: unknown[] | undefined
-    for (let i = 0; i < value.length; i++) {
-      const desc = Object.getOwnPropertyDescriptor(value, i)
-      if (desc === undefined || !('value' in desc)) continue
-      const next = unwrap(desc.value, seen)
-      if (next !== desc.value && copy === undefined) {
-        copy = value.slice()
-        seen ??= new Map()
-        seen.set(value, copy)
-      }
-      if (copy !== undefined) copy[i] = next
-    }
-    return copy ?? value
-  }
+const isPlainObject = (value: object): boolean => {
   const proto: unknown = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) return value
-  let copy: Record<PropertyKey, unknown> | undefined
-  for (const key of Reflect.ownKeys(value)) {
-    const desc = Object.getOwnPropertyDescriptor(value, key)
-    if (desc === undefined || !('value' in desc)) continue
-    const next = unwrap(desc.value, seen)
-    if (next !== desc.value && copy === undefined) {
-      copy = Object.create(proto as object | null) as Record<PropertyKey, unknown>
-      seen ??= new Map()
-      seen.set(value, copy)
-      for (const prev of Reflect.ownKeys(value)) {
-        if (prev === key) break
-        const prevDesc = Object.getOwnPropertyDescriptor(value, prev)
-        if (prevDesc !== undefined) Object.defineProperty(copy, prev, prevDesc)
+  return proto === Object.prototype || proto === null
+}
+
+/** Iterative cycle-safe check for whether an event payload contains any mirror proxy (never invokes getters). */
+const hasMirror = (root: unknown): boolean => {
+  if (root === null || typeof root !== 'object') return false
+  if (mirrorRaw.has(root)) return true
+  const seen = new Set<object>()
+  const stack: object[] = [root]
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    if (seen.has(cur)) continue
+    seen.add(cur)
+    if (mirrorRaw.has(cur)) return true
+    if (!Array.isArray(cur) && !isPlainObject(cur)) continue
+    for (const key of Reflect.ownKeys(cur)) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key)
+      if (desc === undefined || !('value' in desc)) continue
+      const child: unknown = desc.value
+      if (child !== null && typeof child === 'object' && !seen.has(child)) stack.push(child)
+    }
+  }
+  return false
+}
+
+/**
+ * Replaces any mirror proxy anywhere inside a plain event payload with its current frozen kernel object.
+ * Iterative and cycle-safe; preserves accessor descriptors verbatim without invoking getters so the kernel's own
+ * getter refusal still fires.
+ */
+const unwrap = (root: unknown): unknown => {
+  if (!hasMirror(root)) return root
+  const copies = new Map<object, object>()
+  const queue: object[] = []
+
+  const mapped = (value: unknown): unknown => {
+    if (value === null || typeof value !== 'object') return value
+    const getRaw = mirrorRaw.get(value)
+    if (getRaw !== undefined) return getRaw()
+    const existing = copies.get(value)
+    if (existing !== undefined) return existing
+    if (!Array.isArray(value) && !isPlainObject(value)) return value
+    let dst: object
+    if (Array.isArray(value)) {
+      const arr: unknown[] = []
+      arr.length = value.length
+      dst = arr
+    } else {
+      dst = Object.create(Object.getPrototypeOf(value) as object | null) as object
+    }
+    copies.set(value, dst)
+    queue.push(value)
+    return dst
+  }
+
+  const result = mapped(root)
+  for (let i = 0; i < queue.length; i++) {
+    const src = queue[i]!
+    const dst = copies.get(src)!
+    const isArr = Array.isArray(src)
+    for (const key of Reflect.ownKeys(src)) {
+      if (isArr && key === 'length') continue
+      const desc = Object.getOwnPropertyDescriptor(src, key)
+      if (desc === undefined) continue
+      if ('value' in desc) {
+        Object.defineProperty(dst, key, { ...desc, value: mapped(desc.value) })
+      } else {
+        Object.defineProperty(dst, key, desc)
       }
     }
-    if (copy !== undefined) Object.defineProperty(copy, key, { ...desc, value: next })
   }
-  return copy ?? value
+  return result
 }
 
 interface EachTracker {
@@ -132,13 +173,13 @@ interface EachTracker {
 interface Mirror {
   current: Value
   readonly version: ShallowRef<number>
-  readonly scope: EffectScope
   readonly view: Value
   dataKeysVer: number
   pendingKeysVer: number
   armedKeysVer: number
   readonly pendingEach: Map<string, EachTracker>
   readonly armedEach: Map<string, EachTracker>
+  readonly onStop: (() => void)[]
   stopped: boolean
   readonly stop: () => void
 }
@@ -151,14 +192,16 @@ const makeTracked = (
   shallow: boolean,
   transform?: (prop: PropertyKey, value: unknown) => unknown,
 ): Readonly<Record<string, unknown>> => {
-  const valSlots = new Map<PropertyKey, ComputedRef<unknown>>()
-  const hasSlots = new Map<PropertyKey, ComputedRef<boolean>>()
-  const keysSlot = mirror.scope.run(() =>
-    computed(() => {
-      void mirror.version.value
-      return getKeysVer()
-    }),
-  )!
+  const valSlots = new Map<PropertyKey, WeakRef<ComputedRef<unknown>>>()
+  const hasSlots = new Map<PropertyKey, WeakRef<ComputedRef<boolean>>>()
+  const keysSlot = computed(() => {
+    void mirror.version.value
+    return getKeysVer()
+  })
+  mirror.onStop.push(() => {
+    valSlots.clear()
+    hasSlots.clear()
+  })
 
   const readProp = (prop: PropertyKey): unknown => {
     const obj = getObj()
@@ -169,30 +212,34 @@ const makeTracked = (
 
   const valOf = (prop: PropertyKey): unknown => {
     if (mirror.stopped) return readProp(prop)
-    let slot = valSlots.get(prop)
+    let slot = valSlots.get(prop)?.deref()
     if (slot === undefined) {
-      slot = mirror.scope.run(() =>
-        computed(() => {
-          void mirror.version.value
-          return readProp(prop)
-        }),
-      )!
-      valSlots.set(prop, slot)
+      slot = computed(() => {
+        void mirror.version.value
+        return readProp(prop)
+      })
+      const ref = new WeakRef(slot)
+      valSlots.set(prop, ref)
+      slotCleanup.register(slot, { map: valSlots, key: prop, ref })
     }
     return slot.value
   }
 
   const hasOf = (prop: PropertyKey): boolean => {
     if (mirror.stopped) return Object.hasOwn(getObj(), prop)
-    let slot = hasSlots.get(prop)
+    let slot = hasSlots.get(prop)?.deref()
     if (slot === undefined) {
-      slot = mirror.scope.run(() =>
-        computed(() => {
-          void mirror.version.value
-          return Object.hasOwn(getObj(), prop)
-        }),
-      )!
-      hasSlots.set(prop, slot)
+      slot = computed(() => {
+        void mirror.version.value
+        return Object.hasOwn(getObj(), prop)
+      })
+      const ref = new WeakRef(slot)
+      hasSlots.set(prop, ref)
+      slotCleanup.register(slot, {
+        map: hasSlots as unknown as Map<PropertyKey, WeakRef<ComputedRef<unknown>>>,
+        key: prop,
+        ref: ref as unknown as WeakRef<ComputedRef<unknown>>,
+      })
     }
     return slot.value
   }
@@ -201,6 +248,7 @@ const makeTracked = (
     get: (_, prop, receiver) => {
       if (prop === '__v_isReactive' && !Object.hasOwn(getObj(), prop)) return true
       if (prop === '__v_isShallow' && !Object.hasOwn(getObj(), prop)) return shallow
+      if (prop === '__v_raw' && !Object.hasOwn(getObj(), prop)) return getObj()
       const v = valOf(prop)
       if (v !== MISSING) return v
       return proto !== null ? Reflect.get(proto, prop, receiver) : undefined
@@ -272,32 +320,30 @@ const makeGroupView = (
 }
 
 const makeMirror = (now: Value): Mirror => {
-  const scope = effectScope(true)
   const version = shallowRef(0)
   const mirror: Mirror = {
     current: now,
     version,
-    scope,
     view: undefined as unknown as Value,
     dataKeysVer: 0,
     pendingKeysVer: 0,
     armedKeysVer: 0,
     pendingEach: new Map(),
     armedEach: new Map(),
+    onStop: [],
     stopped: false,
     stop: () => {
       if (mirror.stopped) return
       mirror.stopped = true
-      scope.stop()
+      for (const clear of mirror.onStop) clear()
+      mirror.onStop.length = 0
     },
   }
 
-  const atSlot = scope.run(() =>
-    computed(() => {
-      void version.value
-      return mirror.current.at
-    }),
-  )!
+  const atSlot = computed(() => {
+    void version.value
+    return mirror.current.at
+  })
   const dataView = makeTracked(
     mirror,
     () => mirror.current.data as Record<PropertyKey, unknown>,
@@ -330,6 +376,7 @@ const makeMirror = (now: Value): Mirror => {
     get: (_, prop, receiver) => {
       if (prop === '__v_isReactive') return true
       if (prop === '__v_isShallow') return false
+      if (prop === '__v_raw') return mirror.current
       const v = readField(prop)
       if (v !== MISSING) return v
       return Reflect.get(Object.prototype, prop, receiver)

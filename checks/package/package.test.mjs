@@ -8,7 +8,19 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import v8 from 'node:v8'
 import vm from 'node:vm'
-import { computed, createApp, effectScope, isReactive, nextTick, ref, watch, watchEffect } from 'vue'
+import {
+  computed,
+  createApp,
+  effectScope,
+  isProxy,
+  isReactive,
+  nextTick,
+  reactive,
+  ref,
+  toRaw,
+  watch,
+  watchEffect,
+} from 'vue'
 import {
   CommitFailed,
   defined,
@@ -583,9 +595,15 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     }),
   )
 
-  // Vue reactivity flags
+  // Vue reactivity flags and interoperability (`isProxy`, `toRaw`, `ref`, `reactive`)
   equal(isReactive(bound.state.value), true, 'state view is reactive')
+  equal(isProxy(bound.state.value), true, 'state view is a Vue proxy')
+  equal(toRaw(bound.state.value), sys.read(h), 'toRaw(state) returns the current frozen kernel snapshot')
   equal(isReactive(bound.state.value.data), true, 'data view is reactive')
+  equal(isProxy(bound.state.value.data), true, 'data view is a Vue proxy')
+  equal(toRaw(bound.state.value.data), sys.read(h).data, 'toRaw(data) returns the current frozen kernel data')
+  equal(ref(bound.state.value.data).value, bound.state.value.data, 'ref(data) does not double-wrap mirror proxy')
+  equal(reactive({ d: bound.state.value.data }).d, bound.state.value.data, 'reactive({ d: data }) does not double-wrap')
   equal(isReactive(bound.state.value.pending), true, 'pending view is reactive')
   equal(isReactive(bound.state.value.armed), true, 'armed view is reactive')
   equal(isReactive(bound.state.value.armed.byKey), true, 'armed each view is reactive')
@@ -617,11 +635,57 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   await bound.send({ type: 'LEAVE' })
   equal(withinSeen, ['idle', 'doc-1', 'idle'])
 
-  // Passing bound.state.value.data (and whole state) into Bound.send unwraps to frozen kernel data with no defect
+  // Passing bound.state.value.data, whole state, ref(data).value, arrays with mirror proxies, and cyclic payloads into Bound.send
   const expectedData = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: bound.state.value.data })
   equal(bound.state.value.data.saved, expectedData, 'Bound.send accepts bound.state.value.data as-is')
-  equal(defects, [], 'sending bound.state.value.data raises no kernel defect')
+  const expectedWhole = sys.read(h)
+  await bound.send({ type: 'SAVE', snapshot: bound.state.value })
+  equal(bound.state.value.data.saved, expectedWhole, 'Bound.send accepts bound.state.value as-is')
+  const expectedInArr = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: [bound.state.value.data] })
+  equal(bound.state.value.data.saved, [expectedInArr], 'Bound.send unwraps mirror proxies inside arrays')
+  const expectedFromRef = sys.read(h).data
+  await bound.send({ type: 'SAVE', snapshot: ref(bound.state.value.data).value })
+  equal(bound.state.value.data.saved, expectedFromRef, 'Bound.send accepts ref(bound.state.value.data).value')
+  const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
+  cycPlain.snapshot.self = cycPlain.snapshot
+  await bound.send(cycPlain)
+  const cycWithProxy = { type: 'SAVE', snapshot: { d: bound.state.value.data } }
+  cycWithProxy.snapshot.self = cycWithProxy.snapshot
+  await bound.send(cycWithProxy)
+  equal(defects, [], 'sending mirror proxies, arrays, refs and cycles raises no kernel defect')
+
+  // Accessor descriptors before/after a mirror proxy and on arrays are preserved without invoking getters (kernel refuses them)
+  let getterCalled = 0
+  const objAfter = { type: 'SAVE', d: bound.state.value.data }
+  Object.defineProperty(objAfter, 'g', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      getterCalled += 1
+      return 1
+    },
+  })
+  await bound.send(objAfter)
+  equal(getterCalled, 0, 'object getter after a mirror proxy is never invoked by unwrap')
+  equal(defects.length, 1, 'kernel still refuses object getter placed after a mirror proxy')
+  ok(defects[0].includes('reads g through a getter'), `defect names getter g (got ${defects[0]})`)
+
+  const arrWithGetter = [bound.state.value.data]
+  Object.defineProperty(arrWithGetter, 1, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      getterCalled += 1
+      return 42
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: arrWithGetter })
+  equal(getterCalled, 0, 'array element getter beside a mirror proxy is never invoked by unwrap')
+  equal(defects.length, 2, 'kernel still refuses array element getter beside a mirror proxy')
+  ok(defects[1].includes('reads 1 through a getter'), `defect names array index 1 (got ${defects[1]})`)
+  defects.length = 0
 
   // Key order matches kernel (`Reflect.ownKeys`): array indices smallest-first, re-armed keys moved to end
   await bound.send({ type: 'ARM_KEY', key: 'a' })
@@ -652,6 +716,50 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   for (const done of gates.values()) done()
   await sys.settled()
   equal(defects, [], 'no defects')
+})
+
+// holds: package.binding-per-field
+test('unmounting a child reader does not retain replaced field values while another reader stays mounted', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const holder = state()({
+    data: { keep: 1, big: null },
+    on: {
+      SET: (e) => ({ data: { big: e.big } }),
+      CLEAR: () => ({ data: { big: null } }),
+    },
+  })
+  const h = sys.start('h', holder)
+  const putBig = async () => {
+    const big = { payload: 'x'.repeat(1024) }
+    await sys.send(h, { type: 'SET', big })
+    return new WeakRef(big)
+  }
+  const wrBig = await putBig()
+
+  const root = setup(() => {
+    const b = useState('h')
+    watchEffect(() => void b.state.value.data.keep, { flush: 'sync' })
+    return b
+  })
+  t.after(() => root.scope.stop())
+
+  const mountAndUnmountChild = () => {
+    const child = setup(() => {
+      const b = useState('h')
+      watchEffect(() => void b.state.value.data.big, { flush: 'sync' })
+      return b
+    })
+    ok(child.got.state.value.data.big !== null, 'child read the big field before unmounting')
+    child.scope.stop()
+  }
+  mountAndUnmountChild()
+
+  await sys.send(h, { type: 'CLEAR' })
+  equal(
+    await stillHeld([wrBig]),
+    0,
+    'cleared field value is collected after child unmounts even while root stays mounted',
+  )
 })
 
 test('a clock moved by hand runs each timer as it falls due, in order', () => {
