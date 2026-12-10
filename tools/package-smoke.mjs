@@ -43,6 +43,7 @@ const TYPES = `
 import {
   defineNet,
   given,
+  givenOf,
   state,
   stateIn,
   system,
@@ -60,7 +61,8 @@ import {
 import { manualClock, waitFor } from '@apackdev/state/testing'
 type Net = { here: { log: { events: { type: 'LINE'; line: string }; asks: { PING: { answer: string } } } }; peers: {}; views: {} }
 export const appNet: DefinedNet<Net> = defineNet<Net>()
-const logData = { id: given<string>(), n: 0 }
+const logData = { id: givenOf<string>(), n: 0 }
+export const bareGivenCheck: symbol = given
 type LogShape = InferShape<{ data: typeof logData }>
 export const logOf = state.of<{ shape: LogShape; events: { type: 'INC' } }>()({
   data: logData,

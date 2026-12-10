@@ -2200,55 +2200,46 @@ type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
 // ---- A definition ----
 
 declare const GIVEN_FIELD: unique symbol
-declare const GIVEN_MARKER: unique symbol
-const DOOR_GIVEN = Symbol.for('@apackdev/state/door-given')
 
-/** A typed `given<T>()` field marker: carries `T` (invariantly) at compile time and the contract `given` symbol at runtime. */
+/** A typed `givenOf<T>()` field marker: carries `T` (invariantly) at compile time and the contract `given` symbol at runtime. */
 export type GivenField<T> = typeof contractGiven & { readonly [GIVEN_FIELD]: (value: T) => T }
 
 /**
- * Marks a field that must be supplied on entry: call `given<T>()` to declare its type inline (used by `InferShape`
- * and explicit shapes alike), or pass bare `given` when the field's type is declared in `Shape['given']`.
+ * Marks a field as supplied on entry while carrying its type `T` inline (for `InferShape` and explicit shapes alike).
+ * Returns the contract `given` symbol directly at runtime (`givenOf<T>() === given`).
  */
-export interface GivenMarker {
-  <T>(): GivenField<T>
-  readonly [GIVEN_MARKER]: true
-}
+export const givenOf = <T>(): GivenField<T> => contractGiven as GivenField<T>
 
-/** Marks a field as supplied on entry: `given<T>()` carries the field's type; bare `given` still works with `Shape['given']`. */
-export const given: GivenMarker = Object.freeze(
-  Object.assign(<T>(): GivenField<T> => contractGiven as GivenField<T>, {
-    [DOOR_GIVEN]: true,
-  }),
-) as unknown as GivenMarker
-
-/** Keys of `D` whose value is a `GivenField<T>` produced by `given<T>()`. */
+/** Keys of `D` whose value is a `GivenField<T>` produced by `givenOf<T>()` (including optional keys). */
 type GivenKeysOf<D> = {
-  [K in keyof D]: [D[K]] extends [typeof contractGiven & { readonly [GIVEN_FIELD]: (...args: never) => unknown }]
-    ? K
+  [K in keyof D]-?: [Exclude<D[K], undefined>] extends [
+    typeof contractGiven & { readonly [GIVEN_FIELD]: (...args: never) => unknown },
+  ]
+    ? [Exclude<D[K], undefined>] extends [never]
+      ? never
+      : K
     : never
 }[keyof D]
 
 /** Keys of `D` that are regular initialized data fields (not `GivenField`). */
 type DataKeysOf<D> = Exclude<keyof D, GivenKeysOf<D>>
 
-/** Unwraps `GivenField<T>` to `T`. */
-type UnwrapGiven<V> = V extends GivenField<infer T> ? T : never
+/** Unwraps `GivenField<T>` (including optional `GivenField<T> | undefined`) to its supplied value type. */
+type UnwrapGiven<V> =
+  Exclude<V, undefined> extends GivenField<infer T> ? (undefined extends V ? T | undefined : T) : never
 
-/** Extracts `given` fields from a runtime `data` object using `given<T>()`. */
+/** Extracts `given` fields from a runtime `data` object using `givenOf<T>()`. */
 type InferGivenFields<D> = [GivenKeysOf<D>] extends [never]
   ? {}
   : { readonly given: { readonly [K in GivenKeysOf<D>]: UnwrapGiven<D[K]> } }
 
-/** Extracts regular `data` fields from a runtime `data` object (excluding `given<T>()` fields). */
-type InferDataFields<D> = [DataKeysOf<D>] extends [never]
-  ? {}
-  : { readonly data: { readonly [K in DataKeysOf<D>]: D[K] } }
+/** Extracts regular `data` fields from a runtime `data` object (excluding `givenOf<T>()` fields). */
+type InferDataFields<D> = [DataKeysOf<D>] extends [never] ? {} : { readonly data: Readonly<Pick<D, DataKeysOf<D>>> }
 
 /**
- * Infers a `Shape` from a data/states specification where required entry fields use `given<T>()`: splits `given<T>()`
- * fields into `Shape['given']`, keeps initialized fields in `Shape['data']`, and recursively infers nested `states`,
- * while preserving `initial`, `progress`, `reports`, `starts`, `calls`, `arms`, and `loads`.
+ * Infers a `Shape` from a data/states specification where required entry fields use `givenOf<T>()`: splits
+ * `givenOf<T>()` fields into `Shape['given']`, keeps initialized fields in `Shape['data']`, and recursively infers
+ * nested `states`, while preserving `initial`, `progress`, `reports`, `starts`, `calls`, `arms`, and `loads`.
  */
 export type InferShape<T> = (T extends { readonly data: infer D extends object }
   ? InferDataFields<D> & InferGivenFields<D>
@@ -2275,10 +2266,10 @@ type SpecInternal<T extends StateSpec> = T extends { readonly internal: infer I 
 type DataKey<S> = keyof Own<S> extends never
   ? { readonly data?: undefined }
   : {
-      /** Each field's value on entry, or `given<T>()` / `given` for one that whoever enters must give. */
+      /** Each field's value on entry, or `givenOf<T>()` / `given` for one that whoever enters must give. */
       readonly data: {
         readonly [K in keyof Own<S>]: K extends keyof Given<S>
-          ? (typeof contractGiven & { readonly [GIVEN_FIELD]?: never }) | GivenMarker | GivenField<Given<S>[K]>
+          ? (typeof contractGiven & { readonly [GIVEN_FIELD]?: never }) | GivenField<Given<S>[K]>
           : Own<S>[K]
       }
     }

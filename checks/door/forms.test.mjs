@@ -6,7 +6,8 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { given as contractGiven } from '../../contract/index.ts'
-import { answered, defineNet, given as doorGiven, prepared, state, stateIn } from '../../door/index.ts'
+import { answered, defineNet, givenOf, prepared, state, stateIn } from '../../door/index.ts'
+import { given as packageGiven } from '../../package/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -2653,25 +2654,28 @@ for (const [name, kernel] of kernels) {
     equal(defects, [])
   })
 
-  test(`${name}: typed given<T>() and bare door given work with state.of and net.stateOf`, async (t) => {
+  test(`${name}: typed givenOf<T>() and contract given work with state.of, net.stateOf, and kernel refusal`, async (t) => {
     const { sys, defects } = make(t, kernel)
-    equal(doorGiven(), contractGiven, 'calling given() returns the contract given symbol directly')
+    equal(packageGiven, contractGiven, 'package given export is the contract given symbol')
+    equal(givenOf(), contractGiven, 'givenOf() returns the contract given symbol directly')
     const peerEvents = []
     const appNet = defineNet({ peers: { git: true } })
     const counter = state.of()({
-      data: { id: doorGiven(), count: 0 },
+      data: { id: givenOf(), count: 0 },
       initial: 'idle',
       on: {
         START: () => ({ at: 'active', data: { startedAt: 42 } }),
         INC: (_ev, { data }) => ({ data: { count: data.count + 1 } }),
+        SET_GIVEN: () => ({ data: { id: packageGiven } }),
+        SET_GIVEN_OF: () => ({ data: { id: givenOf() } }),
       },
       states: {
         idle: {},
-        active: { data: { startedAt: doorGiven } },
+        active: { data: { startedAt: packageGiven } },
       },
     })
     const netChild = appNet.stateOf()({
-      data: { tag: doorGiven() },
+      data: { tag: givenOf() },
       on: { PING: (_ev, { tell }) => tell('git', { type: 'SYNC' }) },
     })
     sys.peer('git', { tell: (_n, ev) => peerEvents.push(ev) })
@@ -2686,5 +2690,23 @@ for (const [name, kernel] of kernels) {
     equal(sys.read(n).data, { tag: 'v1' })
     equal(peerEvents, [{ type: 'SYNC' }])
     equal(defects, [])
+
+    // Kernel refuses `given` and `givenOf()` when supplied at start or returned in a handler change
+    const badStart = sys.start('bad', counter, { id: packageGiven })
+    await sys.settled()
+    equal(sys.read(badStart), undefined)
+    ok(defects.length >= 1, 'supplying given at start must be refused as a defect')
+    const afterBadStart = defects.length
+
+    await sys.send(h, { type: 'SET_GIVEN' })
+    await sys.settled()
+    equal(sys.read(h).data.id, 'doc-1')
+    ok(defects.length > afterBadStart, 'returning given in a handler change must be refused as a defect')
+    const afterSetGiven = defects.length
+
+    await sys.send(h, { type: 'SET_GIVEN_OF' })
+    await sys.settled()
+    equal(sys.read(h).data.id, 'doc-1')
+    ok(defects.length > afterSetGiven, 'returning givenOf() in a handler change must be refused as a defect')
   })
 }

@@ -5,6 +5,7 @@ import { runtime, type Clock, type Options as RuntimeOptions, type System } from
 
 export {
   defined,
+  given,
   isRefusal,
   type Answered,
   type AnyEvent,
@@ -20,7 +21,7 @@ export {
 export {
   answered,
   defineNet,
-  given,
+  givenOf,
   prepared,
   state,
   stateIn,
@@ -45,7 +46,6 @@ export {
   type EventsOf,
   type Every,
   type GivenField,
-  type GivenMarker,
   type HoldScope,
   type InFlight,
   type InferShape,

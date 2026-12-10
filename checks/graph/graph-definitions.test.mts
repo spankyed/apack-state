@@ -391,17 +391,17 @@ export const destructuredDefine = defineInApp('log')<{}>()({
   ],
   // holds: graph.definitions-found
   [
-    'definitions made with state.of, net.stateOf, typed given<T>(), and InferShape are found with complete graphs and peer edges',
+    'definitions made with state.of, net.stateOf, typed givenOf<T>(), and InferShape are found with complete graphs and peer edges',
     () => {
       const SOURCE = `
-import { defineNet, type InferShape } from '${door}'
+import { defineNet, givenOf, type InferShape } from '${door}'
 type AppNet = {
   here: { log: { events: { type: 'LINE' } } }
   peers: { git: { events: { type: 'SYNC' } } }
   views: {}
 }
 const appNet = defineNet<AppNet>({ peers: { git: true } })
-const rootData = { id: given<string>(), count: 0 }
+const rootData = { id: givenOf<string>(), count: 0 }
 type S = InferShape<{ data: typeof rootData; initial: 'idle'; states: { idle: {}; active: {} } }>
 export const plainOf = state.of<{ shape: S; events: { type: 'GO' }; internal: { type: 'DONE' } }>()({
   data: rootData,

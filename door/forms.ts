@@ -13,7 +13,6 @@ import {
   type AnyEvent,
   type Data,
   type Def,
-  given as contractGiven,
   isAnswered,
   isPrepared,
   type Next,
@@ -23,9 +22,6 @@ import {
   type WorkScope,
 } from '../contract/index.ts'
 import { edited } from './draft.ts'
-
-const DOOR_GIVEN = Symbol.for('@apackdev/state/door-given')
-const isDoorGiven = (value: unknown): boolean => typeof value === 'function' && DOOR_GIVEN in value
 
 type Table = Readonly<Record<string, unknown>>
 type Fn = (...given: unknown[]) => unknown
@@ -248,15 +244,6 @@ interface EffectSending {
 /** What the door adds to a state at `path` and the states inside it, under the root `root`. */
 const formsOf = (typed: Table, path: string, root: Def): Table => {
   const made: Record<string, unknown> = { ...typed }
-  const dataTable = typed['data']
-  if (dataTable !== null && typeof dataTable === 'object' && Object.getPrototypeOf(dataTable) === Object.prototype) {
-    const dataEntries = Object.entries(dataTable as Table)
-    if (dataEntries.some(([, value]) => isDoorGiven(value))) {
-      made['data'] = Object.fromEntries(
-        dataEntries.map(([field, value]) => [field, isDoorGiven(value) ? contractGiven : value]),
-      )
-    }
-  }
   const handlers = (key: string): void => {
     const table = typed[key]
     if (table === null || typeof table !== 'object') return
