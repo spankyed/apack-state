@@ -2484,3 +2484,32 @@ test('throwing or absent console methods never break send or throw out of defaul
     }
   }
 })
+
+test('system() from the package ignores any dynamically passed calls option and runs work on the default runner', async (t) => {
+  let customCallsInvoked = 0
+  const sys = system({
+    clock: manualClock(),
+    calls: () => {
+      customCallsInvoked += 1
+      throw new Error('package system must not forward calls')
+    },
+  })
+  t.after(() => sys.close())
+  const h = sys.start(
+    'w',
+    state()({
+      data: { done: false },
+      calls: (call) => ({
+        go: call.single({
+          work: () => 'ok',
+          done: () => ({ data: { done: true } }),
+        }),
+      }),
+      on: { GO: (_event, { call }) => void call('go') },
+    }),
+  )
+  await sys.send(h, { type: 'GO' })
+  await sys.settled()
+  equal(customCallsInvoked, 0, 'package system never invokes a dynamically supplied calls port')
+  equal(sys.read(h)?.data.done, true, 'work still settles on the host default promise runner')
+})

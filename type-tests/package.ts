@@ -1,10 +1,11 @@
 // What a component is given of a state, and what it is refused, each refusal under the `@ts-expect-error` that
 // fails the build if it compiles. Nothing here runs.
+import type { Kernel } from '../contract/index.ts'
 import { state, type Each } from '../door/index.ts'
-import { within } from '../package/index.ts'
+import { system, within, type Options as PackageOptions } from '../package/index.ts'
 import { vueBinding } from '../package/vue.ts'
 import { waitFor } from '../package/testing.ts'
-import type { System } from '../runtime/index.ts'
+import { runtime, type Calls, type Clock, type System } from '../runtime/index.ts'
 
 type S = { data: { n: number }; states: { idle: {}; busy: { data: { since: number } } } }
 type E = { type: 'INC' } | { type: 'GO'; id: string }
@@ -116,4 +117,17 @@ export const nested = [
   within(threads, 'thread') && threads.data.documentId,
   // @ts-expect-error nor is a state inside it one it does not have
   within(threads, 'thread.gone'),
+]
+
+// Runtime options accept optional `calls`; the package's `system` options leave `calls` out
+declare const kernel: Kernel
+declare const clock: Clock
+declare const calls: Calls
+declare const packageHasCalls: 'calls' extends keyof PackageOptions ? true : false
+export const runtimeCalls = [
+  runtime(kernel)({ clock }),
+  runtime(kernel)({ clock, calls }),
+  packageHasCalls satisfies false,
+  // @ts-expect-error the package's `system` options do not expose `calls`
+  system({ calls }),
 ]

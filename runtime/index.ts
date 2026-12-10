@@ -24,9 +24,9 @@ import {
   type State,
   type Written,
 } from '../door/index.ts'
-import { CommitFailed, host, type Clock, type StepEnded, type Store, type Tie } from '../host/index.ts'
+import { CommitFailed, host, type Calls, type Clock, type StepEnded, type Store, type Tie } from '../host/index.ts'
 
-export { CommitFailed, type Clock, type Shown, type StepEnded, type Store, type Tie }
+export { CommitFailed, type Calls, type Clock, type Shown, type StepEnded, type Store, type Tie }
 
 // ---- A handle ----
 
@@ -188,6 +188,8 @@ export interface Options {
    */
   readonly transact?: Unit
   readonly clock: Clock
+  /** Calls what is outside the kernel: work, acquire and release. Without it, the host runs them as promises. */
+  readonly calls?: Calls
   /**
    * Runs a step inside what an ask was delivered as, by calling `run` there: each step an ask given a delivery
    * begins, and each step the settling of its work begins. What a handler reads of its delivery, a client say, is
@@ -486,6 +488,7 @@ export const runtime =
       kernel,
       store: options.store ?? kept(options.transact ?? ((run) => run())),
       clock: options.clock,
+      ...(options.calls === undefined ? {} : { calls: options.calls }),
       ...(options.deliver === undefined ? {} : { deliver: options.deliver }),
       ...(options.frame === undefined ? {} : { frame: options.frame }),
       ...(options.name === undefined ? {} : { name: options.name }),
