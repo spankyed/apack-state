@@ -775,5 +775,11 @@ cannot keep clear of it. State this beside the bounds as what they do not cover.
 worker to reach it. Two ways to close it later are elmdb's and hardwood's: elmdb refuses a commit once a sync is
 past a time, or hardwood moves the forced checkpoint off the commit.
 
+**A case the adapter's pull request owes.** The epoch compare rests on a unit being opened after a failed session
+is recovered. hardwood's half was read: its `reader` recovers a poisoned session before it gives a snapshot
+(`crates/hardwood/src/lib.rs`). That elmdb's unit opens through it before the callback is elmdb's author's
+statement. Settle it with a case on the adapter: fail a sync, then assert that `lastCommit()` at the top of the
+next step's callback is of a later epoch.
+
 **Not verified for this plan.** That a wait starts a sync and folds waits made together into one: elmdb's author
 reports it. Which journal bound elmdb sets, and how often a step would reach it.
