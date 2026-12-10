@@ -257,7 +257,9 @@ type Ended =
   whole and that gives back `Ended`, as pull request 243 proposes. Under `transact` the step runs in one outer call
   and each handler in a call nested inside it, so a `transact` given to the package has to nest. elmdb's nests: in the
   `@elmdb/ears` 0.1.0 apack installs, a `transact` inside another is a savepoint of the outer unit, rolled back when
-  it throws and released when it returns (`dist/database.js`, the `levels` it keeps).
+  it throws and released when it returns (`dist/database.js`, the `levels` it keeps). Where that rolling back
+  itself fails, the handler's rows may still be there, so the outer unit is not committed and the step ends
+  `unknown`.
 - **apack's own store produces `aborted` today, and `unknown` only where a commit is asked to be durable.** In the
   same file, a commit that fails aborts the unit. "A durable commit whose sync failed was made all the same"
   (`NOT_DURABLE`) arises only for a commit asked to be durable, which apack's wiring never asks for. An earlier
@@ -385,9 +387,12 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **One wait in flight, by sequence number.** The host asks, and the adapter turns the ask into
   `admin.waitDurable(seq)`, which answers `durable` or `lost`. On `durable` it raises the watermark to the `seq` asked
   for, and the host asks again if a held step with an output is past it. That costs one more round when later commits
-  rode the same sync, and nothing else. On `lost`, or a rejection, the gate closes as a loss at the highest number the
+  rode the same sync, and nothing else. On `lost` the gate closes as a loss at the highest number the
   adapter has told it: what was answered durable stays durable, so that number is a safe floor, and at worst a step
-  that was kept is dropped.
+  that was kept is dropped. A wait that rejects is not a loss. It says the sync could not be confirmed, and in
+  hardwood a sync that fails is answered by the recovery that follows, which usually keeps the commit. So a
+  rejection closes the gate as a stop: what is held is dropped as unconfirmed, and one defect carries the
+  reason.
 - **A durable number is comparable only within one epoch.** A sequence of elmdb's version 3 is an epoch and a
   place in it, and a recovery begins a new epoch. A recovery may lose commits that were not durable, in a
   process that lives through it: a sync fails, and the next write recovers the session first. Steps commit at
@@ -403,7 +408,9 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   cannot yet tell. It tells no `lost` afterwards: the gate is closed by then and would not hear it. Where the
   last commit was told durable, nothing was at risk and the step goes on. elmdb's author has agreed an option
   that makes this exact, `holds`: the engine refuses a step whose history does not hold the commit named, and no
-  other. Then the adapter knows, and tells `lost` before the step ends, so the gate closes as a loss. With it a
+  other. Then the adapter knows, and the step itself ends `lost`, so the gate closes as a loss. It cannot tell the
+  watcher instead: the host takes one thing at a time, and what a watcher is told while a step runs waits until
+  the step has ended (`turn`, `host/index.ts`). With it a
   recovery that kept the commit closes nothing.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The first
   tier refuses new asks from outside, and a `send` is still taken and counts towards the second. The second closes the
@@ -411,15 +418,19 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **A sync past its time is not a loss.** It refuses new asks and raises its own defect, and a sync that returns
   after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The
   existing loss path says rows were lost and halts, and on a busy machine or a slow disk that would be false.
-- **What closes the gate.** As a loss: a wait the store answers `lost` or rejects, and nothing else. As a stop, with
-  what is held dropped as unconfirmed and every open ask ended: the hard count, a second, much longer time, and a
-  commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)). That stop is sent at once and asks for no further
-  sync. The count is needed because work that settles and timers that expire still commit steps while nothing leaves.
-  The long time is needed because an ask taken before the stall would otherwise never end. None of the three says
-  rows were lost.
+- **What closes the gate.** As a loss: the store saying `lost`, as a wait's answer or as how a step ended, and nothing
+  else. As a stop, with what is held dropped as unconfirmed and every open ask ended: a wait that rejects, the hard
+  count, a second, much longer time, and a commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)). That stop
+  is sent at once and asks for no further sync. The count is needed because work that settles and timers that expire
+  still commit steps while nothing leaves. The long time is needed because an ask taken before the stall would
+  otherwise never end. None of these says rows were lost.
 - **A `stop` the program asks for asks for one last sync and waits for it no longer than the first time bound.** Then
   what is durable leaves and the rest is dropped, as now. It never waits on a sync that hangs.
-- **How many syncs, as assertions**: a step that only reads, none; k writing steps in one turn, one, for k up to
+- **A sync is asked for because an output waits on a commit that is not durable, whoever wrote it.** A step that
+  only reads waits on the sequence it read at, and a pack may have committed that outside any step. Its answer
+  then needs a sync as a writing step's does.
+- **How many syncs, as assertions**: a step that only reads, none where what it read is durable or a wait in
+  flight covers it, and one otherwise; k writing steps in one turn, one, for k up to
   the set number; N steps that arrive during one sync, at most two; a write with no output, none until an
   output, quiescence or `stop`. Only syncs the host asked for are counted: packs write to the same database
   outside a step.
@@ -433,7 +444,9 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   lost step leave, and leaves the system closed.
 - **One check for the host, prefix equivalence:** for every schedule of syncs and every crash point, with the
   store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact
-  prefix of what a store durable on return gives.
+  prefix of what a store durable on return gives. The two runs are compared on the same inputs taken, in the same
+  order, and on the outputs of steps that were kept. An ask refused at a bound is not an input taken, and how a
+  run ends, by a bound, a stop or a loss, is asserted by its own cases and is no part of the prefix.
 
 What elmdb's version 3 gives, read on its branch `feat/elmdb-v3` (`crates/elmdb-node/index.d.ts`):
 `transactWithReceipt(fn)` with `seq`, `readSeq` and `durable`; `admin.durable(seq)`, which answers `durable`,

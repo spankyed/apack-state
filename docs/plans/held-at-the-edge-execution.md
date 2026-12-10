@@ -119,6 +119,10 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 **Must stay true.**
 
 - A throw from any member of the store is `unknown`. The host trusts no member not to throw.
+- A handler that throws has its nested call rolled back and is refused as today. Where the rolling back itself
+  throws, the handler's rows may still be there: the outer call is not committed and the step ends `unknown`. It
+  is never treated as a handler cleanly refused. A case holds it, with a `transact` whose nested call fails to
+  undo.
 - `aborted` and `unknown` both close the system: every open ask ends `unconfirmed`, exactly one defect names the
   step and the store's reason, `onClose` is told a reason that begins `aborted: ` or `unknown: `, and no input is
   taken afterwards. They stay two kinds in
@@ -599,7 +603,10 @@ repository. This package depends on no engine, so nothing here runs elmdb.
 
 - A claim, prefix equivalence: for every schedule of syncs and every crash point, with the store coming back to
   R, every output that left came from a commit at or below R, and the outputs are an exact prefix of what a
-  store durable on return gives.
+  store durable on return gives. Compare the two runs on the same inputs taken, in the same order, and on the
+  outputs of steps that were kept. An ask refused at a bound (row 16) is not an input taken, so the reference
+  run is not given it. How a run ends, by a bound, a stop or a loss, is asserted by its own cases and is no part
+  of the prefix.
 - `sim/`'s store gains a way to sync later: a commit is durable only once a sync has run, a schedule chooses when
   one runs, and a crash drops what was not synced. It can be set to be durable on return.
 - `sim/` gains a `transact` of the same kind, for the runtime's built-in store (`kept`, `runtime/index.ts`):
@@ -672,21 +679,35 @@ defect naming the bound, and past the hard one the gate closes.
   that answers after the soft time is an ordinary success.
 - **The count bound.** Soft and hard: a number of held steps. Work that settles and timers that expire still
   commit steps during a stall, which is why a count is needed beside the time.
-- The gate closes as a loss on `lost` or a throw from the ask, and on nothing else. A commit that fails closes it as a
-  stop (row 1), and a bound never closes it as a loss. Past a hard bound the host sends the gate's `stop` input at
-  once (`core/gate.ts`), asking for no further sync: what the store has told durable leaves, the rest is dropped as
-  `unconfirmed`, and open asks end. Nothing is said to be lost.
+- The gate closes as a loss when the store says `lost`, as a wait's answer or as how a step ended, and on nothing
+  else. An ask for a sync that throws or rejects closes it as a stop, with one defect that carries the reason: it
+  says the sync could not be confirmed, not that rows went. A commit that fails closes it as a
+  stop (row 1), and a bound never closes it as a loss.
+- **A step can end `lost`.** The store's `step` may give back `{ kind: 'lost', durable, why }` beside row 1's
+  `aborted` and `unknown`, for a store that finds, as the step begins, that what it committed is gone. The host gives
+  the gate its `lost` input with that number in the same turn, in place of row 1's stop, and the step's `send` rejects
+  with `kind: 'lost'`. A store cannot tell the watcher instead: the host takes one thing at a time (`turn`,
+  `host/index.ts`), so what the watcher is told while a step runs is taken after the step has ended, by which time
+  `unknown` has closed the system as unconfirmed. A case holds it: a loss found inside `step` ends open asks `lost`,
+  raises the loss defect, and not the defect of a failed commit. Past a hard bound the host sends the gate's `stop`
+  input at once (`core/gate.ts`), asking for no further sync: what the store has told durable leaves, the rest is
+  dropped as `unconfirmed`, and open asks end. Nothing is said to be lost.
 - A `stop` the program asks for is different: it asks for one last sync and waits for it no longer than the soft
   time. Then what is durable leaves and the rest is dropped, as now.
-- How many syncs, asserted: a step that only reads, 0; k writing steps in one turn, 1, for k up to the set
+- A sync is asked for because an output waits on a commit that is not durable, whoever wrote it. A step that
+  only reads waits on the sequence it read at, which a pack may have committed outside any step. `sim/`'s store
+  gains a way for a case to commit beside the system, so that this is tested.
+- How many syncs, asserted: a step that only reads, 0 where what it read is durable or a wait in flight covers
+  it, and 1 where it read a commit made beside the system that is not durable; k writing steps in one turn, 1,
+  for k up to the set
   number; N steps arriving during one sync, at most 2; a write with no output, 0 until an output, quiescence or
   `stop`.
 - A store that loses its tail at a recovery and numbers the next commit in a new epoch writes no step on top of
   the lost one, lets nothing of the lost step leave, and leaves the system closed. This is a case in the kit,
   added here, and it asserts those three things and no more, so that a store which knows of the loss and one
   which only suspects it both pass.
-- `sim/`'s store knows: it tells `lost` before the step that would be written on top, so the gate closes as a
-  loss and asks end `lost`. A case of this row's own asserts that.
+- `sim/`'s store knows: the step that would be written on top ends `lost`, so the gate closes as a loss and asks
+  end `lost`. A case of this row's own asserts that.
 - Under any schedule of syncs, the outputs are the sequence a store durable on return gives.
 - No test or exemplar that uses the `transact` shortcut today gains a line by this change.
 
@@ -700,8 +721,8 @@ defect naming the bound, and past the hard one the gate closes.
   busy machine or a slow disk.
 - Telling `durable` with a number of a later epoch before the earlier epoch is settled. The gate compares a
   commit with the watermark as two numbers (`step.commit > durable`, `core/gate.ts`) and is not changed here, so
-  the rule is held in the store. In this repository that store is `sim/`'s: where its tail went, it tells
-  `lost` before the next step writes, and so before any number of the later epoch.
+  the rule is held in the store. In this repository that store is `sim/`'s: where its tail went, the next
+  step ends `lost` and writes nothing, and so no number of the later epoch is told.
 - Leaving `transact` meaning "volatile" without the word appearing where the caller writes it.
 
 **Verify.** Row 15's crash check passes with the gate on, for a store with a watermark and for one durable on return,
@@ -770,8 +791,9 @@ place.
   transaction for this: there it does not recover a failed session first.
 - **Once elmdb ships it: `holds`.** `transactWithReceipt(fn, { holds: seq })`, with the adapter's last commit. The
   engine checks under its writer lock, before the callback, that the history holds that commit, and throws a
-  typed error where it does not. On that error tell `lost` first, while the gate is open, and then let the
-  step end `unknown`: the gate closes as a loss, asks end `lost`, and the host finds the system already closed.
+  typed error where it does not. On that error the step ends `lost` (row 16), with the highest number the adapter
+  has told as its floor: the gate closes as a loss and asks end `lost`. Do not tell the watcher from inside a
+  step: it is taken after the step has ended.
   This refuses only a step whose base is really gone,
   so a recovery that kept the commit closes nothing, and the adapter no longer reads a sequence's layout. Read
   the error's name in the installed types. The option is refused on a nested call, so it goes on the outer one.
@@ -781,7 +803,8 @@ place.
 - The adapter keeps the highest number it has reported. Where it uses the read that does not sync
   (`admin.durable`), a `not_yet` for a number at or below that is not a loss. hardwood's author reports that the
   commit is on disk, and names `crates/kernel/tests/epochs.rs` in `spankyed/hardwood`. Read that test first. A
-  `lost` or a rejection is always reported, whatever number is kept.
+  `lost` is always reported, whatever number is kept, and a rejection is passed on as a rejection: the host
+  closes as a stop on it (row 16).
 - It passes the kit's cases for a store. Losing writes that were not synced needs a filesystem that drops them,
   which a killed process does not give.
 - Count only the syncs the host asked for: packs write to the same database outside a step.
