@@ -184,7 +184,7 @@ export const handedOn = [
     },
     answers: (answer) => ({
       NOW: (_args, { data }) => data.items,
-      LIST: answer('LIST', {
+      LIST: answer({
         prepare: (_args, { data }) => data.items,
         work: (items, { progress }) => (progress(items), items),
         done: (outcome, { data }) => (outcome.ok ? outcome.value : data.items),

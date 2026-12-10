@@ -231,7 +231,7 @@ export const path: readonly Case[] = [
           holds: { h: { acquire: () => {}, release: () => {}, failed: 1 } as never },
         }),
         'an answer that is no function and has no work': define({ answers: { A: {} as never } }),
-        'an answer with no done': define({ answers: { A: { work: () => {} } as never } }),
+        'an answer whose done is no function': define({ answers: { A: { work: () => {}, done: 1 } as never } }),
         'an answer with no work': define({ answers: { A: { done: () => {} } as never } }),
         'an answer whose prepare is no function': define({
           answers: { A: { prepare: 1, work: () => {}, done: () => {} } as never },

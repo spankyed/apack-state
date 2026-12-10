@@ -1541,7 +1541,7 @@ export const workRec = state<Shape, never, { GET: { args: {}; answer: Record<str
   states: {
     idle: {
       answers: (answer) => ({
-        GET: answer('GET', { work: async () => await port.getRecord(), done: (out) => answered(out.ok ? out.value : {}) }),
+        GET: answer({ work: async () => await port.getRecord(), done: (out) => answered(out.ok ? out.value : {}) }),
       }),
     },
     done: {},
@@ -1961,7 +1961,7 @@ export const spreadOtherProp = state<Shape, never, { GET: { args: {}; answer: un
     },
   ],
   [
-    'answers: (answer) => ({ ... }) with two-phase answer(name, { prepare?, work, done }) stays complete and reads done moves, arms, and reaches',
+    'answers: (answer) => ({ ... }) with two-phase answer({ prepare?, work, done? }) stays complete and reads done moves, arms, and reaches',
     () => {
       const [g] = graphsIn(`
 type Net = { here: { other: { events: { type: 'PING' }; asks: {} } }; peers: {}; views: {} }
@@ -1981,7 +1981,7 @@ export const twoPhase = netState<Shape, never, Asks>()({
         READ(_, { data }) {
           return data.n
         },
-        GO: answer('GO', {
+        GO: answer({
           prepare: (args, { data, refuse }) => {
             if (args.x < 0) return answered(refuse('bad', 'negative'))
             return args.x + data.n
@@ -2025,7 +2025,7 @@ declare const otherHelper: (name: string, opts: unknown) => () => number
 export const paren = netState<Shape, never, Asks>()({
   initial: 'idle',
   states: {
-    idle: { answers: (answer) => Object.freeze({ GO: (answer('GO', { work: async () => 1, done: () => answered(1, { at: 'done' }) })) }) },
+    idle: { answers: (answer) => Object.freeze({ GO: (answer({ work: async () => 1, done: () => answered(1, { at: 'done' }) })) }) },
     done: {},
     dead: {},
   },
@@ -2050,7 +2050,7 @@ export const spreadMissingDone = netState<Shape, never, Asks>()({
     idle: {
       answers: (answer) => ({
         // @ts-expect-error testing unread spread without explicit done
-        GO: answer('GO', { work: async () => 1, ...extra }),
+        GO: answer({ work: async () => 1, ...extra }),
       }),
     },
     done: {},
@@ -2063,7 +2063,7 @@ export const nonFnDone = netState<Shape, never, Asks>()({
     idle: {
       answers: (answer) => ({
         // @ts-expect-error testing non-function done value
-        GO: answer('GO', { work: async () => 1, done: 1 }),
+        GO: answer({ work: async () => 1, done: 1 }),
       }),
     },
     done: {},
@@ -2078,7 +2078,7 @@ export const dataOnlyTwoPhase = netState<DataShape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', { work: async () => 1, done: () => answered(1, { data: { n: 2 } }) }),
+        GO: answer({ work: async () => 1, done: () => answered(1, { data: { n: 2 } }) }),
       }),
     },
     done: {},
@@ -2091,7 +2091,7 @@ export const singleArgTwoPhase = netState<DataShape, never, { GO: { args: {}; an
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', { work: async () => unknownVal, done: (out) => answered(out.ok ? out.value : null) }),
+        GO: answer({ work: async () => unknownVal, done: (out) => answered(out.ok ? out.value : null) }),
       }),
     },
     done: {},
@@ -2101,7 +2101,7 @@ export const singleArgTwoPhase = netState<DataShape, never, { GO: { args: {}; an
 export const nonLit = netState<Shape, never, Asks>()({
   initial: 'idle',
   states: {
-    idle: { answers: (answer) => ({ GO: answer('GO', (() => { const f = (t: (s: 's1', e: { type: 'A' }) => void) => t('s1', { type: 'A' }); void f; return extOpts })()) }) },
+    idle: { answers: (answer) => ({ GO: answer((() => { const f = (t: (s: 's1', e: { type: 'A' }) => void) => t('s1', { type: 'A' }); void f; return extOpts })()) }) },
     done: {},
     dead: {},
   },
@@ -2112,7 +2112,7 @@ export const missingOpts = netState<Shape, never, Asks>()({
     idle: {
       answers: (answer) => ({
         // @ts-expect-error testing missing opts argument
-        GO: answer('GO'),
+        GO: answer(),
       }),
     },
     done: {},
@@ -2124,7 +2124,7 @@ export const spreadBeforeDone = netState<Shape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', { ...extra, work: async () => 1, done: () => 1 }),
+        GO: answer({ ...extra, work: async () => 1, done: () => 1 }),
       }),
     },
     done: {},
@@ -2136,7 +2136,7 @@ export const spreadAfterDone = netState<Shape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', { work: async () => 1, done: () => answered(1, { at: 'done' }), ...extra }),
+        GO: answer({ work: async () => 1, done: () => answered(1, { at: 'done' }), ...extra }),
       }),
     },
     done: {},
@@ -2148,7 +2148,7 @@ export const accessorDone = netState<Shape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', { work: async () => 1, get done() { return () => 1 } }),
+        GO: answer({ work: async () => 1, get done() { return () => 1 } }),
       }),
     },
     done: {},
@@ -2160,8 +2160,7 @@ export const missingDone = netState<Shape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        // @ts-expect-error testing missing done property
-        GO: answer('GO', { work: async () => 1 }),
+        GO: answer({ work: async () => 1 }),
       }),
     },
     done: {},
@@ -2193,7 +2192,7 @@ export const doneEscape = netState<TimerShape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', {
+        GO: answer({
           work: async () => 1,
           done: (..._rest) => 1,
         }),
@@ -2207,7 +2206,7 @@ export const workEscape = netState<TimerShape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', {
+        GO: answer({
           work: async (..._rest) => 1,
           done: () => 1,
         }),
@@ -2229,7 +2228,7 @@ export const prepWorkScan = netState<PrepWorkShape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', {
+        GO: answer({
           prepare: () => {
             extScope.arm('t')
             return 1
@@ -2249,7 +2248,7 @@ export const dupDone = netState<PrepWorkShape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', {
+        GO: answer({
           ...baseWithShadowedDone,
           work: async () => 1,
           done: (_o, { arm }) => {
@@ -2263,15 +2262,14 @@ export const dupDone = netState<PrepWorkShape, never, Asks>()({
     dead: {},
   },
 })
-// Dead done before an unread spread is NOT scanned (would otherwise emit phantom reaches from the dead done),
-// and arg-0 expressions of answer(arg0, opts) ARE scanned.
+// Dead done before an unread spread is NOT scanned (would otherwise emit phantom reaches from the dead done).
 export const deadDoneBeforeSpread = netState<PrepWorkShape, never, Asks>()({
   initial: 'idle',
   arms: ({ single }) => ({ t: single(${timer(10)}), u: single(${timer(10)}) }),
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer((extScope.tell('s1', { type: 'A' }), 'GO'), {
+        GO: answer({
           done: (_o: unknown, s: Scope<PrepWorkShape, '', never, never>) => {
             s.tell('s2', { type: 'B' })
             return 1
@@ -2291,8 +2289,7 @@ export const undefDone = netState<Shape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        // @ts-expect-error testing explicit undefined done
-        GO: answer('GO', { work: async () => 1, done: undefined }),
+        GO: answer({ work: async () => 1, done: undefined }),
       }),
     },
     done: {},
@@ -2324,7 +2321,7 @@ export const settledWriteGraph = stateIn<BusNet>()<PrepWorkShape, never, Refusal
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', {
+        GO: answer({
           prepare: (_args, { arm, tell }) => {
             arm('t')
             tell({ peer: 'ui' }, { type: 'CHANGED' })
@@ -2351,7 +2348,7 @@ export const workDestructuredAsk = stateIn<BusNet>()<PrepWorkShape, never, Refus
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', {
+        GO: answer({
           prepare: (..._rest) => 1,
           work: async (_i, { ask }) => {
             await ask('bus', 'STOP', {})
@@ -2410,7 +2407,6 @@ export const workDestructuredAsk = stateIn<BusNet>()<PrepWorkShape, never, Refus
         spreadBeforeDone!,
         spreadAfterDone!,
         accessorDone!,
-        missingDone!,
       ]) {
         strictEqual(g.complete, false)
         ok(g.unknown.some((u) => u.from === 'idle' && u.on === 'GO (answering)'))
@@ -2444,7 +2440,7 @@ export const workDestructuredAsk = stateIn<BusNet>()<PrepWorkShape, never, Refus
         false,
       )
       ok(nonLit!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')))
-      ok(missingDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')))
+      strictEqual(missingDone!.complete, true)
       strictEqual(nonHelper!.complete, false)
       strictEqual(arrowOn!.complete, false)
       const arrowOnFinding = arrowOn!.findings.find((f) => f.message.includes('could not statically read on in idle'))
@@ -2470,13 +2466,11 @@ export const workDestructuredAsk = stateIn<BusNet>()<PrepWorkShape, never, Refus
         dupDone!.findings.some((f) => f.message.includes('nothing arms t')),
         false,
       )
-      ok(deadDoneBeforeSpread!.reaches.some((r) => r.includes('s1')))
       strictEqual(
         deadDoneBeforeSpread!.reaches.some((r) => r.includes('s2')),
         false,
       )
-      strictEqual(undefDone!.complete, false)
-      ok(undefDone!.findings.some((f) => f.message.includes('could not statically read GO (answering) in idle')))
+      strictEqual(undefDone!.complete, true)
       deepStrictEqual(overloadedAns!.answers, ['GO in idle'])
       // `prepare` is scanned as a handler (destructured `arm`/`tell` + scope escapes),
       // `work` records `ask` reaches/edges without falsely triggering `armsAround` when `workScope` is passed out,
@@ -2523,7 +2517,7 @@ export const constOptsSpread = state<Shape, never, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        GO: answer('GO', { ...sharedSpec }),
+        GO: answer({ ...sharedSpec }),
       }),
     },
     done: {},
@@ -2537,7 +2531,7 @@ export const constTableSpread = state<Shape, never, Asks>()({
     idle: {
       answers: (answer) => ({
         ...sharedPlain,
-        GO: answer('GO', { work: async () => 1, done: () => answered(1, { at: 'done' }) }),
+        GO: answer({ work: async () => 1, done: () => answered(1, { at: 'done' }) }),
       }),
     },
     done: {},
@@ -2550,7 +2544,7 @@ export const doneReturnsLeaked = state<Shape, { type: 'JUMP' }, Asks>()({
   states: {
     idle: {
       answers: (answer) => ({
-        LEAK: answer('LEAK', {
+        LEAK: answer({
           work: async () => 1,
           done: () => leakedHandlers,
         }),

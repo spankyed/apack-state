@@ -86,7 +86,7 @@ export const unbound = [
   define({
     ...base,
     answers: (answer) => ({
-      READ: answer('READ', {
+      READ: answer({
         // @ts-expect-error nor the phases of a two-phase answer
         prepare(this: Bound) {
           return this.a
@@ -94,7 +94,7 @@ export const unbound = [
         work: (input) => input,
         done: () => 1,
       }),
-      LATER: answer('LATER', {
+      LATER: answer({
         // @ts-expect-error its work
         work(this: Bound) {
           return this.a
@@ -106,7 +106,7 @@ export const unbound = [
   define({
     ...base,
     answers: (answer) => ({
-      READ: answer('READ', {
+      READ: answer({
         work: () => 1,
         // @ts-expect-error or its done
         done(this: Bound) {

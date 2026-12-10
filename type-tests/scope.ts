@@ -301,13 +301,13 @@ export const awaiting = [
     ...base,
     answers: (answer) => ({
       // A two-phase answer's prepare and done may await too
-      GET: answer('GET', {
+      GET: answer({
         // What it awaits is no input of the work's, which is what it hands on otherwise
         prepare: (args, { awaits }) => (args.by > 0 ? awaits(async () => 1) : args.by),
         work: async (input) => input + 1,
         done: (_outcome, { awaits }) => awaits(async () => 2),
       }),
-      SAVE: answer('SAVE', {
+      SAVE: answer({
         prepare: (args, { awaits }) =>
           args.text === ''
             ? answered(
@@ -323,7 +323,7 @@ export const awaiting = [
   define({
     ...base,
     answers: (answer) => ({
-      GET: answer('GET', {
+      GET: answer({
         // @ts-expect-error what another ask awaits answers within that ask's answer
         prepare: () => another,
         work: async () => 1,

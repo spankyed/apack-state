@@ -28,7 +28,7 @@ await run([
         const net = stateIn<Net>()
         export const alpha = net<{}, never, Net['here']['alpha']['asks']>()({
           answers: (answer) => ({
-            SYNC: answer('SYNC', {
+            SYNC: answer({
               work: async (_: {}, { ask }) => {
                 const r = await ask('beta', 'REFRESH', {})
                 return r.ok ? r.value : 'err'
@@ -39,7 +39,7 @@ await run([
         })
         export const beta = net<{}, never, Net['here']['beta']['asks']>()({
           answers: (answer) => ({
-            REFRESH: answer('REFRESH', {
+            REFRESH: answer({
               work: async (_: {}, { ask }) => {
                 const r = await ask('alpha', 'SYNC', {})
                 return r.ok ? r.value : 'err'
@@ -58,7 +58,7 @@ await run([
       const asker = (name: string, ask: string, to: string, theirs: string) => `
         export const ${name} = net<{}, never, Net['here']['${name}']['asks']>()({
           answers: (answer) => ({
-            ${ask}: answer('${ask}', {
+            ${ask}: answer({
               work: async (_: {}, { ask }) => {
                 const r = await ask('${to}', '${theirs}', {})
                 return r.ok ? r.value : 'err'
@@ -118,7 +118,7 @@ await run([
         const net = stateIn<Net>()
         export const a = net<{}, never, Net['here']['a']['asks']>()({
           answers: (answer) => ({
-            X: answer('X', {
+            X: answer({
               work: async (_: {}, { ask }) => ((await ask('b', 'Y', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -126,7 +126,7 @@ await run([
         })
         export const b = net<{}, never, Net['here']['b']['asks']>()({
           answers: (answer) => ({
-            Y: answer('Y', {
+            Y: answer({
               work: async (_: {}, { ask }) => ((await ask('c', 'Z', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -134,7 +134,7 @@ await run([
         })
         export const c = net<{}, never, Net['here']['c']['asks']>()({
           answers: (answer) => ({
-            Z: answer('Z', {
+            Z: answer({
               work: async (_: {}, { ask }) => ((await ask('a', 'X', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -160,7 +160,7 @@ await run([
         const net = stateIn<Net>()
         export const a = net<{}, never, Net['here']['a']['asks']>()({
           answers: (answer) => ({
-            TOP: answer('TOP', {
+            TOP: answer({
               work: async (_: {}, { ask }) => {
                 await ask('b', 'LEFT', {})
                 await ask('c', 'RIGHT', {})
@@ -172,7 +172,7 @@ await run([
         })
         export const b = net<{}, never, Net['here']['b']['asks']>()({
           answers: (answer) => ({
-            LEFT: answer('LEFT', {
+            LEFT: answer({
               work: async (_: {}, { ask }) => ((await ask('d', 'LEAF', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -180,7 +180,7 @@ await run([
         })
         export const c = net<{}, never, Net['here']['c']['asks']>()({
           answers: (answer) => ({
-            RIGHT: answer('RIGHT', {
+            RIGHT: answer({
               work: async (_: {}, { ask }) => ((await ask('d', 'LEAF', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -521,7 +521,7 @@ await run([
             ok: {},
             neverEntered: {
               answers: (answer) => ({
-                LOOP: answer('LOOP', {
+                LOOP: answer({
                   work: async (_: {}, { ask }) => ((await ask('dead', 'LOOP', {})).ok ? 'a' : 'b'),
                   done: (outcome) => (outcome.ok ? outcome.value : 'no'),
                 }),
@@ -531,7 +531,7 @@ await run([
         })
         export const live = net<{}, never, Net['here']['live']['asks']>()({
           answers: (answer) => ({
-            SELF: answer('SELF', {
+            SELF: answer({
               work: async (_: {}, { ask }) => ((await ask('live', 'SELF', {})).ok ? 'a' : 'b'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -654,7 +654,7 @@ await run([
           initial: 'on',
           states: { on: {}, dead: {} },
           answers: (answer) => ({
-            SYNC: answer('SYNC', {
+            SYNC: answer({
               work: async (_: {}, { ask }) => ((await ask('beta', 'REFRESH', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -662,7 +662,7 @@ await run([
         })
         export const beta = net<{}, never, Net['here']['beta']['asks']>()({
           answers: (answer) => ({
-            REFRESH: answer('REFRESH', {
+            REFRESH: answer({
               work: async (_: {}, { ask }) => ((await ask('alpha', 'SYNC', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -797,7 +797,7 @@ await run([
         const net = stateIn<Net>()
         export const z = net<{}, never, Net['here']['z']['asks']>()({
           answers: (answer) => ({
-            A: answer('A', {
+            A: answer({
               work: async (_: {}, { ask }) => ((await ask('a', 'B', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -805,7 +805,7 @@ await run([
         })
         export const a = net<{}, never, Net['here']['a']['asks']>()({
           answers: (answer) => ({
-            B: answer('B', {
+            B: answer({
               work: async (_: {}, { ask }) => ((await ask('z', 'A', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -1112,7 +1112,7 @@ await run([
         const net = stateIn<Net>()
         export const z = net<{}, never, Net['here']['z']['asks']>()({
           answers: (answer) => ({
-            A: answer('A', {
+            A: answer({
               work: async (_: {}, { ask }) => ((await ask('a', 'B', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),
@@ -1120,7 +1120,7 @@ await run([
         })
         export const a = net<{}, never, Net['here']['a']['asks']>()({
           answers: (answer) => ({
-            B: answer('B', {
+            B: answer({
               work: async (_: {}, { ask }) => ((await ask('z', 'A', {})).ok ? 'ok' : 'no'),
               done: (outcome) => (outcome.ok ? outcome.value : 'no'),
             }),

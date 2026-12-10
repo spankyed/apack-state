@@ -749,7 +749,7 @@ for (const [name, kernel] of kernels) {
     const files = state()({
       data: { asked: [] },
       answers: (answer) => ({
-        READ: answer('READ', {
+        READ: answer({
           prepare: (args, { refuse }) => {
             if (args.path === 'gone') throw refuse('missing', 'no such file', { path: args.path })
             return args
@@ -1166,7 +1166,7 @@ for (const [name, kernel] of kernels) {
       'brain',
       state()({
         answers: (answer) => ({
-          SURFACE: answer('SURFACE', {
+          SURFACE: answer({
             work: (args, { progress }) => (progress(1), { for: args.surface }),
             done: (outcome) => outcome.value,
           }),
@@ -1205,7 +1205,7 @@ for (const [name, kernel] of kernels) {
     const asked = []
     const slow = state()({
       answers: (answer) => ({
-        WAIT: answer('WAIT', {
+        WAIT: answer({
           work: (_input, { signal }) => (asked.push(signal), gate.promise),
           done: (outcome) => outcome.value,
         }),
@@ -1367,7 +1367,7 @@ for (const [name, kernel] of kernels) {
         entered: ({ raise }) => void raise({ type: 'RAISED' }),
         answers: (answer) => ({
           NOW: () => answered(1, { data: add('answered') }),
-          SLOW: answer('SLOW', {
+          SLOW: answer({
             prepare: () => prepared(2, { data: add('prepared') }),
             work: (input) => input,
             done: (outcome) => answered(outcome.value, { data: add('done') }),
@@ -1747,7 +1747,7 @@ for (const [name, kernel] of kernels) {
         },
         loads: (load) => ({ l: load({ work: deferring('load'), done: () => {} }) }),
         answers: (answer) => ({
-          SLOW: answer('SLOW', { work: deferring('answer'), done: (outcome) => outcome.value }),
+          SLOW: answer({ work: deferring('answer'), done: (outcome) => outcome.value }),
         }),
       }),
     )
@@ -2047,7 +2047,7 @@ for (const [name, kernel] of kernels) {
     const read = []
     const echo = state()({
       answers: (answer) => ({
-        ECHO: answer('ECHO', {
+        ECHO: answer({
           work: async (args, { progress }) => (progress(1), args.of),
           done: (outcome) => (outcome.ok ? outcome.value : undefined),
         }),

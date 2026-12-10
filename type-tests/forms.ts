@@ -698,7 +698,7 @@ export const asking = [
     }),
     entered: ({ tell }) => void [tell('shell', { type: 'OPENED', path: '' }), tell('log', { type: 'LINE', line: '' })],
     answers: (answer) => ({
-      OPEN: answer('OPEN', {
+      OPEN: answer({
         prepare: (_args, { tell, data }) => (tell('shell', { type: 'OPENED', path: data.path }), data.path),
         work: (path: string) => path,
         done: (outcome, { tell }) => (tell('shell', { type: 'OPENED', path: '' }), outcome.ok ? outcome.value : ''),
@@ -789,7 +789,7 @@ export const asking = [
   reader({
     data: text,
     answers: (answer) => ({
-      OPEN: answer('OPEN', {
+      OPEN: answer({
         // @ts-expect-error in an answer's prepare as anywhere
         prepare: (_args, { tell }) => (tell('shell', { type: 'CLOSED' }), ''),
         work: (path: string) => path,
@@ -800,7 +800,7 @@ export const asking = [
   reader({
     data: text,
     answers: (answer) => ({
-      OPEN: answer('OPEN', {
+      OPEN: answer({
         work: () => '',
         // @ts-expect-error and in its done
         done: (_outcome, { tell }) => (tell('brain', { type: 'OPENED', path: '' }), ''),

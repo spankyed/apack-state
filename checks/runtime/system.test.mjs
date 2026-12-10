@@ -221,7 +221,7 @@ for (const [name, kernel] of kernels) {
       state()({
         data: {},
         answers: (answer) => ({
-          RUN: answer('RUN', {
+          RUN: answer({
             work: async (input, { progress }) => {
               progress({ done: 1 })
               progress({ done: 2 })

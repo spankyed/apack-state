@@ -173,7 +173,7 @@ export const hides = stateIn<Net>()<Shape, { type: 'GO' }, Asked, ${raised}>()({
           on: 'GET (answering)',
         },
         {
-          text: `answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (): ReturnType<typeof answered<{ at: string }, Data>> => answered({ at: 'gone' }, going) }) })`,
+          text: `answers: (answer) => ({ GET: answer({ work: async () => 1, done: (): ReturnType<typeof answered<{ at: string }, Data>> => answered({ at: 'gone' }, going) }) })`,
           on: 'GET (answering)',
         },
         { text: `run: (run) => run({ work: async () => {}, done: (): Data => going })`, on: 'run (done)' },

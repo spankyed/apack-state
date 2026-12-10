@@ -154,7 +154,7 @@ for (const [name, kernel] of kernels) {
       arms: { soon: { after: 600_000, expired: () => void (rang += 1) } },
       on: { ARM: (_event, { arm }) => arm('soon') },
       answers: (answer) => ({
-        SLOW: answer('SLOW', {
+        SLOW: answer({
           work: async (_input, { signal }) => {
             did.push('work began')
             began.resolve()
@@ -232,7 +232,7 @@ for (const [name, kernel] of kernels) {
             arms: ({ single }) => ({ soon: single({ after: 1, expired: did('expired') }) }),
             calls: ({ single }) => ({ call: single({ work: did('call') }) }),
             answers: (answer) => ({
-              ASK: answer('ASK', {
+              ASK: answer({
                 prepare: (args, { raise }) => (raise({ type: 'AWAY' }), args),
                 work: did('answer'),
                 done: () => 'done',
@@ -282,7 +282,7 @@ for (const [name, kernel] of kernels) {
     const { sys, defects } = on(t, kernel, { clock: seen })
     const ran = []
     const did = (what) => () => void ran.push(what)
-    const slow = state()({ answers: (answer) => ({ WAIT: answer('WAIT', { work: did('asked'), done: () => 1 }) }) })
+    const slow = state()({ answers: (answer) => ({ WAIT: answer({ work: did('asked'), done: () => 1 }) }) })
     /** A state with an effect, a load that asks, and a call and a timer for its `entered` to begin. */
     const passing = {
       calls: ({ single }) => ({ w: single({ work: did('work') }) }),
@@ -386,7 +386,7 @@ for (const [name, kernel] of kernels) {
         run: (run) => run({ work: watching('its own work') }),
         loads: (load) => ({ read: load({ work: watching('a read'), done: () => {} }) }),
         answers: (answer) => ({
-          SLOW: answer('SLOW', { work: watching('an answer’s work'), done: () => 'done' }),
+          SLOW: answer({ work: watching('an answer’s work'), done: () => 'done' }),
           WAITS: (_args, { awaits }) => awaits((scope) => watching('what an answer awaits')(undefined, scope)),
         }),
       }),
@@ -412,8 +412,8 @@ for (const [name, kernel] of kernels) {
     const there = on(t, kernel)
     here.sys.attach(there.sys.port)
     /** Work that reports twice and then answers. */
-    const slow = (answer, name) =>
-      answer(name, {
+    const slow = (answer) =>
+      answer({
         work: async (_input, { progress }) => {
           progress('half')
           await sleep(5)
@@ -425,7 +425,7 @@ for (const [name, kernel] of kernels) {
       })
     const far = state()({
       data: {},
-      answers: (answer) => ({ HERE: slow(answer, 'HERE'), THERE: slow(answer, 'THERE') }),
+      answers: (answer) => ({ HERE: slow(answer), THERE: slow(answer) }),
     })
     here.sys.start('far', far)
     // A name runs here or is a peer, never both
@@ -574,7 +574,7 @@ for (const [name, kernel] of kernels) {
         data: {},
         answers: (answer) => ({
           PUT: (args) => (store.put('n', args.n), args.n),
-          SLOW: answer('SLOW', {
+          SLOW: answer({
             work: async (_input, { signal }) => {
               await new Promise((aborted) => signal.addEventListener('abort', aborted, { once: true }))
               dropped.resolve('the backend’s work was told to stop')
@@ -845,7 +845,7 @@ for (const [name, kernel] of kernels) {
         data: { n: 0 },
         on: { PUT: (_event, { data }) => (read.push(['put', inside]), store.put('n', 1), { data: { n: data.n + 1 } }) },
         answers: (answer) => ({
-          SAVE: answer('SAVE', {
+          SAVE: answer({
             prepare: (args) => (read.push([`prepare ${args}`, inside]), store.put(args, 1), args),
             work: async (input) => (await sleep(5), input),
             done: (outcome, { args }) => (read.push([`done ${args}`, inside]), outcome.ok ? outcome.value : 'failed'),

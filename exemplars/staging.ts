@@ -18,7 +18,7 @@ type Net = { here: { repo: { events: never; asks: RepoAsks } }; peers: {}; views
 export const repo = (stage: Stage) =>
   state<{}, never, RepoAsks>()({
     answers: (answer) => ({
-      STAGE_HUNK: answer('STAGE_HUNK', {
+      STAGE_HUNK: answer({
         work: async ({ path, hunk }) => (await stage(path, hunk), path),
         done: (outcome) => (outcome.ok ? outcome.value : ''),
       }),

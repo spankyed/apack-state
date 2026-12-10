@@ -368,7 +368,7 @@ test('an ask is awaited to how it ends, and keeps its outcome and a way to give 
     state()({
       answers: (answer) => ({
         GET: () => 'got',
-        SLOW: answer('SLOW', {
+        SLOW: answer({
           work: () => new Promise(() => {}),
           done: () => 'never',
         }),
@@ -502,7 +502,7 @@ const saving = (forever, made) =>
   state()({
     data: {},
     answers: (answer) => ({
-      SAVE: answer('SAVE', {
+      SAVE: answer({
         prepare: (args) => args,
         work: (args, { progress }) => {
           progress(made({ args }))
@@ -765,7 +765,7 @@ test('every function a program gives the system or the testing kit is called unb
         INC: (_event, { data, tell }) => (tell({ peer: 'log' }, { type: 'LINE' }), { data: { n: data.n + 1 } }),
       },
       answers: (answer) => ({
-        SAVE: answer('SAVE', {
+        SAVE: answer({
           work: (_args, { progress }) => (progress(1), Promise.resolve(1)),
           done: (outcome) => outcome.value,
         }),

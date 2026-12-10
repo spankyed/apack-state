@@ -2059,3 +2059,35 @@ test('a limit that is no count is refused by both, in the same words', () => {
   // Some of these are counts and some are not: a list that refused none, or all, would compare nothing
   ok(refused > 8 && refused < 4 * odd.length - 8, `${refused} were refused`)
 })
+
+// holds: answer.done-optional
+test('a two-phase answer with no done behaves identically on reference and core', () => {
+  const noDone = define({
+    initial: 'live',
+    on: { LEAVE: () => ({ at: 'gone' }) },
+    states: {
+      live: {
+        answers: {
+          GET: { work },
+          PREPPED: { prepare: (args) => ({ wrapped: args }), work },
+        },
+      },
+      gone: {},
+    },
+  })
+  const bad = define({ answers: { BAD: { work, done: 123 } } })
+  const [, , okStep, , failStep, , leftStep, badStart] = both('two-phase answer with optional done', [
+    { kind: 'start', ref: 's', state: noDone },
+    { kind: 'ask', to: 's', name: 'GET', args: { x: 1 }, from: 'a1' },
+    (all) => ({ kind: 'settled', work: launched(all[1]), outcome: { ok: true, value: 99 } }),
+    { kind: 'ask', to: 's', name: 'PREPPED', args: { y: 2 }, from: 'a2' },
+    (all) => ({ kind: 'settled', work: launched(all[3]), outcome: { ok: false, failure: { message: 'nope' } } }),
+    { kind: 'ask', to: 's', name: 'GET', args: {}, from: 'a3' },
+    { kind: 'event', to: 's', event: { type: 'LEAVE' } },
+    { kind: 'start', ref: 'bad', state: bad },
+  ])
+  deepStrictEqual(kinds(okStep, 'answer')[0]?.outcome, { ok: true, value: 99 })
+  deepStrictEqual(kinds(failStep, 'answer')[0]?.outcome.failure?.kind, 'failed')
+  deepStrictEqual(kinds(leftStep, 'answer')[0]?.outcome.failure?.kind, 'abandoned')
+  ok(kinds(badStart, 'defect').length > 0)
+})

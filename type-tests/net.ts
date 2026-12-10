@@ -436,7 +436,7 @@ export const answering = [
   bus({
     data,
     answers: (answer) => ({
-      STOP: answer('STOP', {
+      STOP: answer({
         work: async ({ id }, { ask }) => {
           const stopped = await ask('bus', 'STOPPED', { id })
           return stopped.ok && stopped.value
@@ -448,7 +448,7 @@ export const answering = [
   bus({
     data,
     answers: (answer) => ({
-      STOP: answer('STOP', {
+      STOP: answer({
         work: async ({ id }, { ask }) => {
           // @ts-expect-error the arguments of the ask are what it declares
           const stopped = await ask('bus', 'STOPPED', { id: id.length })

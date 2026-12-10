@@ -12,10 +12,10 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 
 | Stage | Is | Needs | Held |
 |---|---|---|---|
-| 1 | The contract and the reference | 105 | 105 |
-| 2 | Exemplars and the typed door | 63 | 63 |
+| 1 | The contract and the reference | 106 | 106 |
+| 2 | Exemplars and the typed door | 64 | 64 |
 | 3 | Models | 24 | 24 |
-| 4 | The kernel and the simulated host | 112 | 112 |
+| 4 | The kernel and the simulated host | 113 | 113 |
 | 5 | The runtime | 38 | 38 |
 | 6 | apack moves | 16 | 16 |
 
@@ -154,6 +154,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `answer.forward` | `forward(to)` asks a state of this system, a root or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address, a root nor a peer is refused. | core-kernel parity, item 6 | conformance, by stage 1: `conformance/awaits.ts`, `conformance/roots.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs`<br>types, by stage 2: `type-tests/args.ts`, `type-tests/scope.ts` |
 | `answer.forward-progress` | What is reported to an ask while it is forwarded is reported to whoever asked it, each update in the order it was reported, until the ask has ended, from a state of this system or a peer alike: `forward(to)` loses nothing that asking `to` from work with a `progress` would have given. Work’s `ask` takes that `progress`, typed by the ask it makes. Where the target’s asks are known, a state or a peer of the net, or a state this one started that the shape that started it says, in a net or outside one, `forward(to)` compiles only to an ask the target declares under this name whose progress is within this ask’s; one this one started that its shape says nothing of may be forwarded to whatever it answers. | core-kernel parity, item 6 | conformance, by stage 1: `conformance/awaits.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs`<br>types, by stage 2: `type-tests/scope.ts`<br>real, by stage 5: `checks/real/system.test.mjs` |
 | `answer.two-phase-is-its-states` | A two-phase answer the builder made is the answer of the state it was made for: it is no answer of a state of another shape, one it extends included, nor of another state of the same root, nor of a state that takes or raises other events, and a table of answers written as it is, not through the builder, takes steps and no two-phase answer. | legacy type-tests, answers.ts | types, by stage 2: `type-tests/answers.ts` |
+| `answer.done-optional` | In a two-phase answer, `done` may be left out: when the work gives a value that value is the answer, and when the work fails the ask ends `failed`, while the ask remains owed until settled (so leaving the state ends it `abandoned`). A `done` that is neither absent nor a function is refused when the definition starts. At the door, a two-phase answer omits the repeated ask name and infers its ask from the table key, requiring `work` to return the ask’s answer type when `done` is omitted. | held-at-the-edge RFC §6.1, §6.3 | conformance, by stage 1: `conformance/asks.ts`<br>differential, by stage 4: `checks/differential/kernel.test.mjs`<br>types, by stage 2: `type-tests/answers.ts` |
 | `answer.refusal-is-an-error` | `isRefusal` takes only an `Error` that carries a refusal’s mark, so what it takes is narrowed to a refusal and so to an `Error`, and what it does not take is left as it was. A value that carries the mark and is no `Error` is no refusal: an answerer that returns one answers it as a value, and one that throws it has failed. | legacy type-tests, refusals.ts | types, by stage 2: `type-tests/refusals.ts`<br>conformance, by stage 1: `conformance/refusals.ts` |
 
 ## Postponement
