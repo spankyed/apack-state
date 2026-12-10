@@ -17,7 +17,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | 3 | Models | 25 | 25 |
 | 4 | The kernel and the simulated host | 115 | 115 |
 | 5 | The runtime | 43 | 43 |
-| 6 | apack moves | 16 | 16 |
+| 6 | apack moves | 18 | 18 |
 
 ## Kinds of evidence
 
@@ -341,6 +341,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 |---|---|---|---|
 | `package.asking-is-awaited` | An ask a system makes is a promise of how it ends, the same as its `outcome`, and keeps a way to give it up. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/package.test.mjs` |
 | `package.binding-follows-its-address` | What a component is bound to is an address, not one run of it: through a stop it keeps the last it read, and it shows whatever is started there next. | held-at-the-edge RFC, section 5.7 | package, by stage 5: `checks/package/package.test.mjs` |
+| `package.binding-per-field` | A component reading a state tracks each field of its data, its path, and what it has pending or armed separately, so a step that replaces other fields does not re-run what read only unchanged ones; `Bound.send` returns the promise `System.send` gives, carrying a failed commit to the caller. | held-at-the-edge RFC, section 7 | package, by stage 6: `checks/package/package.test.mjs`<br>types, by stage 6: `type-tests/package.ts` |
 | `package.wait-ends` | A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state is not running as it begins or stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed that state as it is bounded by have left with the test not holding; steps that changed only other states do not count. Once it has settled it holds nothing of the system’s or the signal’s. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/package.test.mjs` |
 | `package.real-clock` | A system the package makes with no clock runs on the real one: a step is given the time of day, a timer runs no sooner than it was set for, one taken back never runs and keeps no program from ending, and one longer than a timer of the platform holds is waited in parts. One made with a clock runs on that clock. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/package.test.mjs` |
 | `package.window-frame` | A window frame runs what it is given once: at the next paint while the window shows, at the next turn while it is hidden, and at a turn for what still waits for a paint when the window is hidden. | parity with legacy, docs/design.md, The runtime | package, by stage 5: `checks/package/package.test.mjs` |

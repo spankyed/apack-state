@@ -8,8 +8,18 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import v8 from 'node:v8'
 import vm from 'node:vm'
-import { createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
-import { defined, given, isRefusal, state, stateIn, system, windowFrame, within } from '../../package/index.ts'
+import { computed, createApp, effectScope, nextTick, ref, watchEffect } from 'vue'
+import {
+  CommitFailed,
+  defined,
+  given,
+  isRefusal,
+  state,
+  stateIn,
+  system,
+  windowFrame,
+  within,
+} from '../../package/index.ts'
 import { connect, defectGuard, fromEvents, manualClock, waitFor } from '../../package/testing.ts'
 import { vueBinding } from '../../package/vue.ts'
 import { core } from '../../core/index.ts'
@@ -165,6 +175,313 @@ test('two components reading one state share one box, and the system is listened
   await sys.settled()
   equal(again.bound.state.value.data.n, 2, 'and told')
   again.scope.stop()
+})
+
+// holds: package.binding-per-field
+test('a binding tracks data fields separately for watchEffect and computed, and shares kernel values read-only', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const fields = state()({
+    data: { a: 0, b: 0, list: [1, 2, 3], late: 'first' },
+    on: {
+      B: (_e, { data }) => ({ data: { b: data.b + 1 } }),
+      A: (_e, { data }) => ({ data: { a: data.a + 1 } }),
+      LATE: (e) => ({ data: { late: e.value } }),
+    },
+  })
+  const h = sys.start('s', fields)
+  let readsA = 0
+  let readsB = 0
+  let readsList = 0
+  let compA = 0
+  let compB = 0
+  let compList = 0
+  const { scope, got } = setup(() => {
+    const bound = useState('s')
+    const byHandle = useState(() => h)
+    const ca = computed(() => {
+      compA += 1
+      return bound.state.value.data.a
+    })
+    const cb = computed(() => {
+      compB += 1
+      return bound.state.value.data.b
+    })
+    const cl = computed(() => {
+      compList += 1
+      return byHandle.state.value?.data.list
+    })
+    watchEffect(() => {
+      void bound.state.value.data.a
+      readsA += 1
+    })
+    watchEffect(() => {
+      void bound.state.value.data.b
+      readsB += 1
+    })
+    watchEffect(() => {
+      void byHandle.state.value?.data.list
+      readsList += 1
+    })
+    return { bound, byHandle, ca, cb, cl }
+  })
+  t.after(() => scope.stop())
+  equal([got.ca.value, got.cb.value, got.cl.value], [0, 0, [1, 2, 3]])
+  await nextTick()
+
+  // Appendix A.3: 5 updates to `b` cause zero needless runs of `a` or `list` (both watchEffect and computed)
+  for (let i = 0; i < 5; i++) {
+    await got.bound.send({ type: 'B' })
+    await nextTick()
+    equal(got.ca.value, 0)
+    equal(got.cb.value, i + 1)
+    equal(got.cl.value, [1, 2, 3])
+  }
+  equal([readsA, readsList, compA, compList], [1, 1, 1, 1], 'unchanged fields caused zero needless runs')
+  equal([readsB, compB], [6, 6], 'changed field re-ran on every update')
+  ok(got.bound.state.value.data.list === sys.read(h).data.list, 'field value is the exact kernel object (no proxy)')
+  throws(() => {
+    got.bound.state.value.data.a = 99
+  }, TypeError)
+
+  // Updating `a` triggers `a` without re-running `b` or `list`
+  await got.bound.send({ type: 'A' })
+  await nextTick()
+  equal(got.ca.value, 1)
+  equal([readsA, compA, readsB, readsList], [2, 2, 6, 1], 'updating a triggers only a')
+
+  // `Object.keys` tracks key presence, not value changes of existing keys
+  let keyRuns = 0
+  const keyScope = effectScope()
+  t.after(() => keyScope.stop())
+  keyScope.run(() => {
+    watchEffect(
+      () => {
+        void Object.keys(got.bound.state.value.data)
+        keyRuns += 1
+      },
+      { flush: 'sync' },
+    )
+  })
+  await got.bound.send({ type: 'B' })
+  equal(keyRuns, 1, 'updating an existing field value does not re-run Object.keys(data)')
+
+  // Stop & restart with both named and handle readers on the same address:
+  // named reader keeps its last snapshot untouched while handle reader sees undefined; both see the new run on restart.
+  await sys.stop(h)
+  equal(got.bound.state.value.data.a, 1, 'named reader keeps last snapshot through stop')
+  equal(got.byHandle.state.value, undefined, 'handle reader sees undefined while stopped')
+  sys.start('s', fields)
+  await sys.settled()
+  equal(got.bound.state.value.data.a, 0, 'named reader updates when the address starts again')
+  equal(got.byHandle.state.value?.data.a, 0, 'handle reader updates when the address starts again')
+
+  // A field read for the first time after a publication sees the current value, and tracks changes afterward
+  await got.bound.send({ type: 'LATE', value: 'second' })
+  await nextTick()
+  equal(got.bound.state.value.data.late, 'second', 'unread field already holds the published value')
+  let readsLate = 0
+  const lateScope = effectScope()
+  t.after(() => lateScope.stop())
+  lateScope.run(() => {
+    watchEffect(
+      () => {
+        void got.bound.state.value.data.late
+        readsLate += 1
+      },
+      { flush: 'sync' },
+    )
+  })
+  await got.bound.send({ type: 'B' })
+  equal(readsLate, 1, 'late-read field ignores unrelated updates')
+  await got.bound.send({ type: 'LATE', value: 'third' })
+  equal([readsLate, got.bound.state.value.data.late], [2, 'third'], 'late-read field tracks its own updates')
+})
+
+// holds: package.binding-per-field
+test('a binding tracks at, substate fields, pending work and armed timers independently of other fields', async (t) => {
+  const clock = manualClock()
+  const sys = system({ clock })
+  t.after(() => sys.close())
+  const { provide, useState } = vueBinding()
+  const app = createApp({ render: () => null })
+  provide(app, sys)
+
+  const gates = new Map()
+  const wait = (key) =>
+    new Promise((resolve) => {
+      gates.set(key, resolve)
+    })
+
+  const machine = state()({
+    data: { note: 'init', tick: 0 },
+    initial: 'idle',
+    states: {
+      idle: {
+        on: { GO: () => ({ at: 'busy', data: { extra: 'yes' } }) },
+      },
+      busy: {
+        data: { extra: '' },
+        on: { BACK: () => ({ at: 'idle' }) },
+      },
+    },
+    calls: ({ single, each, many }) => ({
+      one: single({ work: () => wait('one') }),
+      each: each({ work: (key) => wait(key) }),
+      many: many({ work: (tag) => wait(tag) }),
+    }),
+    arms: {
+      single: { after: 50, expired: () => {} },
+      byKey: { each: true, after: 50, expired: () => {} },
+    },
+    on: {
+      NOTE: (e) => ({ data: { note: e.note } }),
+      CALL_ONE: (_e, { call }) => void call('one'),
+      CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
+      CALL_MANY: (e, { call }) => void call('many', e.tag),
+      ARM_ONE: (_e, { arm }) => void arm('single'),
+      ARM_KEY: (e, { arm }) => void arm('byKey', e.key),
+    },
+  })
+  sys.start('m', machine)
+
+  const seenAt = []
+  const seenExtra = []
+  const seenNote = []
+  const seenPendingOne = []
+  const seenPendingK1 = []
+  const seenPendingMany = []
+  const seenArmedOne = []
+  const seenArmedK1 = []
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const bound = scope.run(() =>
+    app.runWithContext(() => {
+      const b = useState('m')
+      watchEffect(() => void seenAt.push(b.state.value.at), { flush: 'sync' })
+      watchEffect(() => void seenExtra.push(b.state.value.data.extra), { flush: 'sync' })
+      watchEffect(() => void seenNote.push(b.state.value.data.note), { flush: 'sync' })
+      watchEffect(() => void seenPendingOne.push(b.state.value.pending.one), { flush: 'sync' })
+      watchEffect(() => void seenPendingK1.push(b.state.value.pending.each.k1), { flush: 'sync' })
+      watchEffect(() => void seenPendingMany.push(b.state.value.pending.many), { flush: 'sync' })
+      watchEffect(() => void seenArmedOne.push(b.state.value.armed.single), { flush: 'sync' })
+      watchEffect(() => void seenArmedK1.push(b.state.value.armed.byKey.k1), { flush: 'sync' })
+      return b
+    }),
+  )
+
+  equal(
+    [seenAt, seenExtra, seenNote, seenPendingOne, seenPendingK1, seenPendingMany, seenArmedOne, seenArmedK1],
+    [['idle'], [undefined], ['init'], [false], [undefined], [0], [false], [undefined]],
+  )
+
+  // Updating `note` re-runs only `seenNote`
+  await bound.send({ type: 'NOTE', note: 'two' })
+  equal(seenNote, ['init', 'two'])
+  equal(
+    [
+      seenAt.length,
+      seenExtra.length,
+      seenPendingOne.length,
+      seenPendingK1.length,
+      seenPendingMany.length,
+      seenArmedOne.length,
+      seenArmedK1.length,
+    ],
+    [1, 1, 1, 1, 1, 1, 1],
+    'data change does not re-run at, substate data, pending, or armed readers',
+  )
+
+  // Moving to `busy` updates `at` and adds `extra`, without re-running `note`, `pending`, or `armed`
+  await bound.send({ type: 'GO' })
+  equal(seenAt, ['idle', 'busy'])
+  equal(seenExtra, [undefined, 'yes'])
+  equal(seenNote.length, 2, 'transition did not re-run unchanged root field reader')
+
+  // Moving back removes `extra`
+  await bound.send({ type: 'BACK' })
+  equal(seenAt, ['idle', 'busy', 'idle'])
+  equal(seenExtra, [undefined, 'yes', undefined])
+  equal('extra' in bound.state.value.data, false, 'removed substate field is deleted from the reactive data view')
+
+  // Pending work: calling `each` for `k2` does not re-run `k1`, `one`, or `many`
+  await bound.send({ type: 'CALL_KEY', key: 'k2' })
+  equal(seenPendingK1, [undefined], 'unrelated key k2 did not re-run k1 reader')
+  equal(seenPendingOne, [false], 'unrelated call did not re-run single call reader')
+  equal(seenPendingMany, [0], 'unrelated call did not re-run many call reader')
+  await bound.send({ type: 'CALL_KEY', key: 'k1' })
+  equal(seenPendingK1, [undefined, true], 'k1 reader updated when k1 became pending')
+  await bound.send({ type: 'CALL_ONE' })
+  equal(seenPendingOne, [false, true], 'single call reader updated when pending')
+  await bound.send({ type: 'CALL_MANY', tag: 'm1' })
+  equal(seenPendingMany, [0, 1], 'many call reader updated count to 1')
+  gates.get('k1')()
+  gates.get('k2')()
+  gates.get('one')()
+  gates.get('m1')()
+  await sys.settled()
+  equal(seenPendingK1, [undefined, true, undefined], 'k1 cleared when k1 settled')
+  equal(seenPendingOne, [false, true, false], 'single call cleared when settled')
+  equal(seenPendingMany, [0, 1, 0], 'many call count returned to 0 when settled')
+
+  // Armed timers: arming `byKey` for `k2` does not re-run `k1` or `single`
+  await bound.send({ type: 'ARM_KEY', key: 'k2' })
+  equal(seenArmedK1, [undefined], 'arming k2 did not re-run k1 reader')
+  equal(seenArmedOne, [false], 'arming byKey did not re-run single timer reader')
+  await bound.send({ type: 'ARM_KEY', key: 'k1' })
+  equal(seenArmedK1, [undefined, true], 'k1 armed updated')
+  await bound.send({ type: 'ARM_ONE' })
+  equal(seenArmedOne, [false, true], 'single timer armed updated')
+  clock.advance(50)
+  await sys.settled()
+  equal(seenArmedK1, [undefined, true, undefined], 'k1 timer disarmed on expiry')
+  equal(seenArmedOne, [false, true, false], 'single timer disarmed on expiry')
+  equal(Object.getPrototypeOf(bound.state.value.pending), null, 'pending table has null prototype')
+  equal(Object.getPrototypeOf(bound.state.value.pending.each), null, 'pending each table has null prototype')
+  equal(Object.getPrototypeOf(bound.state.value.armed), null, 'armed table has null prototype')
+  equal(Object.getPrototypeOf(bound.state.value.armed.byKey), null, 'armed each table has null prototype')
+})
+
+// holds: package.binding-per-field
+test('Bound.send returns the promise from System.send and passes a failed commit to the caller', async (t) => {
+  for (const mode of ['aborted', 'unknown']) {
+    let fail = false
+    const store = {
+      watermark: false,
+      step: (run) => {
+        if (fail) return { kind: mode, why: new Error(`store ${mode}`) }
+        run((fn) => fn())
+        return { kind: 'committed', commit: 1 }
+      },
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    }
+    const defects = []
+    const sys = system({ clock: manualClock(), store, onDefect: (d) => void defects.push(d.message) })
+    t.after(() => sys.close())
+    const { provide, useState } = vueBinding()
+    const app = createApp({ render: () => null })
+    provide(app, sys)
+    const h = sys.start('c', counter)
+    const scope = effectScope()
+    t.after(() => scope.stop())
+    const { byName, byHandle } = scope.run(() =>
+      app.runWithContext(() => ({ byName: useState('c'), byHandle: useState(() => h) })),
+    )
+
+    await byName.send({ type: 'INC' })
+    equal(byName.state.value.data.n, 1, 'named Bound.send resolves once the step has left')
+    await byHandle.send({ type: 'INC' })
+    equal(byHandle.state.value?.data.n, 2, 'handle Bound.send resolves once the step has left')
+
+    fail = true
+    await rejects(
+      () => byName.send({ type: 'INC' }),
+      (error) => error instanceof CommitFailed && error.kind === mode,
+      `Bound.send rejects with CommitFailed(${mode}) when the commit fails`,
+    )
+    equal(defects.length, 1, 'failed commit reported one defect')
+  }
 })
 
 test('a clock moved by hand runs each timer as it falls due, in order', () => {
