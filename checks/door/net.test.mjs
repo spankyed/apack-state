@@ -824,4 +824,8 @@ test('system(net, options) runs a system typed and wired by defineNet', async ()
   equal(res, { ok: true, value: 1 })
   equal(seen, [{ type: 'SYNC' }])
   sys.close()
+
+  // Passing a resolving net to system(net) throws fast instead of silently dropping peer events
+  const packNet = defineNet({ peers: { git: true }, resolve: (name) => `pack/${name}` })
+  throws(() => system(packNet), /custom resolve/)
 })

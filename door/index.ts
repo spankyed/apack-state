@@ -2766,7 +2766,9 @@ const buildInNet = <N extends Net>(
 }
 
 declare const DEFINED_NET: unique symbol
+declare const DEFINED_NET_RESOLVED: unique symbol
 const DEFINED_NET_TAG = Symbol('apack.definedNet')
+const DEFINED_NET_RESOLVES = Symbol('apack.definedNet.resolves')
 
 /** The asks declared by a state `K` in `N['here']`: none where none are declared. */
 type HereAsks<N extends Net, K extends keyof N['here']> = 'asks' extends keyof N['here'][K]
@@ -2779,10 +2781,13 @@ type HereAsks<N extends Net, K extends keyof N['here']> = 'asks' extends keyof N
 
 /**
  * A net declared once and reused across its states and its `system(net, options)`: holds its runtime peer list and
- * name resolver so states in the net do not repeat `<N>` or `{ peers }` at every call site.
+ * name resolver so states in the net do not repeat `<N>` or `{ peers }` at every call site. A net created with a
+ * custom `resolve` has `Resolved = true` and is meant for pack-scoped definitions started on a host system rather
+ * than passed directly to `system(net)`.
  */
-export interface DefinedNet<N extends Net> {
+export interface DefinedNet<N extends Net, Resolved extends boolean = false> {
   readonly [DEFINED_NET]: N
+  readonly [DEFINED_NET_RESOLVED]: Resolved
   /** The peer names of this net, after `resolve`. */
   readonly peers: readonly string[]
   /** Resolves a bare name written in this net to the name its system knows. */
@@ -2809,37 +2814,55 @@ export interface DefinedNet<N extends Net> {
   ) => State<S, N['here'][K]['events'], HereAsks<N, K>, ArgsRefused<S, HereAsks<N, K>, N, DefinedStarts<D>>>
 }
 
+type UnresolvedNetOptions<N extends Net> = NetOptions<N> & { readonly resolve?: undefined }
+
 type DefineNetArgs<N extends Net> = [NoneOf<UndeclaredInNet<N>>] extends [never]
-  ? [options: NetOptions<N> & NetArgsDeclared<N>]
+  ? [options: UnresolvedNetOptions<N> & NetArgsDeclared<N>]
   : [keyof PeersOf<N>] extends [never]
-    ? [options?: NetOptions<N>]
-    : [options: NetOptions<N>]
+    ? [options?: UnresolvedNetOptions<N>]
+    : [options: UnresolvedNetOptions<N>]
 
 /**
- * Declares a net once with its runtime `peers` and optional `resolve`. Pass the returned net to `system(net, options)`
- * and define states through `net.define('name')<Shape>()(...)` or `net.state<Shape, E, A, I>()(...)` without
- * repeating `<N>` or `{ peers }` at every state.
+ * Declares a net once with its runtime `peers` and optional pure, total `resolve` (evaluated once per declared peer
+ * name when `defineNet` is called). Pass a non-resolving net directly to `system(net, options)` and define states
+ * through `net.define('name')<Shape>()(...)` or `net.state<Shape, E, A, I>()(...)` without repeating `<N>` or
+ * `{ peers }` at every state.
  */
-export const defineNet = <N extends Net>(...options: DefineNetArgs<N>): DefinedNet<N> => {
-  const [given] = options
-  const built = buildInNet(given as NetOptions<N> | undefined)
+export const defineNet: {
+  <N extends Net>(
+    options: NetOptions<N> & { readonly resolve: (name: string) => string } & NetArgsDeclared<N>,
+  ): DefinedNet<N, true>
+  <N extends Net>(...options: DefineNetArgs<N>): DefinedNet<N, false>
+} = (<N extends Net>(...options: readonly unknown[]): DefinedNet<N, never> => {
+  const [given] = options as [NetOptions<N> | undefined]
+  const built = buildInNet(given)
   const makeState =
     () =>
     (def: Table): unknown =>
       built.build(def)
   const net = {
     [DEFINED_NET_TAG]: true,
+    [DEFINED_NET_RESOLVES]: given?.resolve !== undefined,
     peers: built.peers,
     resolve: built.resolve,
     state: makeState,
     define: (_name: string) => makeState,
   }
-  return Object.freeze(net) as unknown as DefinedNet<N>
+  return Object.freeze(net) as unknown as DefinedNet<N, never>
+}) as {
+  <N extends Net>(
+    options: NetOptions<N> & { readonly resolve: (name: string) => string } & NetArgsDeclared<N>,
+  ): DefinedNet<N, true>
+  <N extends Net>(...options: DefineNetArgs<N>): DefinedNet<N, false>
 }
 
 /** Whether `value` is a net returned by `defineNet`. */
-export const isDefinedNet = (value: unknown): value is DefinedNet<Net> =>
+export const isDefinedNet = (value: unknown): value is DefinedNet<Net, boolean> =>
   typeof value === 'object' && value !== null && DEFINED_NET_TAG in value
+
+/** Whether a `DefinedNet` was created with a custom `resolve` function. */
+export const isResolvingNet = (net: DefinedNet<Net, boolean>): boolean =>
+  Boolean((net as unknown as Record<symbol, unknown>)[DEFINED_NET_RESOLVES])
 
 /**
  * Defines states against what they can reach: `N` names the states of their system, its peers and the views they

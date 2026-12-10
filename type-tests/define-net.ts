@@ -131,3 +131,9 @@ sys.peer('unknown', { tell: () => {} })
 
 // `system(appNet, options)` with explicit options
 export const sysWithOptions = system(appNet, { onDefect: () => {} })
+
+// A net with a custom `resolve` cannot be passed to `system(net)` (prevents silent peer/ref mismatch)
+export const packNet = defineNet<AppNet>({ peers: { git: true }, resolve: (name) => `pack/${name}` })
+packNet satisfies DefinedNet<AppNet, true>
+// @ts-expect-error resolving nets must not be passed to system(net)
+export const badResolvingSystem = system(packNet)
