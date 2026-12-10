@@ -1,6 +1,6 @@
 # Held at the edge: where apack-state and the paper go next
 
-Status: proposed, 2026-12-10. Its eight decisions are taken, by the owner on 2026-12-10.
+Status: proposed, 2026-12-10. Its nine decisions are taken, by the owner on 2026-12-10.
 [Section 12](#12-what-was-decided) lists them and what each costs.
 
 Everything under "Measured" was run for this document on `master` at `5e1a62d`, on Node 24.16.0.
@@ -522,12 +522,16 @@ nothing is held and nothing is said to be durable.
 | | What is kept | What the caller learns | The system | Still owed |
 |---|---|---|---|---|
 | A handler refuses or throws | That handler's changes are undone. The rest of the step stands | An ask ends as the refusal, or `failed`. A throw is a defect. A `send` resolves | Goes on | Nothing |
-| The step reaches its budget | What it did up to there. What was still queued is dropped | One defect. The step is `halted`. A `send` resolves | Goes on | Reconciling may be unfinished, and a later step goes on with it |
+| The step passes its budget | Nothing of the step. Its input, where it says something happened, is recorded with no handler run | One defect, saying how many handlers ran. The step is `halted`. A `send` resolves. An ask it was, or one waiting on work it ended, ends `failed` | Goes on | Nothing |
 | The commit ends `aborted` | Nothing of the step. The rows are the last step's | Its `send` rejects with `kind: 'aborted'`. Every open ask ends `unconfirmed` | Closed | What it held outside is released and its work aborted |
 | The commit ends `unknown` | Not known. The commit is finished: it will not land later. Whether it landed has to be read from the rows | Its `send` rejects with `kind: 'unknown'`. Every open ask ends `unconfirmed` | Closed | The same |
 | The step committed, and the gate closed as a stop before it was durable | The rows, if the store kept them. Its outputs never leave | Its `send` resolves. Its asks end `unconfirmed` | Closed | The same |
 | The store says `lost` | What it had told durable. Committed steps above that are gone | Every open ask ends `lost`, one whose own step left long before among them. A `send` whose step was held resolves, and one whose own step ended `lost` rejects with `kind: 'lost'`. One defect says rows were lost | Closed | The same |
 | Something outside fails after the step was published | Everything. The step is not undone | Nothing through the step. A sink or a peer that throws is told to `onFault` | Goes on | Nothing |
+
+The second row is decision 9 and is not what the kernel does today. Today a halted step keeps what it did up to the
+budget, drops what was still queued, and may leave reconciling for a later step (`step.runaway-halts`,
+`conformance/step.ts`). The plan's row 17 changes it.
 
 `unconfirmed` does not say the operation did not happen, after `unknown` or after a stop. It says nobody
 confirmed it. A caller that must know reads the rows.
@@ -570,6 +574,17 @@ confirmed it. A caller that must know reads the rows.
 - **`unknown` is finished.** A store that ends a step `unknown` has stopped trying. The rows either have the
   step or never will. A store whose commit could still land after it answered would break this, and is not a
   store this package can run on: it is an assumption on every store, stated in the plan.
+
+**A step that passes its budget is undone, and its input is not lost.** Undoing the step alone would be wrong for five
+kinds of input. Work that ended, a timer that fired, an acquire or a release that finished, and rows a view sent each
+say something happened outside, once. Roll the configuration back past one and it says the work is still running, and
+nothing will ever end it: its ask waits for ever and so does a `stop`. The kernel already has the answer, for a system
+past its limit on steps: it takes such an input with no handler run, records what ended, and ends what was owed
+(`refusing`, `core/index.ts`). So a step that passes its budget is undone, and its input is taken again that way, in
+the same step. No handler runs the second time, so it cannot pass the budget again. The rows are undone by one unit of
+the store around the step's handlers, a savepoint inside the step's transaction, so the commit that follows is an
+ordinary one and the system is not closed. A handler that never returns is not stopped by any of this: the budget is
+looked at between handlers.
 
 **What makes a step the same step twice.** A step is a function of two things: the configuration and the
 input. The input carries the time, as `now`. The definitions arrive in a `start` input and live in the
@@ -1113,39 +1128,50 @@ Two that are merged, which reviews of this document asked about:
 
 ## 12. What was decided
 
-All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
+All nine are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
 244) converged on the same day, and decision 4 was widened after a later review found that refusing a cycle was
 not enough. That agreement is not a review by anyone independent: the four were written by
 agents of one lineage.
 
 1. **The configuration is data.** It costs `awaits`, and with it a sequence of work inside one ask, which is written
-as states until declared phases are built. [Section 6.1](#61-the-configuration-is-data) has what the decision finds
-and what follows. 2. **A failed commit closes the system**, for `aborted` and for `unknown`, which stay two kinds in
-the type. No replay is built, and pull request 236 waits. It costs a restart where a retry might have served. 3. **A
-value is plain data and nothing else:** nothing, a truth, a number, text, a list, and an object of these. A `Map`, a
-`Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a state's data, an event, an
-ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set` or instance in any state's
-data, and its wire is JSON. It costs apack three dates and one error in data, twelve kinds of event with a date and
-four with a set, two answers, one arm of one type, and the hotkey's `preventDefault`, which has no replacement yet.
-**Taken in two stages.** The rule is on in this package from the second step of section 13, which costs apack nothing
-while it installs `legacy`. It is on for apack only once the three items of [section 5.3](#53-data-is-values) are done
-and each date and set that changes is shown to make no use of it worse. That second stage is where the decision may be
-looked at again, with the evidence. 4. **State data may not hold itself, and a value reached twice is a value, not a
-cell.** A cycle is refused. An object may sit in two places, and an edit through one of them changes that place alone.
-That is what the data is after it has crossed the wire or been read back from rows, where nothing is shared, so it is
-the only meaning that survives a restart. It changes what the draft does today, which is to change both places
-(`door/draft.ts`). Refusing a cycle alone would not do: what is left is a graph with shared nodes, and a draft that
-finishes from the paths it wrote would leave the other place stale. Together they buy a draft that costs what it
-touches. 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the
-exemplars `follows`, `exit` and `invariants` are owed. 6. **The workspace gates the paper, not apack's move.** apack
-moves after milestones 1 and 2 and the other steps [section 13](#13-sequence-and-gates) puts before it, once what the
-move measures is written down (pull request 241, section 8). An earlier version of this document put the workspace
-first. 7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9
-and 11, and gives up nothing the present evidence could hold anyway. 8. **What leaves waits for the disk, on apack's
-store too.** [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step
-with an output one sync, about three milliseconds on the one machine read, and a write with no output nothing. The
-figure is confirmed by a reading on apack's own store when its adapter is written. That reading is where the decision
-may be looked at again, and the bounds are options, so a worse figure changes a number first.
+   as states until declared phases are built. [Section 6.1](#61-the-configuration-is-data) has what the decision finds
+   and what follows.
+2. **A failed commit closes the system**, for `aborted` and for `unknown`, which stay two kinds in the type. No replay
+   is built, and pull request 236 waits. It costs a restart where a retry might have served.
+3. **A value is plain data and nothing else:** nothing, a truth, a number, text, a list, and an object of these. A
+   `Map`, a `Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a state's data,
+   an event, an ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set` or
+   instance in any state's data, and its wire is JSON. It costs apack three dates and one error in data, twelve kinds
+   of event with a date and four with a set, two answers, one arm of one type, and the hotkey's `preventDefault`,
+   which has no replacement yet. **Taken in two stages.** The rule is on in this package from the second step of
+   section 13, which costs apack nothing while it installs `legacy`. It is on for apack only once the three items of
+   [section 5.3](#53-data-is-values) are done and each date and set that changes is shown to make no use of it worse.
+   That second stage is where the decision may be looked at again, with the evidence.
+4. **State data may not hold itself, and a value reached twice is a value, not a cell.** A cycle is refused. An object
+   may sit in two places, and an edit through one of them changes that place alone. That is what the data is after it
+   has crossed the wire or been read back from rows, where nothing is shared, so it is the only meaning that survives
+   a restart. It changes what the draft does today, which is to change both places (`door/draft.ts`). Refusing a cycle
+   alone would not do: what is left is a graph with shared nodes, and a draft that finishes from the paths it wrote
+   would leave the other place stale. Together they buy a draft that costs what it touches.
+5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
+   `follows`, `exit` and `invariants` are owed.
+6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
+   [section 13](#13-sequence-and-gates) puts before it, once what the move measures is written down (pull request 241,
+   section 8). An earlier version of this document put the workspace first.
+7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9 and 11,
+   and gives up nothing the present evidence could hold anyway.
+8. **What leaves waits for the disk, on apack's store too.** [Section
+   5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step with an output one
+   sync, about three milliseconds on the one machine read, and a write with no output nothing. The figure is confirmed
+   by a reading on apack's own store when its adapter is written. That reading is where the decision may be looked at
+   again, and the bounds are options, so a worse figure changes a number first.
+9. **A step that passes its budget is undone, whole.** Today it keeps what it did up to there. The budget is a guard
+   against a program that does not stop, and it should not choose how much of an operation is kept. So nothing of the
+   step is kept: not its changes, its rows or its outputs. Its input is then taken with no handler run, so that work
+   which ended, a timer that fired and a hold that was acquired are still recorded, and nothing waits for ever on a
+   thing that already happened. The system goes on. [Section 5.6](#56-the-contract-in-one-place) has the rule and the
+   plan's row 17 builds it. It costs a step that got partway what it did, and it rewords the claim
+   `step.runaway-halts`. Taken 2026-12-10, after the other eight.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
