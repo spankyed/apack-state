@@ -326,6 +326,8 @@ Three things come before the refusal is turned on for apack, and are that pull r
 - **The testing kit's system fails the test on a defect unless the test says it expects one.** `defectGuard`
   exists and has to be asked for. It should be what a test gets.
 - **A sink that throws is itself reported**, to the console, and never lost.
+- **`onFault` gets the same default.** A callback the system was given that throws is told to `onFault`, which is
+  optional and silent today (`runtime/index.ts`). The package prints it when no sink is given.
 - **`send` keeps its meaning.** It settles when the step has left. The manual says in its first paragraph that an
   event has no outcome and an ask has one.
 
@@ -626,6 +628,23 @@ door: a list of its forms, each naming the exemplar that uses it, checked by `np
 exemplar fails. A form whose row says it means what another row means fails. That turns "not a reason to widen the
 door" from a sentence in `CLAUDE.md` into a step that goes red.
 
+What "means the same" is, the ledger takes from a grid, which is pull request 241's (section 5.1). Everything a
+state declares outside itself answers two questions: when it exists, and what it owes once it has begun.
+
+| Exists | A read: may be dropped | A write: owed | A hold: acquired and released | A state |
+|---|---|---|---|---|
+| While its state is active | `run` | `write` | `holds` | |
+| While a field asks for it, for each key | `loads`, `follows` | | | `starts` |
+| When a handler calls it | `calls`, `arms` | Empty by decision: a write is a state entered | | |
+| When it is asked | | `answers` | | |
+
+- **Each form's row in the ledger names its cell.** Two forms in one cell either say in one line how they differ,
+  or one of them goes. `effect` shared a cell with `holds`, which is why it goes.
+- **A new form names its cell first.** One that puts a column into a flag, as a `cancel` option on a single `work`
+  key does, is refused: the column is the contract the paper says matters.
+- **Open:** `run` and a `load` with no `from` appear to share a cell. Their difference is listed from design, or
+  one is folded. Not read for this document.
+
 ### 6.7. A manual for someone building
 
 `README.md` teaches how the kernel was built. Nothing on `master` teaches how to use it. Owed: a manual with six
@@ -695,7 +714,9 @@ None of it is started before milestone 1 is done.
 2. **A session is recorded and run again.** A step is a function of the configuration, the input and the rows it
    read. Keep the inputs, and what each handler read from the store, and any session runs again exactly. A defect
    report is a file. `legacy` planned this as the deterministic flight recorder; here it needs no hook the kernel
-   does not already have, except a record of the reads.
+   does not already have, except a record of the reads. Open, and settled before it is built: whether a recording
+   holds what events and answers carried, and what is taken out before one leaves the machine it was made on. A
+   log today carries no payload (`Options.log`), and a recording that replays must.
 3. **The system says why.** The log already names what caused each handler, since when its work ran and what the
    step sent. A function over that log answers the questions an author asks: why this is running, why that result
    was dropped, what this ask is waiting for. Text first. An inspector is the same function drawn.
@@ -790,12 +811,23 @@ worth reading, and it is section 8's first item.
 | 237 | `defineNet` | Yes, with `stateIn` removed in the same change |
 | 238 | One `work` key, shorthand holds, key-less answers | Key-less answers, replacing the named form, and the hold with a function entry that `effect` becomes. Not the `work` key: [section 6.2](#62-work-has-one-shape-and-several-contracts) |
 | 239 | `given<T>()`, `InferShape`, `state.of`, aliases | `given<T>()` and `InferShape`, with the null-prototype defect fixed. No aliases, no second builder |
-| 240 | The handoff document | Yes |
+| 240 | The handoff document | Rewritten or closed. It describes 236 to 239 as the stack being built, and this document cuts them to replacements |
+
+Two that are merged, which reviews of this document asked about:
+
+- **227, the circle refused at compile time: kept.** It catches, in the editor, a read whose own handler changes
+  what it reads from. Measured by a full build just before and just after its merge, on the repository's
+  TypeScript 7: the exemplars' project went from 49,147 instantiations to 50,865, and its own type tests from
+  890,821 to 1,323,818, with the largest project's check time 0.30 s to 0.39 s. About 3,400 of its 4,745 lines are
+  cases. `graph/circle.ts` is frozen with the rest of `graph/`. Not measured on TypeScript 5.7.
+- **235, the router binding: parked and planned.** Pull requests 245 and 246, and step 10 of
+  [section 13](#13-sequence-and-gates).
 
 ## 12. What was decided
 
-Decision 1 is the owner's, taken 2026-12-10. The rest are what the four RFCs (pull requests 241 to 244) converged
-on the same day, none against, and are the owner's to confirm by merging this.
+Decisions 1 and 3 are the owner's, taken 2026-12-10. The rest are what the four RFCs (pull requests 241 to 244)
+converged on the same day. That agreement is not a review by anyone independent: the four were written by agents
+of one lineage. Each of 2, 4, 5, 6 and 7 is the owner's to take, and merging this does not take them.
 
 1. **The configuration is data.** It costs `awaits`, and makes a sequence of work a declaration.
    [Section 6.1](#61-the-configuration-is-data) has what the decision finds and what follows.
@@ -806,8 +838,10 @@ on the same day, none against, and are the owner's to confirm by merging this.
    data, an event, an ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set`
    or instance in any state's data, and its wire is JSON. It costs apack three dates and one error in data, twelve
    kinds of event with a date and four with a set, two answers, one arm of one type, and the hotkey's
-   `preventDefault`, which has no replacement yet. [Section 5.3](#53-data-is-values) has what comes before the
-   refusal is on.
+   `preventDefault`, which has no replacement yet. **Taken in two stages.** The rule is on in this package from
+   the second pull request, which costs apack nothing while it installs `legacy`. It is on for apack only once
+   the three items of [section 5.3](#53-data-is-values) are done and each date and set that changes is shown to
+   make no use of it worse. That second stage is where the decision may be looked at again, with the evidence.
 4. **State data may not hold itself.** A value may be reached twice, and a cycle is refused. It buys a draft that
    costs what it touches.
 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
@@ -825,7 +859,10 @@ not built: it suspends a function between two commits, which the configuration c
 
 ## 13. Sequence and gates
 
-The first three are pull requests, in this order.
+The first three are pull requests, in this order. **One gate is on every step: no real use gets worse.** An
+exemplar, or an apack file written against the change, is no longer and no harder to read than before, and where
+one is, the step stops and reports it. Step 2 is where this is most at risk: a field that held a `Date` holds a
+number, and an event that carried a `Set` carries a list.
 
 | | Builds | Its gate |
 |---|---|---|
@@ -836,7 +873,7 @@ The first three are pull requests, in this order.
 | 5 | The rest of [section 7](#7-milestone-3-locality), the draft after 2 | Each row a claim with a measurement in the check |
 | 6 | [6.4](#64-what-is-held-finished) | `open-files.ts` rewritten on it |
 | 7 | The runtime takes `calls`, after 1. Then [section 8](#8-the-dividend)'s first item for one system, after 3 | The package's options are unchanged. A race seeded in an exemplar is found, and replayed from what the failure gave. A run that was not complete says so |
-| 8 | apack moves, after 1 to 3, 6 and 7, with its measures written first | As the README has it |
+| 8 | apack moves, after 1 to 3, 6 and 7, with its measures written first, and after the key press of [section 6.1](#what-apack-holds-today) has a design. That design is apack's to write, in `@apackdev/sdk/fe`, and has no step here | As the README has it. The three items of 5.3 are done |
 | 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
 | 10 | The router binding, on the binding of 4, from pull request 246. After 1 to 3, so that it does not take from them | Its cases pass on a send that returns a promise and a binding that tracks fields. A real use of it is an exemplar or a case |
 | 11 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |

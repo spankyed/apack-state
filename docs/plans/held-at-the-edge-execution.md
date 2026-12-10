@@ -21,7 +21,9 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
   the case fail. Say in the pull request which mutant was tried. Never mutate the checkout itself.
 - **No backward compatibility.** Nothing is published. A removed form is removed everywhere in the same change:
   contract, reference, core, door, graph, models, conformance, type tests, exemplars, documents.
-- **A change of spelling may not make any exemplar longer.** If it does, stop and report it as a finding.
+- **No real use gets worse.** No change makes an exemplar longer or harder to read. This holds for every row, not
+  only a change of spelling: where a value changes kind, as a `Date` to a number in row 4, show the use before
+  and after in the pull request. If one is worse, stop and report it as a finding.
 - **Passing means `npm run check` passes**, all of it, on the branch. `node tools/docs-check.mjs` run by itself
   prints nothing and checks nothing.
 - **Never weaken a case, a deadline or a claim to get a pass.** A case that now seems wrong is a finding.
@@ -58,7 +60,8 @@ Stop, and report the question with what was found, when:
 
 1, 3, 5 and 9 touch different layers and can be written at once. 12 and 13 land before apack moves. Not in this
 plan: the workspace, the manual, the rest of section 8, the paper, and apack's move. Each needs a plan of its own
-once 1 to 8 are merged.
+once 1 to 8 are merged. Also not here, and owed before apack moves: a design for the key press that replaces
+`HotkeyEvent`'s `preventDefault`. It is apack's, in `@apackdev/sdk/fe`, and no row of this plan owns it.
 
 ## 0. Housekeeping
 
@@ -153,6 +156,7 @@ RFC 5.4. Appendix A.2 (the silent row). Small, and independent of everything els
 
 **Scope.** `package/`'s `system` reports a defect to the console when given no `onDefect`. The testing kit's
 system fails the test on a defect the test did not say it expects. A sink that throws is itself reported.
+`onFault` gets the same default: the package prints a fault when given no sink for one.
 
 **Must stay true.**
 
@@ -180,7 +184,8 @@ names the path refuses where it does not. The host makes what work threw plain, 
 before the kernel keeps it.
 
 **Not in scope.** `ReadonlyMap`, a draft that copies a `Map`, an `opaque()` wrapper: none is built. The draft's
-cost (row 10). Anything in apack.
+cost (row 10). Anything in apack: the rule is on for this package here, and for apack only later, once the three
+items of RFC 5.3 are done (decision 3, taken in two stages).
 
 **Must stay true.**
 
@@ -311,8 +316,9 @@ for 238 says yes. If it makes two ways to write a hold, report that before addin
 RFC 6.6, decision 5.
 
 **Scope.** A list of the door's forms, each naming the exemplar that uses it, checked as a step of
-`npm run check`. A form no exemplar declares fails. Exemplars are written for `follows`, `exit` and
-`invariants`, each something apack does today.
+`npm run check`. A form no exemplar declares fails. Each form's row names its cell in the grid of RFC 6.6 (when
+it exists, what it owes), and two forms in one cell either say how they differ or one goes. Exemplars are written
+for `follows`, `exit` and `invariants`, each something apack does today.
 
 **Must stay true.** The count is by declaration, read from the syntax tree, as appendix A.12 does. A search for
 the word is not a count: it found `run` 12 times where 2 are declared. The check derives the list of forms from
