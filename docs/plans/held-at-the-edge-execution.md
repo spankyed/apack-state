@@ -1,0 +1,387 @@
+# Held at the edge: execution plan
+
+For whoever implements [the RFC](../rfcs/held-at-the-edge-where-next.md) (pull request 244). It says what each
+pull request holds, what must stay true, where it goes wrong, and how a reviewer will know it is right. It does not
+say how to write the code. Where this plan and the RFC disagree, the RFC is right and this plan has a defect:
+stop and say so.
+
+Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
+
+## Rules for every pull request
+
+- **Read first:** `CLAUDE.md`, the RFC sections the pull request names, and `docs/design.md` for the form touched.
+- **Target `master`.** Never touch `legacy`. Start after pull request 244 is merged.
+- **One pull request does one row of the table below.** If the work needs something a later row owns, stop and
+  report. Do not widen the scope and do not add a form, an option or an export the row does not name.
+- **Order inside a pull request:** the claim (`tools/claims.mjs`), the failing case, the reference, then `core/`.
+  The reference stays readable: every lookup a scan, every change a copy.
+- **Both kernels agree.** A change to what a step gives is made in `reference/` and `core/` in the same pull
+  request, and the differential check passes.
+- **A case earns its mark by a mutant.** Copy the tree outside the checkout, break what the case claims, and see
+  the case fail. Say in the pull request which mutant was tried. Never mutate the checkout itself.
+- **No backward compatibility.** Nothing is published. A removed form is removed everywhere in the same change:
+  contract, reference, core, door, graph, models, conformance, type tests, exemplars, documents.
+- **A change of spelling may not make any exemplar longer.** If it does, stop and report it as a finding.
+- **Passing means `npm run check` passes**, all of it, on the branch. `node tools/docs-check.mjs` run by itself
+  prints nothing and checks nothing.
+- **Never weaken a case, a deadline or a claim to get a pass.** A case that now seems wrong is a finding.
+- **Each pull request's description lists:** what was run, what was read and not run, and what was not verified.
+
+## Stop and ask
+
+Stop, and report the question with what was found, when:
+
+- a row's "Unsure" item turns out to decide the design;
+- the reference and `core/` cannot be made to agree without changing a claim;
+- an exemplar cannot be written in the forms that remain;
+- a case outside the row's scope starts failing.
+
+## Sequence
+
+| # | Pull request | Needs | Layers touched |
+|---|---|---|---|
+| 0 | Housekeeping | 244 merged | none |
+| 1 | The store runs the step | 0 | `host/`, `runtime/`, `sim/`, `checks/real/`, `package/` |
+| 2 | The simulated store fails every way | 1 | `sim/`, `models/`, `checks/` |
+| 3 | A defect is loud | 0 | `package/` |
+| 4 | Values are plain | 1 | `contract/`, `reference/`, `core/`, `door/`, `host/` |
+| 5 | An answer is declared once | 0 | `door/`, `type-tests/`, `exemplars/` |
+| 6 | `awaits` and `onExit` go | 5 | every layer |
+| 7 | `effect` goes into `holds`, one constructor | 5 | `door/`, `exemplars/`, `docs/` |
+| 8 | The ledger of forms | 6, 7 | `tools/`, `exemplars/` |
+| 9 | The binding, a field at a time | 1 | `package/` |
+| 10 | A cost follows what is touched | 4 | `runtime/`, `door/`, `checks/` |
+| 11 | What is held, finished: design only | 8 | `docs/` |
+
+1, 3, 5 and 9 touch different layers and can be written at once. Not in this plan: the workspace, the manual,
+section 8, the paper, and apack's move. Each needs a plan of its own once 1 to 8 are merged.
+
+## 0. Housekeeping
+
+- Close pull requests 241, 242 and 243 with a link to 244. Leave 236 open and unmerged. Merge 240.
+- Pull requests 237, 238 and 239 are not merged as they are. Rows 5 and 7 take what is kept from them.
+- This is the owner's to do, or to tell an agent to do. It is listed so that row 1 does not start before it.
+
+## 1. The store runs the step
+
+RFC 5.1. Appendix A.1, A.2 (the commit rows), A.10.
+
+**Scope.** The store's port gains one member that runs a whole step and says how it ended: `committed` with its
+number, `aborted`, or `unknown`. Reading the last commit's number becomes a member that only reads. The host calls
+the new member once for each step and acts on what it gives. `Options.transact` keeps its name and now wraps the
+whole step, with each handler's unit nested inside. `checks/real/sqlite-store.mjs` and `sim/` implement the new
+port. `package/vue.ts` is not touched here.
+
+**Not in scope.** Replay or retry after `aborted`. Any change to `kernel.step`, the gate, or the contract. Faults
+in the simulated store (row 2).
+
+**Must stay true.**
+
+- A throw from any member of the store is `unknown`. The host trusts no member not to throw.
+- `aborted` and `unknown` both close the system: every open ask ends `lost`, exactly one defect names the step and
+  the store's reason, `onClose` says which kind, and no input is taken afterwards. They stay two kinds in the type.
+- After a step that did not commit, the configuration in memory is the one from before the step, and none of the
+  step's outputs (answers, publications, launched work, timers) has left.
+- A step begun by nothing that awaits it (work settling, a timer, a view, a peer) fails the same way. Nothing
+  reaches the process as an unhandled rejection.
+- Under `transact`, one step calls it once. A handler that throws takes back its own rows and not the rows of the
+  handlers before it in the same step.
+- A step that writes no rows still behaves as before: commit numbers are monotonic and the durability gate sees
+  the same sequence it sees today for a store that commits.
+
+**Pitfalls.**
+
+- The function in `host/index.ts` that takes turns has a `finally` and no `catch`. Fixing only the awaited path
+  leaves A.1 hanging. Write A.1 as a case first.
+- Do not close the system by throwing out of the turn. Use the gate's existing loss path (`into({ kind: 'lost' })`
+  in `host/index.ts`, `core/gate.ts`), so asks are ended by the kernel and not by the host by hand.
+- The kernel calls the unit once per handler today, and a handler that throws is a refusal or a defect, not a
+  failed commit. Keep those two apart: a handler's throw is still rolled back and reported as it is now.
+- `kept()` in `runtime/index.ts` counts a commit per handler. After this change it counts one per step. Check
+  every reader of that number.
+
+**Verify.**
+
+- A.1 and A.2's commit rows are cases under `checks/package/`, through `package/index.ts`, on SQLite and on the
+  simulated store, for each of: awaited `send`, `ask`, work settling, a timer. Each ends as the table in 5.1 says.
+- A.10 gives `begin, EV, INNER, commit` in that shape: one begin, one commit.
+- A case where the second handler of a step throws: the first handler's rows are kept or not exactly as the
+  kernel's result says, and the store agrees with the configuration.
+- New claims in `tools/claims.mjs`, each held by a case. `npm run claims:update` run.
+- Mutants tried: remove the catch on the unawaited path; treat `unknown` as `committed`; call `transact` per
+  handler. Each fails a case.
+
+**Unsure.**
+
+- Whether the gate's `lost` input, which takes "durable up to", fits `aborted` exactly, where the rows are known
+  to be the last step's. If it needs a new input kind, that is a kernel change: stop and ask.
+- What a `start` whose commit fails gives back. The RFC says "refused, and its handle says so". The handle's
+  present type was not read for this.
+- What `send`'s promise rejects with. The RFC says "a failure that says which". Its type is yours to propose.
+- elmdb's nesting and its two failures were read in `@elmdb/ears` 0.1.0 and not run. apack is not touched here,
+  so this does not block; do not claim it as tested.
+
+## 2. The simulated store fails every way
+
+RFC 5.2.
+
+**Scope.** `sim/`'s store can end a step each way the port allows, at each member: `aborted`, `unknown`, a throw
+before the commit, a throw after it, and a throw from the read. The models and schedules that run a host under
+every ordering take those as choices.
+
+**Must stay true.**
+
+- Every fault is a choice of the schedule, drawn from the seed, so a failing run replays from its seed.
+- With no fault chosen, every existing schedule gives exactly what it gives today.
+- The state space stays bounded: say in the pull request how many more schedules each model now runs.
+
+**Pitfalls.** A fault added as a random draw outside the schedule cannot be replayed. A model that got slower by
+an order of magnitude is a finding to report, not something to trim quietly.
+
+**Verify.** A model or schedule reaches row 1's failure paths with no hand-written case. Revert row 1's catch on a
+copy of the tree: the simulated host finds it.
+
+**Unsure.** Which models should take the fault. `models/` was not read for this plan.
+
+## 3. A defect is loud
+
+RFC 5.4. Appendix A.2 (the silent row). Small, and independent of everything else.
+
+**Scope.** `package/`'s `system` reports a defect to the console when given no `onDefect`. The testing kit's
+system fails the test on a defect the test did not say it expects. A sink that throws is itself reported.
+
+**Must stay true.**
+
+- The runtime layer still requires nothing of a platform: the console is reached only in `package/`.
+- A given `onDefect` is the only thing called. Nothing is printed beside it.
+- `send` keeps its meaning: it settles when the step has left, and does not reject because a handler threw.
+
+**Pitfalls.** Do not make `send` reject on a defect; that was proposed and withdrawn. Do not print in `runtime/`
+or `host/`, which the layer table forbids.
+
+**Verify.** A.2's silent row prints. A test in the kit with an unexpected defect fails, and with an expected one
+passes. A sink that throws produces a report. `npm run package:smoke` passes.
+
+**Unsure.** How a test says it expects a defect. `defectGuard` exists in the testing kit; whether to keep its
+name is yours to propose. What is printed (fields, order) is not specified.
+
+## 4. Values are plain
+
+RFC 5.3, decisions 3 and 4. Appendix A.6, A.11, and A.2 (the `Map` row).
+
+**Scope.** A value kept by the kernel is plain data: nothing, a truth, a number, text, a list, and an object of
+these. A `Map`, a `Set`, a `Date`, bytes, an `Error`, a function, an instance of a class and a cycle are refused,
+in a state's data, an event, an ask's args and an answer. The types refuse where a type says, and a defect that
+names the path refuses where it does not. The host makes what work threw plain, `{ name, message, stack? }`,
+before the kernel keeps it.
+
+**Not in scope.** `ReadonlyMap`, a draft that copies a `Map`, an `opaque()` wrapper: none is built. The draft's
+cost (row 10). Anything in apack.
+
+**Must stay true.**
+
+- The pass that freezes is the pass that refuses. There is no second walk, and a value already frozen by the
+  kernel is not walked again. The costs in `core/README.md` still hold.
+- A value reached twice is allowed and stays shared. Only a value that holds itself is refused.
+- A refused value means the step is not kept: same outcome as a handler that throws.
+- The reference and `core/` refuse the same values with the same path. A conformance case holds it for both.
+- A piece of work that throws an `Error` is still an ordinary failed outcome, never a defect.
+
+**Pitfalls.**
+
+- Checking the prototype only at the top level. The refusal names the path to a nested value.
+- An object made with `Object.create(null)`. Pull request 239 had a defect here. Decide once whether it is plain,
+  say so in the contract, and hold it with a case on both kernels.
+- Refusing by `instanceof`. A value from another realm (a window's `Date`) fails `instanceof`. Use a test that
+  does not depend on the realm.
+- Forgetting the three other places a value enters: an event, an ask's args, an answer. And a work's result.
+- An exemplar or a case that uses a `Date` or a `Map` today. Convert it in the same change; do not exempt it.
+
+**Verify.**
+
+- A.6 and A.11 are refused with a defect naming the path. A.2's `Map` row cannot be written.
+- A type test for each refused kind beside one that compiles, with the error read once by removing the mark.
+- A conformance case for each refused kind and for a cycle, and one showing a shared value is kept.
+- The work-error case: a work that throws `new Error('x')` gives a failed outcome whose error is plain.
+- Mutants tried: skip the refusal for nested values; treat a cycle as shared; drop the error normalisation.
+
+**Unsure.**
+
+- Exactly what "plain" is at the edges: `undefined` as a field's value, a `bigint`, a symbol key, a sparse list,
+  `NaN` and `-0`. Follow what `core/value.ts` does today for each, change nothing that is not in the list of
+  refused kinds above, and list in the pull request what each does.
+- Whether the types can refuse a field typed `Map` or `Date` cleanly at the door. This was not tried. If the error
+  it gives is poor, report it rather than adding type machinery.
+- Where events and ask args are frozen today. The RFC's census read `reference/`; `core/` was not read for it.
+
+## 5. An answer is declared once
+
+RFC 6.3 (the `answers` row), and what is kept of pull request 238.
+
+**Scope.** In a two-phase answer, `done` becomes optional: without it the answer is what the work gave, and a
+failure answers `failed`. The answer no longer writes its ask's name twice: the key-less form replaces
+`answer('NAME', {...})`. Every exemplar and type test moves to it.
+
+**Not in scope.** Pull request 238's single `work` key and its `cancel` flag. `awaits` (row 6).
+
+**Must stay true.** The contract a two-phase answer has today is unchanged: an asker is owed, and leaving the
+state while it is in flight is a defect that tells the asker `abandoned`. Inference from `prepare` to `work` to
+`done` holds with no annotation in the exemplars.
+
+**Pitfalls.** Keeping the named form "for now". It is removed in this change. A shorter form that gives a worse
+compiler error is not an improvement: compare the error for a wrong `done` before and after.
+
+**Verify.** `exemplars/saving.ts` and the others compile with no named answer left. A type test shows a wrong
+ask name, a wrong `prepare` result and a wrong `done` argument each fail where expected. No exemplar got longer.
+
+**Unsure.** Whether inference holds without the builder. The RFC says this was not tried. If it does not, keep
+the builder and say in one line why.
+
+## 6. `awaits` and `onExit` go
+
+RFC 6.1, decision 1. The largest row. Read 6.1 whole before starting, including its census table.
+
+**Scope.** `awaits` leaves the contract, both kernels, the door, the models, the graph analyser, `conformance/`
+(`awaits.ts`) and the type tests. `onExit` leaves the contract. `forward` stays, kept as data: where to, the ask's
+name and its args. What a piece of work was given goes into its entry in the configuration, in the same pass that
+removes the entry's `awaits`.
+
+**Must stay true.**
+
+- After this change the configuration holds no function made at run time. The only functions reachable from it
+  are a definition's own, read by name. A check walks a configuration after a varied run and finds none.
+- Every guarantee `conformance/awaits.ts` held that still means something is held by a case on the two-phase
+  answer or on `forward`. List each old case and where it went, or why it no longer applies.
+- `forward` behaves as it does today for an asker: same answers, same failures, same cancellation.
+- The graph analyser reads declared tables. Its reader that follows a function's returns is deleted, not adapted.
+
+**Pitfalls.**
+
+- Leaving `Awaits` as an internal type that `forward` still builds. `forward`'s entry says it is a forward and
+  carries data; it does not carry the contract's functions.
+- Adding the work's input to the entry in a second pass. The reference and the models are changed once.
+- Deleting cases to make the suite pass. Each removed `// holds:` mark reopens a claim; the claim is then either
+  re-held or removed from `tools/claims.mjs` with the reason in the pull request.
+- A sequence of two pieces of work. Declared phases are not built. If an exemplar needs one, stop and report.
+
+**Verify.**
+
+- `grep -r awaits` over the source finds nothing but history in `docs/`.
+- The walk for functions in a configuration is a case, and a mutant that stores a closure in an entry fails it.
+- The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
+- One apack file is written in the declared form (see Unsure) and no real use in it is longer than today.
+
+**Unsure.**
+
+- **Where the rewritten apack file lives.** apack installs `legacy`, so the file cannot be changed in apack.
+  My reading: an exemplar in `exemplars/` that transcribes one apack file with `async` answers, naming its
+  source and commit. `packages/default-setup/src/features/library/be/system.ts` is a candidate: it has ten such
+  answers and the callback helper. Confirm the choice with the owner before writing it.
+- How `forward`'s entry is spelled. 6.1's table says what it holds, not its type.
+- Whether anything in `sim/` or the models depends on `onExit`. Not read.
+
+## 7. `effect` goes into `holds`, and one constructor
+
+RFC 6.3, decision 5, and what is kept of pull requests 237 and 239.
+
+**Scope.** `effect` is removed. `flow-runs.ts`, the one exemplar that uses it, becomes a hold. A net is declared
+once and gives the constructor (`defineNet`), and `stateIn` is removed. `given<T>()` and `InferShape` are kept
+from 239, with its null-prototype defect fixed. The log says `entered` where the door says `entered`.
+
+**Not in scope.** `state.of`, the aliases of 239, a second builder. A hold's `update` or `use` (row 11).
+
+**Must stay true.** A hold's `acquire` is given `report` and no `tell`. An effect that told a peer becomes a hold
+that reports to an `internal` handler, which tells. Nothing an effect could do is lost, and nothing is added to
+what `acquire` is given.
+
+**Pitfalls.** Giving `acquire` a `tell` to make the conversion shorter. Keeping `effect` as an alias.
+
+**Verify.** `flow-runs.ts` behaves as before under its existing cases. No exemplar uses `stateIn` or `effect`.
+Type tests for `defineNet` cover a wrong peer name and a wrong ask.
+
+**Unsure.** Whether pull request 238's hold with a function entry is wanted as the short form. The RFC's table
+for 238 says yes. If it makes two ways to write a hold, report that before adding it.
+
+## 8. The ledger of forms
+
+RFC 6.6, decision 5.
+
+**Scope.** A list of the door's forms, each naming the exemplar that uses it, checked as a step of
+`npm run check`. A form no exemplar declares fails. Exemplars are written for `follows`, `exit` and
+`invariants`, each something apack does today.
+
+**Must stay true.** The count is by declaration, read from the syntax tree, as appendix A.12 does. A search for
+the word is not a count: it found `run` 12 times where 2 are declared. The check derives the list of forms from
+the door's own types, so a form added to the door without a row fails.
+
+**Pitfalls.** A hand-written list of forms that can drift from the door. An exemplar invented to satisfy the
+check that apack does not do: that form is removed instead.
+
+**Verify.** Remove an exemplar's use of a form on a copy: the check fails and names the form. Add a key to the
+door's definition type on a copy: the check fails.
+
+**Unsure.** Whether apack really uses `exit` and `invariants` enough to earn exemplars. If no real use is found
+in apack at `1b6afd4107`, report it; the owner decides between an exemplar and removal.
+
+## 9. The binding, a field at a time
+
+RFC 7 (the binding row and the two bullets after the table). Appendix A.3. `package/` only.
+
+**Scope.** `package/vue.ts` tracks the fields of a state's data separately, so a change to `data.b` does not
+re-run what read only `data.a`. `Bound.send` returns the promise `System.send` gives. `useRouteSync` waits on
+that promise, or refuses a host that commits later.
+
+**Must stay true.** `useState`'s surface is unchanged. Fields are compared by identity, which the kernel's
+sharing makes exact. A field read for the first time after a publication sees the current value. Nothing is
+leaked when a component is unmounted.
+
+**Pitfalls.** Deep reactivity: only the top-level fields of `data` are tracked apart, unless measurement says
+otherwise. Tracking `at`, pending work and armed timers must still work. `legacy`'s `src/mirror.ts` did this and
+may be read.
+
+**Verify.** A.3 gives no needless run, for a `watchEffect` and for a `computed`. A case where `Bound.send`'s
+commit fails (row 1) reaches the caller. The router's existing cases pass.
+
+**Unsure.** What `useRouteSync` should do on a host that commits later: wait, or refuse at registration. The RFC
+allows either. Propose one and say why.
+
+## 10. A cost follows what is touched
+
+RFC 7. Appendix A.4, A.5. After row 4, because the draft relies on values having no cycle.
+
+**Scope.** Three costs become claims with a measurement in the check: a changed address is matched by its own
+depth and not against every root ever started; `both` checks the peers a state names and not every name ever
+listed; a nested edit by draft costs what it touched.
+
+**Must stay true.**
+
+- Each measurement grows what the update does not touch and holds the update fixed, and fails on the shape of the
+  growth, not on a time. It counts operations or compares two sizes on the same run.
+- The draft agrees with a plain model of what a draft means, on values drawn from a seed, including a value
+  reached twice.
+- The reference is not changed for speed.
+
+**Pitfalls.** A check that compares against a recorded duration: it will fail on a busy machine. An index that
+is not cleaned up when a root stops. Changing the draft before the model of it exists.
+
+**Verify.** A.4 at 100 and at 10,000 stopped roots costs the same within the check's tolerance. A.5 the same at
+100 and 100,000 untouched objects. A program that starts a child beside many others covers `both`, which A.4
+does not reach.
+
+**Unsure.** The host's queues and the watermark's scan were not measured. Measure them and report; change them
+only if the measurement says so. How the check should bound noise is yours to propose.
+
+## 11. What is held, finished: design only
+
+RFC 6.4.
+
+**Scope.** A design note under `docs/`, and `exemplars/open-files.ts` written against it as a sketch that need
+not compile yet. No code in the layers. It answers: how `update` is ordered and cancelled, what `use` gives and
+when it rejects, when `release` runs while something still borrows the value, and what each looks like in the
+configuration (the value itself never is).
+
+**Why design only.** The semantics in 6.4 are pull request 242's and nothing holds them yet. The RFC lists them
+as not written against an exemplar. Implementing them before they are reviewed would be guessing.
+
+**Verify.** The note states each rule as a claim that a case could hold, and names the case. The owner reviews
+it before any implementation is planned.
