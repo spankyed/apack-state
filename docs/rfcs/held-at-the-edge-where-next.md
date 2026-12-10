@@ -417,21 +417,27 @@ was not run here:
   2^21 or more sooner than hand JavaScript a rounded number. A wait
   syncs, so it never answers `not_yet`, and the rule matters only where the read that does not sync is used. A
   recovery can still lose commits after the last durable one, and that comes back as `lost`.
-- **A wait may later answer how far the store is durable**, proposed for elmdb and not built. It would save the
-  extra round, and is taken when it ships. The number it gives must be of the epoch of the sequence asked for.
+- **A wait will answer how far the store is durable**, as `{ state: 'durable', durableSeq }` or
+  `{ state: 'lost' }`, with the number kept to the epoch of the sequence asked for. Its author has it next on
+  elmdb's version 3 branch. It is not built. It saves the extra round, and is taken when it ships.
 
 What gates the second of the two steps:
 
 - **apack is not on elmdb's version 3.** The release it installs has `durable()` with no sequence number and no
-  `waitDurable`. The step waits on that move, which nothing has scheduled.
+  `waitDurable`. Its author reports that a release apack can install is cut only from elmdb's main branch, so
+  the step waits on version 3 reaching it.
 - **A limit of the bounds: a write can block the thread that runs the timers.** hardwood has no threads. A
   commit that takes the journal past a bound runs a checkpoint in that same write, on the calling thread, after
   the commit is made (`Db::committed_by_this_thread`, `crates/hardwood/src/lib.rs`), and a checkpoint syncs.
-  elmdb's `transact` is synchronous, so in apack that thread is JavaScript's. With a sync hung, such a step does
-  not return, and a blocked thread runs no timer: neither time bound fires. The bounds do not cover this and
-  say so. A checkpoint that is refused does not block: the write answers with its commit. The write cannot be
-  refused today. Which bound elmdb sets, and how often a step would reach it, is elmdb's to say, and changes how
-  often this happens and not whether.
+  elmdb's `transact` is synchronous: it hands the commit to its owner thread (`elmdb-hw-owner`) and waits for the
+  answer with no time limit, so in apack both that thread and JavaScript's stop. With a sync hung, such a step
+  does not return, and a blocked thread runs no timer: neither time bound fires. The bounds do not cover this
+  and say so. A checkpoint that is refused does not block: the write answers with its commit. The write cannot
+  be refused today, and neither engine says how near the journal is to its bound. Work that settles and timers
+  that expire still commit after asks from outside are refused, so the package cannot keep clear of it. Two ways
+  to close it later, both elmdb's author's: elmdb refuses a commit with an error once a sync is past a time,
+  which needs nothing of hardwood and leaves the time before it; or hardwood moves the forced checkpoint off the
+  commit, which closes that too. Neither is in this document's steps.
 - **What a sync costs on apack's store.** hardwood's sync on macOS is the full one (`F_FULLFSYNC`). A reading
   elsewhere gave a median near three milliseconds, so that is what an idle step with an output waits. It is one
   machine and not apack's store. The step takes its own reading there, the worst cases with the median.

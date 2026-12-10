@@ -538,7 +538,8 @@ RFC 5.5, second half. Do not start until both gates below are met.
 
 **Gates.**
 
-1. apack is on elmdb's version 3. The release apack installs today has `durable()` with no sequence number and no
+1. apack is on elmdb's version 3, which needs a release cut from elmdb's main branch once version 3 is merged
+   there. The release apack installs today has `durable()` with no sequence number and no
    `waitDurable`. Read `admin.waitDurable` and `admin.durable` in the installed type definitions before writing
    against them: on `feat/elmdb-v3` they are `waitDurable(seq): Promise<'durable' | 'lost'>` and
    `durable(seq): 'durable' | 'not_yet' | 'lost'`.
@@ -586,7 +587,8 @@ volatile store in one line.
 - Asking for a sync for every held step, which is a sync for each commit under load. One at a time, and again
   only if more is held when it ends.
 - Raising the watermark to the last commit at the time the wait **resolves**. It is the `seq` the wait was
-  **asked for**, until elmdb's wait answers how far it is durable.
+  **asked for**. When elmdb's wait answers `{ state, durableSeq }`, read the installed type first and take the
+  number it gives, which is of the asked sequence's epoch.
 - Reporting a loss when the engine answers `not_yet` for a commit it called durable before. hardwood's author
   reports that the commit is on disk, and names `crates/kernel/tests/epochs.rs`. Read that test before relying
   on it.
@@ -607,8 +609,10 @@ often a step would reach it: see the limit below.
 
 **A limit to state, not to fix.** hardwood runs a checkpoint, which syncs, inside the write that takes its journal
 past a bound, on the calling thread (`Db::committed_by_this_thread`, `crates/hardwood/src/lib.rs` in
-`spankyed/hardwood`). elmdb's `transact` is synchronous, so that is the JavaScript thread. With a sync hung, such
-a step does not return and no timer runs, so neither time bound fires. Write the bounds now and state this beside
+`spankyed/hardwood`). elmdb's `transact` is synchronous and waits on its owner thread with no time limit, so the
+JavaScript thread stops too. With a sync hung, such a step does not return and no timer runs, so neither time
+bound fires. Nothing says how near the journal is to its bound, and work that settles still commits after asks
+are refused, so the package cannot keep clear of it. Write the bounds now and state this beside
 them as what they do not cover. Do not add a watchdog thread or a worker to reach it: the write cannot be refused
 today, and whether it should be is a request for hardwood.
 
