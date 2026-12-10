@@ -43,7 +43,9 @@ export const sqliteStore = ({ checkpointAfter = 5 } = {}) => {
         wrote = true
       }
       try {
+        let tainted
         run((inner) => {
+          if (tainted !== undefined) throw tainted.why
           const was = wrote
           db.exec('SAVEPOINT handler')
           try {
@@ -51,11 +53,21 @@ export const sqliteStore = ({ checkpointAfter = 5 } = {}) => {
             db.exec('RELEASE handler')
             return gave
           } catch (error) {
-            db.exec('ROLLBACK TO handler; RELEASE handler')
-            wrote = was
+            try {
+              db.exec('ROLLBACK TO handler; RELEASE handler')
+              wrote = was
+            } catch (rollbackError) {
+              tainted ??= { why: rollbackError }
+              throw rollbackError
+            }
             throw error
           }
         })
+        if (tainted !== undefined) {
+          db.exec('ROLLBACK')
+          open = false
+          return { kind: 'unknown', why: tainted.why }
+        }
         if (fault?.when === 'before') {
           db.exec('ROLLBACK')
           open = false

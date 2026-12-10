@@ -420,6 +420,8 @@ const mayStart = (def: unknown, rest: string): boolean => {
 /**
  * A store for a system given none, or given `transact`: one outer call of `transact` wraps each step, with each
  * handler nested inside it, counting one commit per step that ran at least one handler and durable as it returns.
+ * If a handler throws and its nested `transact` fails to roll back (throwing a different error), the outer call is
+ * aborted rather than committed and the step ends `unknown`.
  */
 const kept = (transact: Unit): Store => {
   let commit = 0
@@ -427,15 +429,33 @@ const kept = (transact: Unit): Store => {
     watermark: false,
     step: (run) => {
       let ran = false
+      let tainted: { readonly why: unknown } | undefined
       try {
         transact(() => {
           run((inner) => {
+            if (tainted !== undefined) throw tainted.why
             ran = true
-            return transact(inner)
+            let innerThrew: { readonly error: unknown } | undefined
+            try {
+              return transact(() => {
+                try {
+                  return inner()
+                } catch (error) {
+                  innerThrew = { error }
+                  throw error
+                }
+              })
+            } catch (error) {
+              if (innerThrew !== undefined && !Object.is(error, innerThrew.error)) {
+                tainted ??= { why: error }
+              }
+              throw error
+            }
           })
+          if (tainted !== undefined) throw tainted.why
         })
       } catch (why) {
-        return { kind: 'unknown', why }
+        return { kind: 'unknown', why: tainted !== undefined ? tainted.why : why }
       }
       if (ran) commit += 1
       return { kind: 'committed', commit }

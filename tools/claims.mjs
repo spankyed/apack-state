@@ -1281,7 +1281,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.transact-wraps-step',
-    says: 'Under `Options.transact`, one outer call of `transact` wraps each whole step and each handler runs in a nested call inside it, counting one commit per committed step that ran a handler. A handler that throws rolls back its own nested unit while leaving earlier handlers of the same step intact, matching the kernel’s configuration.',
+    says: 'Under `Options.transact`, one outer call of `transact` wraps each whole step and each handler runs in a nested call inside it, counting one commit per committed step that ran a handler. A handler that throws rolls back its own nested unit while leaving earlier handlers of the same step intact, matching the kernel’s configuration; where that nested rollback itself throws, the outer call is not committed and the step ends `unknown` rather than as a handler cleanly refused.',
     from: 'held-at-the-edge RFC §5.1',
     needs: { ...PACKAGE, real: 5 },
   },

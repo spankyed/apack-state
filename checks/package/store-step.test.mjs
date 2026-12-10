@@ -534,3 +534,87 @@ test('nested transact rolls back a throwing second handler while keeping the fir
   equal(rows.get('b'), undefined, 'second handler row rolled back in store')
   equal(defects.length, 1)
 })
+
+// holds: package.transact-wraps-step
+test('nested transact whose rollback throws does not commit the outer unit and ends the step unknown', async (t) => {
+  const rollbackErr = new Error('savepoint rollback failed')
+  let failNextNestedRollback = false
+  let depth = 0
+  let outerCommits = 0
+  let outerAborts = 0
+  let rows = new Map()
+  const transact = (run) => {
+    const snap = new Map(rows)
+    depth += 1
+    try {
+      const gave = run()
+      if (depth === 1) outerCommits += 1
+      return gave
+    } catch (error) {
+      if (depth > 1 && failNextNestedRollback) {
+        failNextNestedRollback = false
+        // Rows from the failed handler remain in the live store because undo failed
+        throw rollbackErr
+      }
+      if (depth === 1) outerAborts += 1
+      rows = snap
+      throw error
+    } finally {
+      depth -= 1
+    }
+  }
+  const defects = []
+  const closed = []
+  const sys = system({ transact, clock: manualClock(), onDefect: (d) => void defects.push(d) })
+  t.after(() => sys.close())
+  sys.onClose((why) => void closed.push(why))
+
+  let afterTaintRan = 0
+  const s = sys.start(
+    's',
+    state()({
+      data: { a: 0, after: 0 },
+      on: {
+        GO: (_e, { raise }) => {
+          rows.set('a', 1)
+          raise({ type: 'FAIL' })
+          raise({ type: 'AFTER' })
+          return { data: { a: 1 } }
+        },
+      },
+      internal: {
+        FAIL: () => {
+          rows.set('leaked', 99)
+          throw new Error('handler failed')
+        },
+        AFTER: () => {
+          afterTaintRan += 1
+          return { data: { after: 1 } }
+        },
+      },
+    }),
+  )
+  await sys.settled()
+  const commitsBefore = outerCommits
+  failNextNestedRollback = true
+
+  await rejects(
+    () => sys.send(s, { type: 'GO' }),
+    (err) => {
+      ok(err instanceof CommitFailed, 'send rejects with CommitFailed')
+      equal(err.kind, 'unknown', 'step ends unknown, never as a clean handler refusal')
+      equal(err.cause, rollbackErr, 'cause is the rollback error')
+      return true
+    },
+  )
+  equal(outerCommits, commitsBefore, 'outer transact must NOT commit when nested rollback throws')
+  equal(outerAborts, 1, 'outer transact is aborted')
+  equal(afterTaintRan, 0, 'no later handler in the same step runs on the tainted transaction')
+  equal(sys.closed(), true, 'system closes')
+  equal(sys.read(s)?.data, { a: 0, after: 0 }, 'configuration stays at before-step')
+  equal(defects.length, 1, 'exactly one defect reported for the unknown step')
+  ok(defects[0].message.includes('unknown'))
+  ok(defects[0].message.includes('savepoint rollback failed'))
+  equal(closed.length, 1)
+  ok(closed[0].startsWith('unknown: '))
+})
