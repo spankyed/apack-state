@@ -937,9 +937,9 @@ reworded, and `handle.is-an-address` stays true and held.
   the click reaches nothing. This is the case a binding that forgets the run when shown nothing fails.
 - A component never shown a run at its address sends by place.
 - `system.shown` gives `undefined` where nothing is shown, and a `ShownRun` that reaches only that run where one is. A
-  `ShownRun` built by hand for an address nothing was ever started at is the defect it is today. - A source that moves
-  from one address to another, in the binding: the next send names the new address's run. - An event whose `run` is
-  `NaN`, a negative number or text reaches nothing, in both kernels alike.
+  `ShownRun` built by hand for an address nothing was ever started at is the defect it is today.
+- A source that moves from one address to another, in the binding: the next send names the new address's run.
+- An event whose `run` is `NaN`, a negative number or text reaches nothing, in both kernels alike.
 - A handle from `start` and one from `at` reach whoever is there, before and after a stop and a start.
 
 **Mutants** the cases must kill: compare nothing; give a moved state a new run; let `Bound.send` send by place; let it
