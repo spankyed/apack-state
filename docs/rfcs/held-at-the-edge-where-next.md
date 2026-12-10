@@ -1055,8 +1055,10 @@ not built: it suspends a function between two commits, which the configuration c
 
 The first three go in this order, and the execution plan cuts them into eight pull requests. **One gate is on every
 step: no real use gets worse.** An exemplar, or an apack file written against the change, is no longer and no harder
-to read than before, and where one is, the step stops and reports it. Step 2 is where this is most at risk: a field
-that held a `Date` holds a number, and an event that carried a `Set` carries a list.
+to read than before, and where one is, the step stops and reports it. The plan adds one feature before step 1, an
+import on SQLite through the public package and the Vue binding, that every step after it keeps passing: it is the one
+place the package, a real store and the binding meet before the workspace of step 9. Step 2 is where this is most at
+risk: a field that held a `Date` holds a number, and an event that carried a `Set` carries a list.
 
 | | Builds | Its gate |
 |---|---|---|

@@ -47,7 +47,8 @@ Stop, and report the question with what was found, when:
 | # | Pull request | Needs | Layers touched |
 |---|---|---|---|
 | 0 | Housekeeping | 244 merged | none |
-| 1 | The store runs the step | 0 | `host/`, `runtime/`, `sim/`, `checks/real/`, `checks/package/`, `package/`, `tools/` |
+| 0a | One feature, run whole | 0 | none: `checks/real/import/` |
+| 1 | The store runs the step | 0a | `host/`, `runtime/`, `sim/`, `checks/real/`, `checks/package/`, `package/`, `tools/` |
 | 2 | The simulated ports fail every way | 1 | `sim/`, `models/`, `checks/` |
 | 3 | A defect is loud | 0 | `package/` |
 | 4 | Values are plain | 1 | `contract/`, `reference/`, `core/`, `door/`, `host/`, `type-tests/`, `conformance/`, `exemplars/` |
@@ -67,7 +68,8 @@ Stop, and report the question with what was found, when:
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
 
-1, 3 and 5 need only row 0 and can be written at once. 1 and 3 both touch `package/`, so the second to merge
+0a is first. 3 and 5 need only row 0 and can be written beside it, and 1 follows it. Whatever merges after 0a
+keeps its feature passing. 1 and 3 both touch `package/`, so the second to merge
 rebases. 9 is written after 1 is merged. 15 and 16 are taken straight after 1. 12, 13, 15 and 16 land before apack
 moves.
 
@@ -94,6 +96,7 @@ section 8, the paper, and apack's move. Three more are owed before apack moves a
 | 11 | 15 |
 | 12 | 16 |
 | 8, 9, 13 | none: apack's move, the workspace and manual, the paper |
+| none | 0a: one feature run whole, kept passing by every row after it |
 
 ## 0. Housekeeping
 
@@ -102,6 +105,50 @@ section 8, the paper, and apack's move. Three more are owed before apack moves a
 - Merge 245, which takes the router binding off `master`. 246 stays a draft until row 14.
 - Pull requests 237, 238 and 239 are not merged as they are. Rows 5 and 7 take what is kept from them.
 - This is the owner's to do, or to tell an agent to do. It is listed so that row 1 does not start before it.
+
+## 0a. One feature, run whole
+
+No RFC section: an outside review asked for it, and RFC section 13 names it. It gates nothing in the RFC and
+replaces nothing: the workspace still gates the paper (decision 6), and apack's adapter keeps its own cases.
+
+**Why.** No row below runs the public package, a real store and the Vue binding together as one feature. An
+exemplar cannot: `exemplars/` sees only the contract, the door and the conformance cases. So a change could pass
+every row and still be awkward end to end, and that would first show at apack's move. This feature is the early
+reader of each change.
+
+**Scope.** One small feature, importing a document, under `checks/real/import/`:
+
+- `feature.ts`, the definition, written through `package/index.ts` alone, as an application would write it. It is
+  compiled, so the compiler checks it against the package.
+- `import.test.mjs`, which runs it on `checks/real/sqlite-store.mjs`, a real clock and real promises, and reads
+  it through `package/vue.ts` as `checks/package/package.test.mjs` does.
+
+It is written in the forms on `master` today. The work is a real `async` function that reads a file the test
+wrote. Nothing in it is scheduled by the test.
+
+**Must stay true.** Four behaviours, each a case:
+
+- An import of a document succeeds: its ask ends `done`, its row is in SQLite, and the answer leaves only once
+  the store has said the commit is durable.
+- An import whose document's revision changed while the work ran is refused: the ask ends as a refusal that
+  names the revision, and no row is written.
+- A completion that lands after the state that owned the work was left changes nothing: no row, no output, no
+  defect.
+- A Vue reader shows the accepted document, and is not run again by a step that did not change it.
+
+**Not in scope.** A surfaced failed commit: that is row 1's, which adds the case here. A second feature. A
+router. Anything in a layer: this row changes no layer's source.
+
+**The rule it adds to every later row.** It is on the tree, so `npm run check` fails until it compiles and
+passes. A row that changes a form it uses rewrites it in the same pull request and shows `feature.ts` before and
+after in the description, under "no real use gets worse". If it got longer or harder to read, stop and report.
+
+**Verify.** The four cases pass on both kernels. Mutants tried: write the row before the revision is compared;
+let a late completion through; answer before the store says durable. Each fails a case.
+
+**Unsure.** Whether `tools/layers.mjs` takes a compiled project under `checks/`, which it lists as holding no
+layer. If it does not, stop and report: do not move the feature into a layer, and do not leave it unchecked by
+the compiler.
 
 ## 1. The store runs the step
 
@@ -165,6 +212,8 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 - A.1 and A.2's commit rows are cases under `checks/package/`, through `package/index.ts`, on SQLite and on the
   simulated store, for each of: awaited `send`, `ask`, a `start`, work settling, a timer, a view and a peer. Each ends
   as the table in 5.1 says.
+- Row 0a's feature gains its fifth case: a commit that SQLite refuses during an import closes the system, the
+  ask ends `unconfirmed`, and the Vue reader shows that the system closed and why.
 - A.10 gives `begin, begin, EV, commit, begin, INNER, commit, commit`: one outer pair around the step, and a
   nested pair around each handler. Today it gives two pairs side by side.
 - Pull request 243's cases 1.1 to 1.3 pass on both kernels. Read them in 243: RFC section 13 makes them part of
@@ -709,6 +758,8 @@ defect naming the bound, and past the hard one the gate closes.
 - `sim/`'s store knows: the step that would be written on top ends `lost`, so the gate closes as a loss and asks
   end `lost`. A case of this row's own asserts that.
 - Under any schedule of syncs, the outputs are the sequence a store durable on return gives.
+- `checks/real/sqlite-store.mjs` checkpoints when the host asks, and no longer on a timer of its own. Row 0a's
+  feature passes on it, so the ask is exercised on a real store before apack's adapter exists.
 - No test or exemplar that uses the `transact` shortcut today gains a line by this change.
 
 **Pitfalls.**
