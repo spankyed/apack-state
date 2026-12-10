@@ -430,8 +430,23 @@ A search finds nothing in a window that reads either as a date, which would be w
 **5. The types cannot say what an action gives.** The 128 places are the results, contexts and payloads of a
 flow's steps, the props of a message's blocks, and a query's result. What an action returns is kept in the brain's
 data as `unknown`, and an action may return a `Date` or bytes. If such a value is refused, that is a defect when
-the flow runs and not when it compiles. Counting these needs the values and not the types: the suites run with a
-walk over each state's data after each step.
+the flow runs and not when it compiles. Counting these needs the values and not the types.
+
+So the values were counted too ([appendix A.9](#a9-what-apacks-states-held-while-its-suites-ran)). Both unit pools
+were run with a walk in the kernel over every event, every ask's args, every answer and, after each thing handled,
+the data of every running state. Across 16,870 things handled, the walk found what the types said and nothing
+under an `unknown`:
+
+| Found | Where |
+|---|---|
+| A function in an event a state raises for itself | 29 places: the terminal, the host's packs, the library and commit, the same events the types named |
+| A `Date` | The code feature's `externalModificationTime` in data, and `modifiedAt` and a `timestamp` in three events |
+| An `Error` | The brain's `startError` in data, and one failure of a piece of work, which the kernel itself carries |
+| A function in a state's data | One, `reply`, in a pack that exists only as a test's fixture |
+| A `Map`, a `Set`, an instance of a class, bytes, a number that is not finite | None |
+
+No step result, context, payload or query result held anything that is not plain. That is as wide as the unit
+pools are: they run few real actions, and the half that runs flows from end to end was not run.
 
 What the move costs apack, counted: 124 of its 205 `answers` handlers return a promise, in 11 files (commit 51,
 pull requests 25, the library 10, the explorer 9, the terminal 9, the host's packs 9, the database 6, and four
@@ -692,8 +707,8 @@ Each with what I would choose and what it costs.
    instance in any state's data, its wire is JSON so whatever crosses is plain already, and a `Date` can be changed
    in place as a `Map` can. It costs apack three dates and one error in data, twelve kinds of event with a date and
    four with a set, two answers, and one arm of one type: a time becomes a number and a set of names a list. It
-   saves building the second half of [5.3](#53-data-is-values). What the count could not settle is the 128 places
-   typed `unknown`, where what an action returns is kept: that is a count of values, not yet made.
+   saves building the second half of [5.3](#53-data-is-values). The 128 places typed `unknown` held nothing but
+   plain data while both unit pools ran. What an action returns in a real flow is still the place to look first.
 4. **May state data hold itself?** I would say no: a value may be reached twice, and a cycle is refused. It buys a
    draft that costs what it touches. Saying yes keeps the walk and the 100 ms.
 5. **Is a form with no exemplar removed?** Yes, by a check. It costs writing three exemplars that are probably owed
@@ -729,7 +744,9 @@ Steps 1, 2 and 4 touch different layers and can be built by different people at 
 
 - the two programs of appendix A.7 and A.8, over the projects of the pack the app ships, the host, the SDK, the
   renderer and the server. Every definition is in the first two. Tests and the templates a new pack starts from
-  are left out.
+  are left out;
+- `npm run test:unit` in a second checkout of the same commit, with the walk of appendix A.9 in that checkout's
+  copy of the kernel: 6,640 tests of the host pool passing and one failing, and the pack pool passing.
 
 **Read and not run:**
 
@@ -758,8 +775,11 @@ Steps 1, 2 and 4 touch different layers and can be built by different people at 
 - that a builder can be dropped anywhere in 6.2 was not tried;
 - the census of 6.1 is of the reference's configuration. The core's holds the same things by other structures and
   was not read for it;
-- the count of apack is of types. A field typed plainly and given something else by a cast is not seen, and
-  nor is anything under `unknown` or `any`;
+- the count of types does not see a field typed plainly and given something else by a cast, nor anything under
+  `unknown` or `any`. The count of values sees both, as far as the unit pools reach: the integration half, the
+  native half and the app's own suite were not run with the walk;
+- one test of the host pool failed in the scratch checkout, on the linter's list of rules, which the walk does
+  not touch. It was not looked into;
 - a `.vue` file is not in the count's program. A search finds no definition of a state in one;
 - an `answers` table that is not written out where the state is defined is not in the 205;
 - which of the 21 handlers fit a two-phase answer is from how many steps each raises, and 14 of them were
@@ -1308,3 +1328,106 @@ calls per enclosing handler or helper: {"1":14,"2":3,"3":3,"7":1}
 answers handlers: 205; returning a promise: 124, in 11 files
   by file: {"default-setup/code/be/services/open-file-watcher.ts":1,"default-setup/code/be/features/github.ts":1,"d...
 ```
+
+### A.9. What apack's states held while its suites ran
+
+A walk added to `dist/kernel.js` of `@apackdev/state` in a second checkout of apack, and nowhere else. It reports
+each place, once, where a value is not plain data. Some lines are broken here to fit the page.
+
+```js
+// ---- census walk (scratch instrumentation): reports what is not plain data in a state's data, events,
+// asks and answers
+const __walk = (() => {
+    const out = (typeof process !== 'undefined' && process.env && process.env.APACK_WALK_OUT) || undefined;
+    if (!out) return { walk: () => { }, note: () => { } };
+    let fs;
+    const load = import('node:fs').then((m) => { fs = m; flush(); }).catch(() => { });
+    const queue = [];
+    const flush = () => { if (fs && queue.length) { try { fs.appendFileSync(out, queue.splice(0).join(''));
+        } catch { } } };
+    const told = new Set();
+    const clean = new WeakSet();
+    const counts = { items: 0, walks: 0, objects: 0 };
+    const refs = new Set();
+    const keyOf = (key) => (/\d/.test(key) || key.length > 28 ? '[key]' : '.' + key);
+    const kindOf = (value) => {
+        if (typeof value === 'function') return 'function';
+        if (typeof value === 'symbol') return 'symbol';
+        if (typeof value === 'bigint') return 'bigint';
+        const proto = Object.getPrototypeOf(value);
+        return (proto && proto.constructor && proto.constructor.name) || 'object without a name';
+    };
+    const visit = (value, ref, what, path, depth) => {
+        if (value === null || value === undefined) return;
+        const type = typeof value;
+        if (type === 'string' || type === 'boolean') return;
+        if (type === 'number') { if (!Number.isFinite(value)) say(ref, what, path, 'number not finite'); return; }
+        if (type !== 'object') return say(ref, what, path, kindOf(value));
+        if (clean.has(value)) return;
+        counts.objects++;
+        const array = Array.isArray(value);
+        const proto = Object.getPrototypeOf(value);
+        if (!array && proto !== Object.prototype && proto !== null) return say(ref, what, path, kindOf(value));
+        if (depth > 40) return say(ref, what, path, 'deeper than 40');
+        const before = told.size;
+        if (array) { for (const inner of value) visit(inner, ref, what, path + '[]', depth + 1); }
+        else {
+            for (const key of Object.keys(value)) {
+                const described = Object.getOwnPropertyDescriptor(value, key);
+                if (described && (described.get || described.set)) { say(ref, what, path + keyOf(key), 'getter');
+                    continue; }
+                visit(value[key], ref, what, path + keyOf(key), depth + 1);
+            }
+            if (Object.getOwnPropertySymbols(value).length) say(ref, what, path, 'key that is a symbol');
+        }
+        if (Object.isFrozen(value) && told.size === before) clean.add(value);
+    };
+    const say = (ref, what, path, kind) => {
+        const line = JSON.stringify({ ref: String(ref).replace(/[0-9a-f]{8}-[0-9a-f-]{20,}|\d{3,}/g, '#'), what,
+            path, kind });
+        if (told.has(line)) return;
+        told.add(line);
+        queue.push(line + '\n');
+        flush();
+    };
+    if (typeof process !== 'undefined' && process.on) {
+        process.on('exit', () => {
+            queue.push(JSON.stringify({ summary: true, pid: process.pid, ...counts, refs: refs.size,
+                told: told.size }) + '\n');
+            flush();
+        });
+    }
+    return {
+        walk: (value, ref, what) => { counts.walks++; try { visit(value, ref, what, '', 0); } catch { } },
+        note: (ref) => { counts.items++;
+            if (ref !== undefined) refs.add(String(ref).replace(/[0-9a-f]{8}-[0-9a-f-]{20,}|\d{3,}/g, '#')); },
+    };
+})();
+
+// in place of the head of `handle`, which becomes `__handle`:
+    const handle = (item) => {
+        const __ref = item.ref ?? item.of?.top?.ref ?? item.of?.ref ?? item.to;
+        __walk.note(__ref);
+        if (item.kind === 'event') __walk.walk(item.event, __ref,
+            `event ${item.own ? '(own) ' : ''}${item.event?.type}`);
+        else for (const __key of ['args', 'value', 'input', 'outcome', 'update', 'progress']) {
+            if (item[__key] !== undefined && typeof item[__key] === 'object') __walk.walk(item[__key], __ref,
+                `${item.kind} ${item.name ?? ''} ${__key}`);
+        }
+        try { return __handle(item); }
+        finally { for (const [__at, __top] of running) __walk.walk(__top.data, __at, 'data'); }
+    };
+
+// and before an answer leaves:
+        __walk.walk(outcome, asked.ref, `answer ${asked.name}`);
+```
+
+With `APACK_WALK_OUT` naming a file, `npm run test:unit` gave 457 processes that handled 16,870 things between
+them, walked 154,199 values and looked into 114,664 objects. 34 processes reported something, in 37 places:
+
+```text
+29 event / function        3 event / Date        1 data / function        1 data / Date
+ 1 data / Error            1 result / Error      1 done / Error
+```
+
+The `result` is the brain's own data reported to what started it, so it is the same `Error` seen twice.
