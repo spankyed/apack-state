@@ -162,8 +162,8 @@ const realClock: Clock = {
   },
 }
 
-/** What a system is made with: what the runtime takes, with the clock the real one where none is given. */
-export type Options = Omit<RuntimeOptions, 'clock'> & { readonly clock?: Clock }
+/** What a system is made with: what the runtime takes without its `calls` port, with the clock the real one where none is given. */
+export type Options = Omit<RuntimeOptions, 'clock' | 'calls'> & { readonly clock?: Clock }
 
 const made = runtime(core)
 
@@ -178,7 +178,15 @@ export const system: <N extends Net = never>(this: NetArgsDeclared<N>, options?:
 >(
   options: Options = {},
 ): System<N> => {
-  const { onDefect: givenDefect, onFault: givenFault, ...rest } = options
+  const {
+    calls: _calls,
+    onDefect: givenDefect,
+    onFault: givenFault,
+    ...rest
+  } = options as Options & {
+    readonly calls?: unknown
+  }
+  void _calls
   const onFault = (error: unknown, what: string): void => {
     if (givenFault === undefined) {
       reportFault(error, what)

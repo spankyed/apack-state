@@ -4,11 +4,13 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
+import { everyOrder } from '@apackdev/orderings'
 import { state } from '../../door/index.ts'
 import { define } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
+import { sim } from '../../sim/index.ts'
 
 const kernels = [
   ['the reference', reference],
@@ -681,5 +683,157 @@ for (const [name, kernel] of kernels) {
     }
     equal(ran, [['last', false]], 'only the call its step left in flight runs, and is not aborted as it starts')
     equal([sys.read(s)?.at, defects], ['b', []], 'with nothing else to say')
+  })
+
+  test(`${name}: runtime passes calls to the host so work and holds land only when the schedule says`, async (t) => {
+    const queued = []
+    const schedule = {
+      later: (lane, run) => void queued.push({ lane, run }),
+      clock: { now: () => 0, after: () => () => {} },
+    }
+    const s = sim(schedule)
+    const defects = []
+    const events = []
+    const sys = runtime(kernel)({
+      store: s.store,
+      clock: s.clock,
+      calls: s.calls,
+      onDefect: (d) => void defects.push(d.message),
+    })
+    t.after(() => sys.close())
+
+    const h = sys.start(
+      'w',
+      state()({
+        data: { done: false },
+        initial: 'active',
+        states: {
+          active: {
+            holds: (hold) => ({
+              res: hold({
+                acquire: () => {
+                  events.push('acquire')
+                  return 'handle'
+                },
+                release: () => {
+                  events.push('release')
+                },
+              }),
+            }),
+            calls: (call) => ({
+              go: call.single({
+                work: () => {
+                  events.push('work')
+                  return 'ok'
+                },
+                done: () => ({ data: { done: true } }),
+              }),
+            }),
+            on: {
+              GO: (_event, { call }) => void call('go'),
+              LEAVE: () => ({ at: 'idle' }),
+            },
+          },
+          idle: {},
+        },
+      }),
+    )
+
+    sys.send(h, { type: 'GO' })
+    await new Promise((resolve) => setImmediate(resolve))
+    // Before the schedule runs any task, neither acquire nor work has run or landed
+    equal(events, [], 'neither hold acquire nor work runs before the schedule chooses its lane')
+    equal(sys.read(h)?.data, { done: false }, 'state has not observed work yet')
+    equal(sys.read(h)?.pending.go, true, 'work stays pending while held on the schedule')
+    ok(
+      queued.some((task) => task.lane.label.startsWith('work ')),
+      'work was queued onto a sim schedule lane',
+    )
+    ok(
+      queued.some((task) => task.lane.label.startsWith('hold ')),
+      'hold acquire was queued onto a sim schedule lane',
+    )
+
+    const runOne = (prefix) => {
+      const idx = queued.findIndex((task) => task.lane.label.startsWith(prefix))
+      if (idx < 0) return false
+      const [task] = queued.splice(idx, 1)
+      task.run()
+      return true
+    }
+
+    // Step 1 on work lane runs the job; landing still waits for the next schedule task on that lane
+    ok(runOne('work '), 'work job lane ran')
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(events, ['work'], 'only work ran when its job lane was chosen')
+    equal(sys.read(h)?.data, { done: false }, 'work still has not landed until its landing task runs')
+    equal(sys.read(h)?.pending.go, true, 'work stays pending until its landing task runs')
+    ok(runOne('work '), 'work landing lane ran')
+    equal(sys.read(h)?.data, { done: true }, 'work landed once its schedule landing task ran')
+    equal(sys.read(h)?.pending.go, false, 'work is no longer pending')
+    equal([...s.works.values()], [{ ran: true, ended: true }], 'sim recorded work ran and ended')
+
+    // Run the hold acquire job + landing tasks: acquire lands only when scheduled
+    ok(runOne('hold '), 'hold acquire job lane ran')
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(events, ['work', 'acquire'], 'acquire ran when its schedule lane was chosen')
+    equal([...s.holds.values()], [{ acquired: false, released: false, owed: true }], 'acquire awaits its landing task')
+    ok(runOne('hold '), 'hold acquire landing lane ran')
+    equal([...s.holds.values()], [{ acquired: true, released: false, owed: false }], 'acquire landed once its lane ran')
+
+    // Leave the state: release is also held on the schedule until its job + landing tasks run
+    sys.send(h, { type: 'LEAVE' })
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(events, ['work', 'acquire'], 'release has not run before its schedule lane runs')
+    ok(runOne('hold '), 'hold release job lane ran')
+    await new Promise((resolve) => setImmediate(resolve))
+    equal(events, ['work', 'acquire', 'release'], 'release ran when its schedule lane was chosen')
+    ok(runOne('hold '), 'hold release landing lane ran')
+    equal([...s.holds.values()], [{ acquired: true, released: true, owed: false }], 'release landed once its lane ran')
+    equal(defects, [], 'no defects')
+  })
+
+  test(`${name}: runtime on sim store, clock and calls explores every work landing order under everyOrder`, async () => {
+    const orders = new Set()
+    const ran = await everyOrder((schedule) => {
+      const s = sim(schedule)
+      const defects = []
+      const sys = runtime(kernel)({
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        onDefect: (d) => void defects.push(d.message),
+      })
+      const h = sys.start(
+        'race',
+        state()({
+          data: { order: [] },
+          calls: (call) => ({
+            a: call.single({
+              work: () => 'a',
+              done: (outcome, { data }) => ({ data: { order: [...data.order, outcome.value] } }),
+            }),
+            b: call.single({
+              work: () => 'b',
+              done: (outcome, { data }) => ({ data: { order: [...data.order, outcome.value] } }),
+            }),
+          }),
+          on: {
+            START: (_event, { call }) => {
+              call('a')
+              call('b')
+            },
+          },
+        }),
+      )
+      schedule.does('caller', ['start both', () => void sys.send(h, { type: 'START' })])
+      return () => {
+        equal(defects, [], 'no defects')
+        orders.add(sys.read(h)?.data.order.join(','))
+        sys.close()
+      }
+    })
+    ok(ran >= 2, `explored at least 2 orderings (got ${ran})`)
+    equal([...orders].toSorted(), ['a,b', 'b,a'], 'both work landing orders are explored through sim.calls')
   })
 }
