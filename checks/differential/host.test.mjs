@@ -1983,15 +1983,21 @@ for (const [name, kernel] of kernels) {
       const store = {
         ...s.store,
         isConflict: (error) => error === CONFLICT,
-        committed: () => {
-          if (conflictsLeft > 0 && s.store.get('v') !== undefined) {
-            conflictsLeft -= 1
-            externalRow += 5
-            // Roll back uncommitted row just as a conflicted commit does
-            s.store.put('v', undefined)
-            throw CONFLICT
+        step: (run) => {
+          const prevV = s.store.get('v')
+          try {
+            const result = run()
+            if (conflictsLeft > 0 && s.store.get('v') !== prevV) {
+              conflictsLeft -= 1
+              externalRow += 5
+              s.store.put('v', prevV)
+              throw CONFLICT
+            }
+            return result
+          } catch (error) {
+            s.store.put('v', prevV)
+            throw error
           }
-          return s.store.committed()
         },
       }
       const h = host({
@@ -2052,55 +2058,59 @@ for (const [name, kernel] of kernels) {
   })
 
   // holds: step.replays-on-conflict
-  test(`${name}: unit-level conflict triggers rollback and replay; exhausted external conflict continues cleanly while exhausted settled conflict shuts`, async () => {
+  test(`${name}: step-level transaction rolls back multi-handler conflicts atomically, preserves gate order on exhaustion, and handles fatal store throws cleanly`, async () => {
     const CONFLICT = new Error('WRITE_CONFLICT')
-    let mode = 'unit-once'
+    let mode = 'multi-handler-conflict'
     let rollbacks = 0
     let commit = 0
     let dirty = false
     const rows = new Map()
+    const inserted = []
     let staged
+    let stagedInserted
+    let secondAttempts = 0
     const store = {
       watermark: false,
       isConflict: (error) => error === CONFLICT,
       retries: 2,
-      rollback: () => {
-        rollbacks += 1
-        staged = undefined
+      step: (run) => {
+        staged = new Map(rows)
+        stagedInserted = [...inserted]
         dirty = false
+        try {
+          const result = run()
+          if (mode === 'always-commit' && dirty) throw CONFLICT
+          if (mode === 'fatal-commit') throw new Error('DISK_IO')
+          rows.clear()
+          for (const [k, v] of staged) rows.set(k, v)
+          inserted.length = 0
+          inserted.push(...stagedInserted)
+          if (dirty) commit += 1
+          return result
+        } catch (error) {
+          rollbacks += 1
+          throw error
+        } finally {
+          staged = undefined
+          stagedInserted = undefined
+          dirty = false
+        }
       },
       unit: (run) => {
-        if (staged === undefined) staged = new Map(rows)
         const snap = new Map(staged)
+        const snapIns = [...stagedInserted]
         const was = dirty
         try {
-          if (mode === 'unit-once') {
-            mode = 'ok'
-            throw CONFLICT
-          }
           if (mode === 'always-unit') throw CONFLICT
           return run()
         } catch (error) {
           staged = snap
+          stagedInserted = snapIns
           dirty = was
           throw error
         }
       },
-      committed: () => {
-        if (mode === 'always-commit' && dirty) {
-          staged = undefined
-          dirty = false
-          throw CONFLICT
-        }
-        if (staged !== undefined) {
-          rows.clear()
-          for (const [k, v] of staged) rows.set(k, v)
-          staged = undefined
-        }
-        if (!dirty) return commit
-        dirty = false
-        return ++commit
-      },
+      committed: () => commit,
       durable: () => commit,
       watch: () => () => {},
     }
@@ -2119,7 +2129,21 @@ for (const [name, kernel] of kernels) {
       's',
       define({
         data: { n: 0 },
-        on: { PUT: (_e, { data }) => (writeRow('n', data.n + 1), { data: { n: data.n + 1 } }) },
+        on: {
+          CHAIN: (_e, { raise }) => {
+            stagedInserted.push('H1-INSERT')
+            dirty = true
+            raise({ type: 'SECOND' })
+          },
+        },
+        internal: {
+          SECOND: () => {
+            secondAttempts += 1
+            if (mode === 'multi-handler-conflict' && secondAttempts === 1) throw CONFLICT
+            stagedInserted.push('H2-INSERT')
+            dirty = true
+          },
+        },
         answers: {
           ADD: (args, { data }) => (
             writeRow('n', data.n + args),
@@ -2132,11 +2156,14 @@ for (const [name, kernel] of kernels) {
         },
       }),
     )
-    // 1. Unit-level conflict rolls back and succeeds on replay
-    equal(await h.ask('s', 'ADD', 2).outcome, { ok: true, value: 2 })
-    equal([rollbacks, defects, rows.get('n'), h.read('s')?.data.n], [1, [], 2, 2])
+    // 1. Multi-handler conflict rolls back BOTH handler 1 and handler 2 atomically — zero duplicate writes!
+    await h.send('s', { type: 'CHAIN' })
+    equal(inserted, ['H1-INSERT', 'H2-INSERT'], 'handler 1 did not double-write after handler 2 conflicted')
+    equal([rollbacks, defects], [1, []])
 
     // 2. Exhausted commit conflict on an external ask refuses the ask, reports 1 defect, and keeps the system alive
+    mode = 'ok'
+    equal(await h.ask('s', 'ADD', 2).outcome, { ok: true, value: 2 })
     mode = 'always-commit'
     const failed = await h.ask('s', 'ADD', 5).outcome
     equal([failed.ok, failed.failure?.kind, h.closed()], [false, 'failed', false])
@@ -2155,6 +2182,143 @@ for (const [name, kernel] of kernels) {
     const slowOutcome = await slow.outcome
     await h.settled()
     equal([slowOutcome.ok, slowOutcome.failure?.kind, h.closed()], [false, 'failed', true])
-    ok(rollbacks >= 4, 'each unit-level conflict attempt rolled back')
+    ok(rollbacks >= 4, 'each conflict attempt rolled back the outer step transaction')
+  })
+
+  // holds: step.replays-on-conflict
+  test(`${name}: exhausted external conflict behind an un-durable commit waits for the durability gate in strict step order`, async () => {
+    const CONFLICT = new Error('WRITE_CONFLICT')
+    let commitSeq = 0
+    let durableSeq = 0
+    let watcher
+    let failStep = false
+    const store = {
+      watermark: true,
+      isConflict: (e) => e === CONFLICT,
+      retries: 1,
+      step: (run) => {
+        if (failStep) throw CONFLICT
+        const res = run()
+        commitSeq += 1
+        return res
+      },
+      unit: (run) => run(),
+      committed: () => commitSeq,
+      durable: () => durableSeq,
+      watch: (told) => ((watcher = told), () => {}),
+    }
+    const order = []
+    const defects = []
+    const h = host({
+      kernel,
+      store,
+      clock: { now: () => 0, after: () => () => {} },
+      calls: (_w, _id, job, landed) => landed({ ok: true, value: job() }),
+      outside: { defect: (d) => void defects.push(d.message) },
+    })
+    h.start(
+      's',
+      define({
+        data: { n: 0 },
+        answers: {
+          A1: (_a, { data }) => answered('A1-ok', { data: { n: data.n + 1 } }),
+          A2: (_a, { data }) => answered('A2-ok', { data: { n: data.n + 1 } }),
+        },
+      }),
+    )
+    // Make start durable first
+    durableSeq = commitSeq
+    watcher.durable(durableSeq)
+    await h.settled()
+
+    const p1 = h.ask('s', 'A1', undefined).outcome.then((o) => order.push(['A1', o.ok]))
+    failStep = true
+    const p2 = h.ask('s', 'A2', undefined).outcome.then((o) => order.push(['A2', o.ok, o.failure?.kind]))
+    await Promise.resolve()
+    equal(order, [], 'A2 must NOT answer ahead of un-durable A1')
+    durableSeq = commitSeq
+    watcher.durable(durableSeq)
+    await Promise.all([p1, p2])
+    equal(
+      order,
+      [
+        ['A1', true],
+        ['A2', false, 'failed'],
+      ],
+      'A1 leaves before refused A2',
+    )
+    equal(defects.length, 1)
+    h.close('done')
+  })
+
+  // holds: step.replays-on-conflict
+  test(`${name}: without store.step, a multi-handler conflict refuses to double-write and shuts cleanly; fatal store errors shut cleanly`, async () => {
+    const CONFLICT = new Error('WRITE_CONFLICT')
+    const sqlLog = []
+    let h2Attempts = 0
+    const storeNoStep = {
+      watermark: false,
+      isConflict: (e) => e === CONFLICT,
+      retries: 2,
+      unit: (run) => run(),
+      committed: () => sqlLog.length,
+      durable: () => sqlLog.length,
+      watch: () => () => {},
+    }
+    const defects1 = []
+    const h1 = host({
+      kernel,
+      store: storeNoStep,
+      clock: { now: () => 0, after: () => () => {} },
+      outside: { defect: (d) => void defects1.push(d.message) },
+    })
+    h1.start(
+      's',
+      define({
+        data: { n: 0 },
+        on: {
+          GO: (_e, { raise }) => {
+            sqlLog.push('H1')
+            raise({ type: 'SECOND' })
+          },
+        },
+        internal: {
+          SECOND: () => {
+            h2Attempts += 1
+            if (h2Attempts === 1) throw CONFLICT
+          },
+        },
+      }),
+    )
+    await h1.send('s', { type: 'GO' })
+    equal(sqlLog, ['H1'], 'handler 1 never re-ran without store.step')
+    equal(h1.closed(), true, 'host shut cleanly instead of double-writing')
+    ok(defects1.some((m) => m.includes('store.step')))
+
+    // Non-conflict fatal throw in store.step shuts cleanly instead of escaping send() synchronously
+    let blowUp = false
+    const defects2 = []
+    const h2 = host({
+      kernel,
+      store: {
+        watermark: false,
+        isConflict: (e) => e === CONFLICT,
+        step: (run) => {
+          if (blowUp) throw new Error('DISK_IO')
+          return run()
+        },
+        unit: (run) => run(),
+        committed: () => 0,
+        durable: () => 0,
+        watch: () => () => {},
+      },
+      clock: { now: () => 0, after: () => () => {} },
+      outside: { defect: (d) => void defects2.push(d.message) },
+    })
+    h2.start('s', define({ data: { n: 0 }, on: { GO: () => ({ data: { n: 1 } }) } }))
+    blowUp = true
+    await h2.send('s', { type: 'GO' })
+    equal(h2.closed(), true)
+    ok(defects2.some((m) => m.includes('DISK_IO')))
   })
 }
