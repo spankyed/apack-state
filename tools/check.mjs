@@ -40,7 +40,16 @@ part(
   layersProblems(ROOT),
   `${Object.keys(LAYERS).length} layers, each a project that references only what it may see`,
 )
-bin('types', 'typescript/bin/tsc', ['-b'], 'every layer compiles, against the language’s own library and nothing else')
+const runStatus = (args) => {
+  const ran = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' })
+  return ran.status === 0 ? [] : `${ran.stdout}${ran.stderr}`.trim().split('\n')
+}
+const tsc = path.join('node_modules', 'typescript/bin/tsc')
+const typeProblems = runStatus([tsc, '-b'])
+if (typeProblems.length === 0) {
+  typeProblems.push(...runStatus([tsc, '-p', path.join('checks', 'real', 'import', 'tsconfig.json'), '--noEmit']))
+}
+part('types', typeProblems, 'every layer compiles, against the language’s own library and nothing else')
 bin('format', 'oxfmt/bin/oxfmt', ['--check', '.'], 'every file is as the formatter leaves it')
 bin('lint', 'oxlint/bin/oxlint', ['--deny-warnings'], 'the linter finds nothing')
 

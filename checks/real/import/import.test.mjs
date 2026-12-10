@@ -1,0 +1,274 @@
+// One feature run whole: `feature.ts` through the public package, SQLite, a real clock, real promises, and Vue.
+//
+//   node --test checks/real/import/import.test.mjs
+import { deepStrictEqual as equal, ok } from 'node:assert'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { setImmediate as turn } from 'node:timers/promises'
+import { createApp, effectScope, ref, watchEffect } from 'vue'
+import { reference } from '../../../reference/index.ts'
+import { system } from '../../../package/index.ts'
+import { vueBinding } from '../../../package/vue.ts'
+import { runtime } from '../../../runtime/index.ts'
+import { clock, sqliteStore } from '../sqlite-store.mjs'
+import { activity, documents } from './feature.ts'
+
+const runners = [
+  ['the reference', (options) => runtime(reference)(options)],
+  ['core (package)', (options) => system(options)],
+]
+
+/** Starts the import feature on SQLite, a real temp directory, real promises, and a mounted Vue reader. */
+const setupFeature = (t, makeSystem, { checkpointAfter = 30, readWrap } = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'apack-state-import-'))
+  const store = sqliteStore({ checkpointAfter })
+  const defects = []
+  const sys = makeSystem({
+    clock,
+    store,
+    onDefect: (defect) => void defects.push(defect.message),
+  })
+  const closed = ref(undefined)
+  sys.onClose((why) => {
+    closed.value = why
+  })
+  const saved = []
+  const read = async (path, signal) => {
+    const readNow = () => readFile(path, { encoding: 'utf8' })
+    return readWrap === undefined ? readNow() : readWrap(readNow, path, signal)
+  }
+  const save = (doc) => {
+    store.put(doc.id, doc)
+    saved.push(doc)
+  }
+  const docs = sys.start('documents', documents({ read, save }))
+  const other = sys.start('activity', activity)
+
+  const app = createApp({ render: () => null })
+  const { provide, useState } = vueBinding()
+  provide(app, sys)
+  const scope = effectScope()
+  const views = []
+  const bound = scope.run(() =>
+    app.runWithContext(() => {
+      const docState = useState('documents')
+      watchEffect(
+        () => {
+          views.push({
+            document: docState.state.value.data.document,
+            closed: closed.value,
+          })
+        },
+        { flush: 'sync' },
+      )
+      return docState
+    }),
+  )
+
+  t.after(() => {
+    scope.stop()
+    sys.close()
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const writeDoc = (name, text) => {
+    const file = join(dir, name)
+    writeFileSync(file, text, 'utf8')
+    return file
+  }
+
+  return { sys, store, docs, other, defects, saved, bound, closed, views, writeDoc }
+}
+
+/** A real deferred promise, used only to coordinate when a real file read finishes against a concurrent event or stop. */
+const deferred = () => {
+  let resolve
+  const promise = new Promise((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+for (const [name, makeSystem] of runners) {
+  test(`${name}: an import succeeds, writes its row in SQLite, and answers only once durable`, async (t) => {
+    let sawSaved = deferred()
+    const ctx = setupFeature(t, makeSystem, { checkpointAfter: 40 })
+    const file = ctx.writeDoc('hello.txt', 'hello world')
+
+    const originalPut = ctx.store.put
+    ctx.store.put = (key, value) => {
+      originalPut(key, value)
+      sawSaved.resolve()
+    }
+
+    let answered = false
+    let durableWhenAnswered = -1
+    let committedWhenAnswered = -1
+    const asked = ctx.sys.ask(ctx.docs, 'IMPORT', { path: file })
+    const settled = asked.outcome.then((outcome) => {
+      answered = true
+      durableWhenAnswered = ctx.store.durable()
+      committedWhenAnswered = ctx.store.committed()
+      return outcome
+    })
+
+    // Once done has written and the step has committed, SQLite has not checkpointed yet (40ms): the answer must wait.
+    await sawSaved.promise
+    await turn()
+    ok(ctx.store.committed() >= 1, 'the step committed its row to SQLite')
+    if (ctx.store.durable() < ctx.store.committed()) {
+      equal(answered, false, 'the answer has not left while the store has not confirmed durability')
+    }
+
+    const outcome = await settled
+    equal(outcome.ok, true, 'the import ask ends done')
+    const expected = { id: 'doc-1', path: file, text: 'hello world', revision: 1 }
+    equal(outcome.value, expected)
+    ok(
+      durableWhenAnswered >= committedWhenAnswered && committedWhenAnswered >= 1,
+      `answer left at durable=${durableWhenAnswered}, committed=${committedWhenAnswered}`,
+    )
+    equal(ctx.store.get('doc-1'), expected, 'the row is in SQLite')
+    equal(ctx.defects, [], 'no defects')
+  })
+
+  test(`${name}: an import whose revision changed while work ran is refused naming the revision, writing no row`, async (t) => {
+    const started = deferred()
+    const release = deferred()
+    const ctx = setupFeature(t, makeSystem, {
+      checkpointAfter: 5,
+      readWrap: async (readNow) => {
+        const text = await readNow()
+        started.resolve()
+        await release.promise
+        return text
+      },
+    })
+    const file = ctx.writeDoc('stale.txt', 'old contents')
+
+    const asked = ctx.sys.ask(ctx.docs, 'IMPORT', { path: file })
+    await started.promise
+    await ctx.sys.send(ctx.docs, { type: 'BUMP_REVISION' })
+    release.resolve()
+
+    const outcome = await asked.outcome
+    equal(outcome.ok, false, 'the stale import is refused')
+    equal(outcome.failure.kind, 'stale-revision')
+    equal(outcome.failure.expected, 0)
+    equal(outcome.failure.current, 1)
+    ok(
+      outcome.failure.message.includes('revision 0') && outcome.failure.message.includes('1'),
+      `refusal message names the revision: ${outcome.failure.message}`,
+    )
+    equal(ctx.store.get('doc-1'), undefined, 'no row was written for the refused import')
+    equal(ctx.store.get('doc-2'), undefined, 'no row was written under the bumped revision either')
+    equal(ctx.sys.read(ctx.docs)?.data.document, null, 'the document state stays empty')
+    equal(ctx.defects, [], 'refusal is not a defect')
+  })
+
+  test(`${name}: a completion that lands after the system is stopped writes no row, leaves no output, and raises no defect`, async (t) => {
+    const started = deferred()
+    const release = deferred()
+    const ctx = setupFeature(t, makeSystem, {
+      checkpointAfter: 5,
+      readWrap: async (readNow) => {
+        const text = await readNow()
+        started.resolve()
+        await release.promise
+        return text
+      },
+    })
+    const file = ctx.writeDoc('stopped.txt', 'arrives late')
+
+    const asked = ctx.sys.ask(ctx.docs, 'IMPORT', { path: file })
+    await started.promise
+
+    const outputsAfterStop = []
+    const stopPromise = ctx.sys.stop()
+
+    const outcome = await asked.outcome
+    equal(outcome.ok, false, 'the ask ends as a stop ends it')
+    equal(outcome.failure.kind, 'abandoned')
+
+    const unsub = ctx.sys.subscribe((refs) => outputsAfterStop.push(refs))
+    release.resolve()
+    const gaveUp = await stopPromise
+    ok(gaveUp.length >= 1, 'stop records the in-flight import answer it gave up')
+    await turn()
+    ctx.store.flush()
+    await ctx.sys.settled()
+    unsub()
+
+    equal(ctx.store.get('doc-1'), undefined, 'no row was written when the late work settled')
+    equal(ctx.saved, [], 'save was never called')
+    equal(outputsAfterStop, [], 'no output left after stop')
+    equal(ctx.defects, [], 'stopping the system with in-flight work raises no defect')
+  })
+
+  test(`${name}: a Vue reader shows the accepted document and does not re-run on unrelated state changes`, async (t) => {
+    const ctx = setupFeature(t, makeSystem, { checkpointAfter: 5 })
+    const file = ctx.writeDoc('vue.txt', 'shown in vue')
+
+    const beforeRuns = ctx.views.length
+    equal(ctx.bound.state.value.data.document, null, 'initially no document is shown')
+
+    const outcome = await ctx.sys.ask(ctx.docs, 'IMPORT', { path: file }).outcome
+    equal(outcome.ok, true)
+    await ctx.sys.settled()
+
+    equal(ctx.bound.state.value.data.document, {
+      id: 'doc-1',
+      path: file,
+      text: 'shown in vue',
+      revision: 1,
+    })
+    ok(ctx.views.length > beforeRuns, 'the Vue reader ran for the accepted document')
+
+    const runsAfterAccept = ctx.views.length
+    await ctx.sys.send(ctx.other, { type: 'TICK' })
+    await ctx.sys.settled()
+    equal(ctx.sys.read(ctx.other)?.data.ticks, 1, 'the unrelated state updated')
+    equal(ctx.views.length, runsAfterAccept, 'the Vue reader did not re-run when another state changed')
+    equal(ctx.defects, [], 'no defects')
+  })
+
+  test(`${name}: a commit SQLite refuses during import closes the system, ends the ask unconfirmed, and surfaces in Vue`, async (t) => {
+    const started = deferred()
+    const release = deferred()
+    const ctx = setupFeature(t, makeSystem, {
+      checkpointAfter: 5,
+      readWrap: async (readNow) => {
+        const text = await readNow()
+        started.resolve()
+        await release.promise
+        return text
+      },
+    })
+    const file = ctx.writeDoc('fail.txt', 'commit fails')
+
+    const asked = ctx.sys.ask(ctx.docs, 'IMPORT', { path: file })
+    await started.promise
+    // Fail the commit of `done`'s step in SQLite.
+    ctx.store.failNext({ when: 'before', mode: 'aborted', error: new Error('disk full') })
+    release.resolve()
+
+    const outcome = await asked.outcome
+    equal(outcome.ok, false, 'the ask does not succeed when SQLite refuses the commit')
+    equal(outcome.failure.kind, 'unconfirmed')
+    equal(ctx.store.get('doc-1'), undefined, 'no row was kept in SQLite')
+    equal(ctx.bound.state.value.data.document, null, 'the Vue document state did not advance')
+    ok(
+      typeof ctx.closed.value === 'string' &&
+        ctx.closed.value.startsWith('aborted: ') &&
+        ctx.closed.value.includes('disk full'),
+      `the Vue reader shows that the system closed and why: ${ctx.closed.value}`,
+    )
+    equal(ctx.views.at(-1)?.closed, ctx.closed.value, 'the Vue effect observed the close reason')
+    equal(ctx.defects.length, 1, 'one defect reports the refused commit')
+    ok(ctx.defects[0].includes('disk full'), `defect names the store error: ${ctx.defects[0]}`)
+  })
+}
