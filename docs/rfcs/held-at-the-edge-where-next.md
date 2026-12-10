@@ -258,9 +258,11 @@ type Ended =
   and each handler in a call nested inside it. elmdb's nests: in the `@elmdb/ears` 0.1.0 apack installs, a
   `transact` inside another is a savepoint of the outer unit, rolled back when it throws and released when it
   returns (`dist/database.js`, the `levels` it keeps).
-- **apack's own store produces all three.** In the same file, a commit that fails aborts the unit, and "a durable
-  commit whose sync failed was made all the same" (`NOT_DURABLE`). So `aborted` and `unknown` have a producer
-  today, and neither waits for a second store.
+- **apack's own store produces `aborted` today, and `unknown` only where a commit is asked to be durable.** In the
+  same file, a commit that fails aborts the unit. "A durable commit whose sync failed was made all the same"
+  (`NOT_DURABLE`) arises only for a commit asked to be durable, which apack's wiring never asks for. An earlier
+  version of this section said the store produces all three. It gains the third with
+  [section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too).
 - **A store that throws from either has said `unknown`.** The host believes a store as little as the kernel
   believes its unit.
 - **`aborted` and `unknown` both close the system, in this build, and stay two kinds in the type.** Going on
@@ -330,6 +332,55 @@ Three things come before the refusal is turned on for apack, and are that pull r
   optional and silent today (`runtime/index.ts`). The package prints it when no sink is given.
 - **`send` keeps its meaning.** It settles when the step has left. The manual says in its first paragraph that an
   event has no outcome and an ask has one.
+
+### 5.5. What leaves waits for the disk, on apack's store too
+
+Found by pull request 243's author, after the four RFCs had converged, and read again here.
+
+- **The gate is off under `transact`.** The runtime's built-in store says every commit is durable at once and has
+  no watermark (`kept`, `runtime/index.ts`), and the host holds outputs back only for a store that has one.
+- **apack passes `transact` and nothing else** (`packages/apack-host/src/bus/app.ts`). No package of apack names
+  `legacy`'s durability frontier (`transactWithReceipt`, `durable`, `waitDurable`). So this is how apack runs
+  today, on `legacy`: read, not run.
+- **elmdb syncs a moment after a commit returns**: once writes have paused 100 ms, and no later than 1,000 ms
+  after the first commit not yet synced (`syncIdleMs`, `syncIntervalMs`, its defaults).
+- **So an answer leaves before its rows are on disk.** A crash in that window loses rows whose answer was given.
+  That is the guarantee the paper presents as the gate's, and no check saw it, because every check ran a store
+  other than the one apack wires.
+
+What is built is the gate as it was meant, with one algorithm and nothing to switch off. The idea is external
+synchrony ([section 9](#precedents-it-does-not-cite-and-should)): commit without waiting, hold every output until
+the commit it depends on is on disk, and let what is held ask for the sync.
+
+- **One invariant: left ≤ durable ≤ committed**, three numbers that only rise. Every guarantee here follows.
+- **Steps leave in the order they committed, when the durable number passes them.** This exists and is right,
+  a step that wrote nothing waiting behind one that did included.
+- **A held step with something to send asks for a sync** when none is under way, and a sync that ends with more
+  held asks again. Idle, that is one sync for a step. Loaded, many steps share one. A step with nothing to send
+  asks for none. There is no interval to tune.
+- **One watermark, not a promise for each step.** elmdb gives `lastCommit()` and `durable()`: note the first when
+  calling the second, and raise the watermark to it when that resolves.
+- **A bound on what is held**, as a claim with a number: past it the system takes no input and says so, and a sync
+  that fails closes the gate as a loss.
+- **A store says what it is:** it has a watermark, it is durable when it returns, or it is volatile. `transact`
+  alone no longer means "the gate is off" without saying so. The testing kit ships a volatile store in one line,
+  so no test or exemplar gets longer.
+- **The checks run on the store apack uses.** The cases a store must pass ship in the testing kit, and apack runs
+  them on its own elmdb adapter, with a crash between a commit and its sync, and one between two handlers of a
+  step.
+- **One check for the host:** under any schedule of syncs the outputs are the sequence a store durable on return
+  gives, and after a crash at any point every output that left is at or below what the store comes back to.
+
+What is not known, and gates the second of the two steps:
+
+- **Whether `durable()` starts a sync or waits for the timed one.** Its description says it resolves once what was
+  committed is on disk, and rejects when "the sync it waits on" fails. If it only waits, an idle answer is held
+  100 ms, and elmdb needs a way to ask for a sync now. This is elmdb's to answer.
+- **What a sync costs on apack's store.** A reading on APFS from elsewhere, of the call alone after a 4 KiB write,
+  gave a median near half a millisecond for a barrier sync and three for a full one, with a worst of 18. So the
+  delay is probably acceptable. It is one machine and not apack's store, and the step waits on a reading there.
+- **The decision is the owner's.** If the measured delay is refused, the paper says the gate's guarantee does not
+  hold under apack's wiring.
 
 ## 6. Milestone 2: one way
 
@@ -763,14 +814,22 @@ it is the strongest evidence the paper could carry.
 ### Precedents it does not cite and should
 
 I am sure of the first five from memory and have not re-read them for this document. The last could not be
-confirmed.
+confirmed. Remus, group commit, Aether and the two watermarks were given by pull request 243's author and match
+what I know of them; none was re-read. Each is read before the paper cites it, with P, Coyote, Jepsen, FoundationDB's simulation and
+Csmith on CompCert, which pull request 243 lists for section 8's first item.
+
+What is not this: acknowledging before the sync and accepting the loss, as PostgreSQL's
+`synchronous_commit = off` does. That is what apack's wiring does today, without having chosen it.
 
 | Precedent | What it already had |
 |---|---|
 | The Elm architecture: `update : Msg -> Model -> (Model, Cmd Msg)` and `subscriptions : Model -> Sub Msg` | A step as a function that gives a new state and a list of things to do. Standing subscriptions declared from the state and reconciled by the runtime. This is the closest relative of the three rules and is not in the paper |
 | Erlang's `gen_statem` | Postponing an event until the state changes, entry calls, an answer given later to a kept `From`. `postpones` is this, and the settled writes RFC already says so |
-| The output commit problem (Strom and Yemini 1985; the survey by Elnozahy and others, 2002) and external synchrony (Nightingale and others, "Rethink the sync", 2006) | Nothing leaves until what caused it is durable. That is the gate, and the literature has the name for it |
+| The output commit problem (Strom and Yemini 1985; the survey by Elnozahy and others, 2002) and external synchrony (Nightingale and others, "Rethink the sync", 2006) | Nothing leaves until what caused it is durable. That is the gate, and the literature has the name for it. "Rethink the sync" has a second idea the gate lacks, a sync asked for by the output that waits, which is [section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) |
 | FoundationDB: `commit_unknown_result`, and its simulation testing (Zhou and others, 2021) | A commit with three outcomes as an interface. A whole system run deterministically under injected faults |
+| Remus (Cully and others, 2008) | A replica holds its network output until the checkpoint behind it is acknowledged. The same rule on another medium |
+| Group commit (DeWitt and others, 1984), and Aether's flush pipelining (Johnson and others, 2010) | One sync for many commits. In Aether a transaction finishes without waiting and only its reply is held until the log is flushed past it |
+| Raft's commit index, Kafka's high watermark | One rising number that readers are held behind |
 | Durable execution: Durable Functions (Burckhardt and others, 2021), Temporal | Sequential code made restartable by replaying it against recorded results. It is the honest price of a generator, and why section 6.1 matters |
 | Syndicate's blocking expressions, which a review of this work cited for sequential authoring over events | **Not verified.** The dissertation's page was read to chapter 4 and has nothing of it there. Chapters 5 to 8 were not reached. Do not cite it until someone has read them |
 
@@ -852,6 +911,10 @@ of one lineage. Each of 2, 4, 5, 6 and 7 is the owner's to take, and merging thi
 7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9 and
    11, and gives up nothing the present evidence could hold anyway.
 
+8. **Open, the owner's: what leaves waits for the disk on apack's store.**
+   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it and measures the delay. If the delay is refused, the paper says the gate's guarantee does not hold
+   under apack's wiring.
+
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
 returns, and what a new form costs it is counted in the ledger of forms. Pull request 242's `step()` from work is
@@ -876,7 +939,9 @@ number, and an event that carried a `Set` carries a list.
 | 8 | apack moves, after 1 to 3, 6 and 7, with its measures written first, and after the key press of [section 6.1](#what-apack-holds-today) has a design. That design is apack's to write, in `@apackdev/sdk/fe`, and has no step here | As the README has it. The three items of 5.3 are done |
 | 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
 | 10 | The router binding, on the binding of 4, from pull request 246. After 1 to 3, so that it does not take from them | Its cases pass on a send that returns a promise and a binding that tracks fields. A real use of it is an exemplar or a case |
-| 11 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
+| 11 | [5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too), first half, after 1 and before 8: the claim, the crash check, and a store's cases in the testing kit | The crash check fails under apack's wiring as it is, and names the output that left |
+| 12 | 5.5, second half, before 8: a store with a watermark over elmdb, a sync asked for by what is held, a store that says what it is | elmdb has answered whether `durable()` starts a sync. A reading of the delay on apack's store. The crash check passes. No test or exemplar is longer |
+| 13 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
 
 ## 14. What was run, what was read, and what was not verified
 
@@ -925,6 +990,9 @@ number, and an event that carried a `Set` carries a list.
 **Not verified:**
 
 - every precedent in section 9 but the last is from memory, and the last could not be confirmed;
+- 5.5 was read and not run: no crash was injected, apack's wiring on `legacy` was read in `bus/app.ts` and by a
+  search for the frontier's names, and the sync timings are from elmdb's type definitions and a reading taken
+  elsewhere;
 - the costs are one run each on a machine doing other work, so the figures are loose and the linear shape is not;
 - that a builder can be dropped anywhere in 6.2 was not tried;
 - the census of 6.1 is of the reference's configuration. The core's holds the same things by other structures and

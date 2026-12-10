@@ -57,8 +57,10 @@ Stop, and report the question with what was found, when:
 | 12 | The runtime takes `calls` | 1 | `runtime/`, `package/` |
 | 13 | `explore`, for one system | 2, 6, 12 | `tools/`, a new `explore/`, `package.json` |
 | 14 | The router binding | 9, and 1 to 8 merged | `package/`, `checks/`, `type-tests/` |
+| 15 | The gate is checked on the store apack uses | 1 | `tools/`, `conformance/` or `checks/`, `package/testing.ts` |
+| 16 | A watermark over elmdb, synced by what is held | 15, elmdb's answer, a reading | `host/`, `runtime/`, `package/` |
 
-1, 3, 5 and 9 touch different layers and can be written at once. 12 and 13 land before apack moves. Not in this
+1, 3, 5 and 9 touch different layers and can be written at once. 12, 13, 15 and 16 land before apack moves. Not in this
 plan: the workspace, the manual, the rest of section 8, the paper, and apack's move. Each needs a plan of its own
 once 1 to 8 are merged. Also not here, and owed before apack moves: a design for the key press that replaces
 `HotkeyEvent`'s `preventDefault`. It is apack's, in `@apackdev/sdk/fe`, and no row of this plan owns it.
@@ -94,7 +96,10 @@ in the simulated store (row 2).
 - Under `transact`, one step calls it once. A handler that throws takes back its own rows and not the rows of the
   handlers before it in the same step.
 - A step that writes no rows still behaves as before: commit numbers are monotonic and the durability gate sees
-  the same sequence it sees today for a store that commits.
+  the same sequence it sees today for a store that commits. Under `transact` that means the gate is still off,
+  as it is today: rows 15 and 16 turn it on, and this row does not claim it.
+- An adapter over a real engine makes a whole step one transaction. Today `kept()` calls `transact` once for each
+  handler and counts each as a commit, so a crash between two handlers leaves half a step on disk.
 
 **Pitfalls.**
 
@@ -491,3 +496,72 @@ the application.
 **Unsure.** Which application uses it first. Nothing imports it today; `apack-community` depends on `vue-router`
 and not on this package. Whether tracking fields changes what `bound.state.value !== beforeValue` sees was not
 tested.
+
+## 15. The gate is checked on the store apack uses
+
+RFC 5.5, first half. Small, and it is the part that stops this kind of gap from coming back.
+
+**Scope.** A claim that every output that left is at or below what the store comes back to after a crash. A check
+that injects a crash between a commit and its sync, and between two handlers of one step. The cases a store must
+pass, shipped in the testing kit so that apack can run them on its own elmdb adapter.
+
+**Not in scope.** Turning the gate on (row 16). Any change to apack.
+
+**Must stay true.**
+
+- The crash check **fails** on the wiring apack uses today, a `transact` with no watermark, and names an output
+  that left ahead of its rows. A check that passes here has looked at nothing.
+- The store's cases use no engine of their own: they take a store and a way to crash it.
+- The kit still installs with nothing else.
+
+**Pitfalls.** Simulating the crash on the simulated store only: the point is the real adapter. Marking the
+failing check as expected and moving on without recording it as an open claim.
+
+**Verify.** The check fails under `transact` and passes under a store that is durable on return. `npm run gate`
+shows the claim open, with the reason. A mutant that lets an output go before its commit is durable fails the
+host's check under every schedule of syncs.
+
+**Unsure.** How a crash is injected on a real engine from a test: a child process killed between two calls is one
+way, and it must follow the repo's rules for a process a test starts. How apack runs the kit's cases is apack's
+to wire, and is not part of this row.
+
+## 16. A watermark over elmdb, synced by what is held
+
+RFC 5.5, second half. Do not start until both gates below are met.
+
+**Gates.**
+
+1. elmdb has said whether `durable()` starts a sync or waits for the timed one, and the answer is written here.
+   If it only waits, elmdb needs a way to ask for a sync now, and this row waits on that.
+2. A reading of what an idle answer waits on apack's own store, with its conditions. A reading from another
+   machine suggests half a millisecond to three. The owner decides on apack's figure.
+
+**Scope.** A store that carries one rising watermark over an engine that gives "the last commit" and "durable up
+to now". A held step with something to send asks for a sync when none is under way. A store says what it is:
+watermark, durable on return, or volatile. The testing kit ships a volatile store in one line.
+
+**Must stay true.**
+
+- **left ≤ durable ≤ committed**, each only rising. This is a claim, with a model.
+- One watermark, raised when a sync resolves to the commit noted when it was asked for. No promise for each step.
+- A step with nothing to send asks for no sync. No timer and no interval is added.
+- A bound on what is held, as a claim with a number: past it the system takes no input and a caller is told so. A
+  sync that fails closes the gate through the existing loss path.
+- Under any schedule of syncs, the outputs are the sequence a store durable on return gives.
+- No test or exemplar that uses the `transact` shortcut today is longer after this change.
+
+**Pitfalls.**
+
+- Asking for a sync for every held step, which is a sync for each commit under load. One at a time, and again
+  only if more is held when it ends.
+- Raising the watermark to the last commit at the time the sync **resolves**. It is the commit noted when the
+  sync was **asked for**.
+- Leaving `transact` meaning "volatile" without the word appearing where the caller writes it.
+
+**Verify.** Row 15's crash check passes. The metamorphic check passes on the simulated store under every schedule.
+A reading of idle and loaded delay is in the pull request, with its conditions. Mutants tried: raise the watermark
+to the commit at resolve time; ask for a sync on a step with nothing to send; drop the bound.
+
+**Unsure.** The number for the bound, and what exactly a caller sees past it. What the renamed shortcut is
+called. Whether a sync that fails leaves elmdb able to say what it kept: its types say a durable commit whose
+sync failed "was made all the same".
