@@ -43,12 +43,34 @@ export interface StoreTold {
   readonly lost: (durable: number, why: string) => void
 }
 
+/** How a store's `step` ended: committed with its number, definitely rolled back (`aborted`), or indeterminate (`unknown`). */
+export type StepEnded =
+  | { readonly kind: 'committed'; readonly commit: number }
+  | { readonly kind: 'aborted'; readonly why: unknown }
+  | { readonly kind: 'unknown'; readonly why: unknown }
+
+/** Rejects an awaited `send` whose step did not commit, carrying whether the store aborted or could not say. */
+export class CommitFailed extends Error {
+  readonly kind: 'aborted' | 'unknown'
+  override readonly cause: unknown
+  constructor(kind: 'aborted' | 'unknown', cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    super(`${kind}: ${reason}`, { cause })
+    this.name = 'CommitFailed'
+    this.kind = kind
+    this.cause = cause
+  }
+}
+
 export interface Store {
   /** Whether it says how far it is durable. Where it does not, a step leaves as it commits. */
   readonly watermark: boolean
-  /** Runs a handler, and takes back the rows it wrote if it throws. */
-  readonly unit: Unit
-  /** The number of its last commit. It is read after each step, and is above the one before where the step wrote. */
+  /**
+   * Runs one whole step, handing it `unit` for each handler nested inside the step's transaction, and says how the
+   * step ended. A throw from `step` (or any other member of the store) is treated as `unknown`.
+   */
+  readonly step: (run: (unit: Unit) => void) => StepEnded
+  /** The number of its last commit. Only reads; never commits or alters a transaction. */
   readonly committed: () => number
   /** How far it is durable now. */
   readonly durable: () => number
@@ -311,11 +333,12 @@ export const host = (ports: Ports): Host => {
   /** The same for each piece of work an answer launched, by the work, until it has settled. */
   const working = new Map<number, Delivered>()
   /** What waits for the step an input begins to leave, by the input, until it is taken. */
-  const awaited = new Map<Body, () => void>()
+  type SendWaiter = { readonly resolve: () => void; readonly reject: (error: unknown) => void }
+  const awaited = new Map<Body, SendWaiter>()
   /** What is told whether a start was taken, by the input, until the step that takes it. */
   const starting = new Map<Body, (started: boolean) => void>()
   /** For each step given to the gate and not yet let go or dropped, in the order given, what waits for it. */
-  const leaving: ((() => void) | undefined)[] = []
+  const leaving: (SendWaiter | undefined)[] = []
   /** What each piece of work reported since the last frame, in the order the first of each was reported. */
   const batches = new Map<number, unknown[]>()
   /** Whether a frame has been asked for and has not yet come. */
@@ -454,7 +477,7 @@ export const host = (ports: Ports): Host => {
   }
 
   /** What waits for a step is let go: the step has left, was dropped, or will never be. */
-  const released = (waiter: (() => void) | undefined): void => waiter?.()
+  const released = (waiter: SendWaiter | undefined): void => waiter?.resolve()
 
   /** Hands over what work reported since the last frame, each piece of work's as one input. */
   const flush = (): void => {
@@ -517,6 +540,7 @@ export const host = (ports: Ports): Host => {
     for (const waiter of leaving.splice(0)) released(waiter)
     for (const waiter of Array.from(awaited.values())) released(waiter)
     awaited.clear()
+    for (const taken of Array.from(starting.values())) safe('taken', () => taken(false))
     starting.clear()
     for (const closer of Array.from(closers)) safe('close', () => closer(told))
     closers.clear()
@@ -851,6 +875,34 @@ export const host = (ports: Ports): Host => {
     watch.after?.()
   }
 
+  const failCommit = (
+    kind: 'aborted' | 'unknown',
+    why: unknown,
+    input: Body | undefined,
+    waiter: SendWaiter | undefined,
+    taken: ((started: boolean) => void) | undefined,
+  ): void => {
+    const reason = why instanceof Error ? why.message : String(why)
+    const told = `${kind}: ${reason}`
+    const what = input === undefined ? 'store' : input.kind
+    const rawRef = input === undefined ? undefined : targetOf(input)
+    const ref = typeof rawRef === 'string' ? rawRef : undefined
+    if (taken !== undefined) safe('taken', () => taken(false))
+    safe('defect', () =>
+      outside.defect?.({
+        message: `step ${what} commit ${kind}: ${reason}`,
+        ...(ref === undefined ? {} : { ref }),
+        error: why,
+      }),
+    )
+    if (waiter !== undefined) waiter.reject(new CommitFailed(kind, why))
+    if (closed === undefined) {
+      // Pass the host's last known durable number rather than calling store.durable() on a failed store
+      into({ kind: 'stop', durable, why: told })
+      if (closed === undefined) shut('unconfirmed', 'the system stopped before this was answered', told)
+    }
+  }
+
   const take = (input: Body): void => {
     const from = ties.get(input)
     ties.delete(input)
@@ -858,11 +910,37 @@ export const host = (ports: Ports): Host => {
     awaited.delete(input)
     const taken = starting.get(input)
     starting.delete(input)
-    if (closed !== undefined) return released(waiter)
+    if (closed !== undefined) {
+      if (taken !== undefined) safe('taken', () => taken(false))
+      return released(waiter)
+    }
     const begun =
       input.kind === 'ask' ? deliveries.get(input.from) : input.kind === 'settled' ? working.get(input.work) : undefined
-    const before = store.committed()
-    const stepped = within(begun, () => kernel.step(config, { ...input, at: clock.now() } as Input, store.unit))
+    let before: number
+    try {
+      before = store.committed()
+    } catch (error) {
+      return failCommit('unknown', error, input, waiter, taken)
+    }
+    let stepped: ReturnType<Kernel['step']> | undefined
+    let ended: StepEnded
+    try {
+      ended = store.step((unit) => {
+        stepped = within(begun, () => kernel.step(config, { ...input, at: clock.now() } as Input, unit))
+      })
+    } catch (error) {
+      return failCommit('unknown', error, input, waiter, taken)
+    }
+    if (ended === null || typeof ended !== 'object') {
+      return failCommit('unknown', new Error('the store gave back no step outcome'), input, waiter, taken)
+    }
+    if (ended.kind === 'aborted' || ended.kind === 'unknown') {
+      return failCommit(ended.kind, ended.why, input, waiter, taken)
+    }
+    if (ended.kind !== 'committed' || typeof ended.commit !== 'number' || stepped === undefined) {
+      return failCommit('unknown', new Error('the store did not commit the step cleanly'), input, waiter, taken)
+    }
+    const commit = ended.commit
     // The work an answer launched is delivered as the ask it answers, whichever input began the step
     for (const output of stepped.outputs) {
       if (output.kind !== 'launch' || output.asked === undefined) continue
@@ -871,7 +949,6 @@ export const host = (ports: Ports): Host => {
     }
     if (input.kind === 'settled') working.delete(input.work)
     if (input.kind === 'asker-gone') deliveries.delete(input.from)
-    const commit = store.committed()
     // The answer to an ask that was given up may be held still, and the name is that ask's until it has left
     if (input.kind === 'asker-gone' && open.get(input.from)?.going) {
       if (store.watermark && commit > durable) open.set(input.from, { goneBy: commit })
@@ -908,11 +985,23 @@ export const host = (ports: Ports): Host => {
   }
 
   // A store is durable up to what it holds when it is opened, and says so as that moves
-  if (store.watermark) into({ kind: 'durable', upTo: store.durable() })
-  store.watch({
-    durable: (upTo) => turn(() => into({ kind: 'durable', upTo })),
-    lost: (durable, why) => turn(() => into({ kind: 'lost', durable, why })),
-  })
+  if (store.watermark) {
+    try {
+      into({ kind: 'durable', upTo: store.durable() })
+    } catch (error) {
+      failCommit('unknown', error, undefined, undefined, undefined)
+    }
+  }
+  if (closed === undefined) {
+    try {
+      store.watch({
+        durable: (upTo) => turn(() => into({ kind: 'durable', upTo })),
+        lost: (durable, why) => turn(() => into({ kind: 'lost', durable, why })),
+      })
+    } catch (error) {
+      failCommit('unknown', error, undefined, undefined, undefined)
+    }
+  }
 
   const waitFor = (
     table: Map<string, ((gaveUp: readonly string[]) => void)[]>,
@@ -943,11 +1032,11 @@ export const host = (ports: Ports): Host => {
     stop: (ref) => waitFor(stops, ref ?? '', ref === undefined ? { kind: 'stop' } : { kind: 'stop', ref }),
     drain: (owner) => waitFor(drains, owner, { kind: 'drain', owner }),
     send: (to, event, from) =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         // What another system's step caused carries that step as its origin, into the log of the step that takes it
         const input: Body = { kind: 'event', to, event, ...(from === undefined ? {} : { origin: from }) }
         if (from !== undefined) ties.set(input, from)
-        awaited.set(input, resolve)
+        awaited.set(input, { resolve, reject })
         send(input)
       }),
     ask: (to, ask, args, asker) => {
@@ -1011,7 +1100,13 @@ export const host = (ports: Ports): Host => {
     close: (why) =>
       turn(() => {
         if (closed !== undefined) return
-        into({ kind: 'stop', durable: store.durable(), why })
+        let upTo: number
+        try {
+          upTo = store.durable()
+        } catch (error) {
+          return failCommit('unknown', error, undefined, undefined, undefined)
+        }
+        into({ kind: 'stop', durable: upTo, why })
         if (closed === undefined) shut('unconfirmed', 'the system stopped before this was answered', why)
       }),
     closed: () => closed !== undefined,

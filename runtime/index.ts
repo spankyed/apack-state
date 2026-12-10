@@ -24,9 +24,9 @@ import {
   type State,
   type Written,
 } from '../door/index.ts'
-import { host, type Clock, type Store, type Tie } from '../host/index.ts'
+import { CommitFailed, host, type Clock, type StepEnded, type Store, type Tie } from '../host/index.ts'
 
-export type { Clock, Shown, Store, Tie }
+export { CommitFailed, type Clock, type Shown, type StepEnded, type Store, type Tie }
 
 // ---- A handle ----
 
@@ -182,7 +182,10 @@ export interface Options {
   readonly name?: string
   /** The store its steps commit to. One that says how far it is durable holds each step back until it is. */
   readonly store?: Store
-  /** Without a store: runs a handler as one unit, kept when it returns and undone when it throws. */
+  /**
+   * Without a store: wraps each whole step in one outer call and each handler in a nested call inside it, so a handler
+   * that throws rolls back its own unit while leaving earlier handlers of the same step intact. Must support nesting.
+   */
   readonly transact?: Unit
   readonly clock: Clock
   /**
@@ -414,14 +417,48 @@ const mayStart = (def: unknown, rest: string): boolean => {
   })
 }
 
-/** A store for a system given none: each handler that ran is a commit, and is durable as it returns. */
-const kept = (unit: Unit): Store => {
+/**
+ * A store for a system given none, or given `transact`: one outer call of `transact` wraps each step, with each
+ * handler nested inside it, counting one commit per step that ran at least one handler and durable as it returns.
+ * If a handler throws and its nested `transact` fails to roll back (throwing a different error), the outer call is
+ * aborted rather than committed and the step ends `unknown`.
+ */
+const kept = (transact: Unit): Store => {
   let commit = 0
   return {
     watermark: false,
-    unit: (run) => {
-      commit += 1
-      return unit(run)
+    step: (run) => {
+      let ran = false
+      let tainted: { readonly why: unknown } | undefined
+      try {
+        transact(() => {
+          run((inner) => {
+            if (tainted !== undefined) throw tainted.why
+            ran = true
+            let innerThrew: { readonly error: unknown } | undefined
+            try {
+              return transact(() => {
+                try {
+                  return inner()
+                } catch (error) {
+                  innerThrew = { error }
+                  throw error
+                }
+              })
+            } catch (error) {
+              if (innerThrew !== undefined && !Object.is(error, innerThrew.error)) {
+                tainted ??= { why: error }
+              }
+              throw error
+            }
+          })
+          if (tainted !== undefined) throw tainted.why
+        })
+      } catch (why) {
+        return { kind: 'unknown', why: tainted !== undefined ? tainted.why : why }
+      }
+      if (ran) commit += 1
+      return { kind: 'committed', commit }
     },
     committed: () => commit,
     durable: () => commit,
@@ -599,7 +636,9 @@ export const runtime =
     }
 
     const port: Port = {
-      tell: (to, event, how) => h.send(to, event, how?.origin),
+      tell: (to, event, how) => {
+        void h.send(to, event, how?.origin).catch(() => {})
+      },
       ask: (to, name, args, progress, done, how) => {
         const made = asking(to, name, args, progress, how)
         // `done` is another system's or a transport's: one that throws is a fault, and ends nothing

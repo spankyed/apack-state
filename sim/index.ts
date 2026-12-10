@@ -2,7 +2,8 @@
 // is `@apackdev/orderings`'s, so the same ports run under every order, under orders drawn from a seed, or under one
 // order again. The store says each commit is durable late, or loses one; work lands when its lane is chosen.
 import type { Schedule } from '@apackdev/orderings'
-import type { Calls, Clock, Store, StoreTold } from '../host/index.ts'
+import type { Unit } from '../contract/index.ts'
+import type { Calls, Clock, StepEnded, Store, StoreTold } from '../host/index.ts'
 
 export interface Options {
   /** Whether the store says how far it is durable. Without it a step leaves as it commits. */
@@ -28,6 +29,12 @@ export interface Kept {
   owed: boolean
 }
 
+/** How a case tells the simulated store to end its next step (row 2 adds schedule-driven faults). */
+export type NextStepFault =
+  | { readonly kind: 'aborted'; readonly why: unknown }
+  | { readonly kind: 'unknown'; readonly why: unknown }
+  | { readonly kind: 'throw'; readonly error: unknown }
+
 export interface SimStore extends Store {
   /** Writes a row. In a handler it is part of the step, and taken back with a handler that fails. */
   readonly put: (key: string, value: unknown) => void
@@ -36,6 +43,8 @@ export interface SimStore extends Store {
   readonly count: () => number
   /** Makes it durable up to all it was given, as a store that is flushed as it closes is. */
   readonly flush: () => void
+  /** Tells the store how its next step ends. Cleared once that step runs. */
+  readonly failNext: (how: NextStepFault) => void
 }
 
 export interface Sim {
@@ -54,6 +63,7 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
   let durable = 0
   let lost = false
   let told: StoreTold | undefined
+  let nextFault: NextStepFault | undefined
   const works = new Map<number, Flown>()
   const holds = new Map<number, Kept>()
   const lanes = new Map<string, { readonly label: string }>()
@@ -64,20 +74,38 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
     return found
   }
 
+  const unit: Unit = (run) => {
+    const [held, was] = [new Map(rows), dirty]
+    try {
+      return run()
+    } catch (error) {
+      rows = held
+      dirty = was
+      throw error
+    }
+  }
+
   const store: SimStore = {
     watermark,
-    unit: (run) => {
-      const [held, was] = [new Map(rows), dirty]
-      try {
-        return run()
-      } catch (error) {
-        rows = held
-        dirty = was
-        throw error
+    step: (run): StepEnded => {
+      const fault = nextFault
+      nextFault = undefined
+      const [beforeRows, beforeDirty] = [new Map(rows), dirty]
+      run(unit)
+      if (fault !== undefined) {
+        if (fault.kind === 'aborted') {
+          rows = beforeRows
+          dirty = beforeDirty
+          return { kind: 'aborted', why: fault.why }
+        }
+        if (fault.kind === 'unknown') {
+          dirty = false
+          return { kind: 'unknown', why: fault.why }
+        }
+        dirty = false
+        throw fault.error
       }
-    },
-    committed: () => {
-      if (!dirty) return commit
+      if (!dirty) return { kind: 'committed', commit }
       dirty = false
       commit += 1
       if (watermark) {
@@ -100,8 +128,9 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
         schedule.later(lane('store'), () => confirms(() => mine))
         schedule.later(lane('store group'), () => confirms(() => commit))
       }
-      return commit
+      return { kind: 'committed', commit }
     },
+    committed: () => commit,
     durable: () => durable,
     watch: (tell) => {
       told = tell
@@ -117,6 +146,9 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
     count: () => commit,
     flush: () => {
       durable = commit
+    },
+    failNext: (how) => {
+      nextFault = how
     },
   }
 

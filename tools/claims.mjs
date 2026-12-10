@@ -1274,6 +1274,18 @@ export const CLAIMS = [
     needs: PACKAGE,
   },
   {
+    id: 'host.store-runs-step',
+    says: 'The store runs each whole step through one `step` operation that gives back `committed` with its number, `aborted`, or `unknown`, while `committed()` only reads. A throw from any member of the store is `unknown`. Both `aborted` and `unknown` leave the configuration as it was before the step with none of its outputs leaving, report one defect naming the step and reason, close the system through the gate’s `stop` input at the last known durable number so every open ask ends `unconfirmed` and `onClose` begins with `aborted: ` or `unknown: `, take no input afterwards, reject an awaited `send` with `CommitFailed` carrying `kind` and `cause`, notify a failed `start`’s `taken` callback with `false` while still returning its handle, and produce no unhandled rejection for unawaited steps.',
+    from: 'held-at-the-edge RFC §5.1',
+    needs: { ...HOSTED, ...PACKAGE },
+  },
+  {
+    id: 'package.transact-wraps-step',
+    says: 'Under `Options.transact`, one outer call of `transact` wraps each whole step and each handler runs in a nested call inside it, counting one commit per committed step that ran a handler. A handler that throws rolls back its own nested unit while leaving earlier handlers of the same step intact, matching the kernel’s configuration; where that nested rollback itself throws, the outer call is not committed and the step ends `unknown` rather than as a handler cleanly refused.',
+    from: 'held-at-the-edge RFC §5.1',
+    needs: { ...PACKAGE, real: 5 },
+  },
+  {
     id: 'package.peer-port',
     says: 'A peer is a function, told the event and the step that told it, or a port, told its name, the event and that step as `origin`, so the port of a transport is a peer as it is.',
     from: PARITY,

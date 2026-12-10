@@ -563,7 +563,11 @@ for (const [name, kernel] of kernels) {
     const before = units.length
     sys.send(a, { type: 'INC' })
     await sys.settled()
-    equal([sys.read(a)?.data.n, units.length - before], [1, 1], 'a handler runs in the unit the system was given')
+    equal(
+      [sys.read(a)?.data.n, units.length - before],
+      [1, 2],
+      'one outer step transact and one nested handler unit run for a single-handler step',
+    )
 
     const changed = []
     const off = sys.subscribe((refs) => void changed.push(...refs))

@@ -3,13 +3,13 @@
 // when the clock says, and work lands when its promise does.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, ok } from 'node:assert'
+import { deepStrictEqual as equal, ok, rejects } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { state, stateIn } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
-import { runtime } from '../../runtime/index.ts'
+import { CommitFailed, runtime } from '../../runtime/index.ts'
 import { clock, sqliteStore } from './sqlite-store.mjs'
 
 const kernels = [
@@ -930,5 +930,120 @@ for (const [name, kernel] of kernels) {
       ok(store.durable() >= put, 'which the store had made durable')
     }
     equal(defects, [])
+  })
+
+  // holds: host.store-runs-step
+  test(`${name}: PR #243 1.1 & 1.2: SQLite throw after COMMIT rejects send with CommitFailed, closes system, and refuses a second PUT`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const closed = []
+    sys.onClose((why) => void closed.push(why))
+    let runs = 0
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        on: {
+          PUT: (_e, { data }) => {
+            runs += 1
+            store.put('n', data.n + 1)
+            return { data: { n: data.n + 1 } }
+          },
+        },
+      }),
+    )
+    await sys.settled()
+
+    const boom = new Error('after COMMIT threw')
+    store.failNext({ when: 'after', mode: 'throw', error: boom })
+    await rejects(
+      () => sys.send(s, { type: 'PUT' }),
+      (err) => err instanceof CommitFailed && err.kind === 'unknown' && err.cause === boom,
+    )
+    equal(sys.closed(), true, 'system is closed after unknown commit')
+    equal(sys.read(s)?.data.n, 0, 'displayed state stayed at before-step')
+    equal(store.get('n'), 1, 'SQLite kept the row committed before the throw')
+    equal(defects.length, 1, 'one defect reported')
+    equal(closed.length, 1)
+    ok(closed[0].startsWith('unknown: '), 'onClose reports unknown')
+
+    // Case 1.2: a second PUT is not taken
+    const beforeRuns = runs
+    await sys.send(s, { type: 'PUT' })
+    equal(runs, beforeRuns, 'second PUT was not taken after close')
+  })
+
+  // holds: host.store-runs-step
+  test(`${name}: PR #243 1.3: SQLite throw before COMMIT rolls back cleanly with no open transaction and refuses a second PUT`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const closed = []
+    sys.onClose((why) => void closed.push(why))
+    let runs = 0
+    const s = sys.start(
+      's',
+      state()({
+        data: { n: 0 },
+        on: {
+          PUT: (_e, { data }) => {
+            runs += 1
+            store.put('n', data.n + 1)
+            return { data: { n: data.n + 1 } }
+          },
+        },
+      }),
+    )
+    await sys.settled()
+
+    const boom = new Error('before COMMIT threw')
+    store.failNext({ when: 'before', mode: 'throw', error: boom })
+    await rejects(
+      () => sys.send(s, { type: 'PUT' }),
+      (err) => err instanceof CommitFailed && err.kind === 'unknown' && err.cause === boom,
+    )
+    equal(sys.closed(), true)
+    equal(sys.read(s)?.data.n, 0)
+    equal(store.get('n'), undefined, 'rolled back cleanly before COMMIT')
+    equal(defects.length, 1)
+    ok(closed[0].startsWith('unknown: '))
+
+    // Verify no open SQLite transaction was left behind: a fresh step on the store works cleanly
+    const check = store.step(() => {
+      store.put('probe', 42)
+    })
+    equal(check.kind, 'committed')
+    equal(store.get('probe'), 42)
+
+    // And the closed system refuses a second PUT
+    const beforeRuns = runs
+    await sys.send(s, { type: 'PUT' })
+    equal(runs, beforeRuns)
+  })
+
+  // holds: package.transact-wraps-step
+  test(`${name}: SQLite second handler throw rolls back only its savepoint while keeping the first handler’s row`, async (t) => {
+    const { sys, store, defects } = on(t, kernel)
+    const s = sys.start(
+      's',
+      state()({
+        data: { a: 0, b: 0 },
+        on: {
+          GO: (_e, { raise }) => {
+            store.put('a', 1)
+            raise({ type: 'SECOND' })
+            return { data: { a: 1 } }
+          },
+        },
+        internal: {
+          SECOND: () => {
+            store.put('b', 99)
+            throw new Error('second handler failed')
+          },
+        },
+      }),
+    )
+    await sys.send(s, { type: 'GO' })
+    equal(sys.read(s)?.data, { a: 1, b: 0 }, 'first handler kept, second rolled back')
+    equal(store.get('a'), 1, 'SQLite kept first handler row')
+    equal(store.get('b'), undefined, 'SQLite rolled back second handler savepoint')
+    equal(defects.length, 1)
   })
 }
