@@ -148,9 +148,7 @@ router. Anything in a layer: this row changes no layer's source.
 
 **The rule it adds to every later row.** It is on the tree, so `npm run check` fails until it compiles and
 passes. A row that changes a form it uses rewrites it in the same pull request and shows `feature.ts` before and
-after in the description, under "no real use gets worse": if it got harder to read, or got longer without naming in
-one line a previously implicit transaction or lifetime boundary whose added lines preserve required behaviour,
-reduce unnecessary coordination, and make remaining obligations easier to see, stop and report.
+after in the description, under "no real use gets worse" above: if it breaks that rule, stop and report.
 
 **Verify.** The four cases pass on both kernels. Mutants tried: write the row before the revision is compared;
 let a late completion through; answer before the store says durable. Each fails a case.
@@ -411,15 +409,10 @@ as `prepare`'s result.
   `awaits`: write it again declared, and keep what it shows.
 - The walk for functions in a configuration is a case, and a mutant that stores a closure in an entry fails it.
 - The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
-- One apack file is written in the declared form (see Decided), under "no real use gets worse": no real use in it
-  gets harder to read, and a use gets longer only where the pull request names in one line a previously implicit
-  transaction or lifetime boundary whose added lines preserve required behaviour, reduce unnecessary coordination,
-  and make remaining obligations easier to see.
+- One apack file is written in the declared form (see Decided) and held to "no real use gets worse" above.
 - The two handlers Decided names are written in the forms this row leaves, each shown beside apack's in the pull
-  request. Under "no real use gets worse", if either is harder to read than apack's, or longer without naming in one
-  line a previously implicit transaction or lifetime boundary whose added lines preserve required behaviour, reduce
-  unnecessary coordination, and make remaining obligations easier to see, stop and report it as a finding and do not
-  merge the row: `awaits` is then still on `master`, and the owner has the evidence.
+  request. If either breaks "no real use gets worse" above, stop and report it as a finding and do not merge the
+  row: `awaits` is then still on `master`, and the owner has the evidence.
 
 **Decided.**
 
