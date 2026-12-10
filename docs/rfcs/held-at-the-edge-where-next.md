@@ -269,9 +269,11 @@ type Ended =
 - **A store that throws from either has said `unknown`.** The host believes a store as little as the kernel
   believes its unit.
 - **`aborted` and `unknown` both close the system, in this build, and stay two kinds in the type.** Going on
-  after `aborted` is then a later change of policy and not of the port. The gate already has the path: a loss ends each
-  open ask as `lost`, reports a defect and halts, and the runtime gives back what it holds outside. A commit that
-  throws is a loss the host has to tell the gate of. The two kinds differ in what `onClose` says and in what a
+  after `aborted` is then a later change of policy and not of the port. The gate already has the path, and it is the
+  one `close` takes, its `stop` input: what the store kept leaves, the rest is dropped as `unconfirmed`, every open
+  ask ends, and the runtime gives back what it holds outside. The host adds one defect, naming the step and the
+  store's reason. It is not the gate's `lost` input, which says the store lost what was committed: after `aborted`
+  nothing was committed, and after `unknown` nobody knows. The two kinds differ in what `onClose` says and in what a
   restart may assume: after `aborted` the rows are the last step's, and after `unknown` they have to be read.
 - **Replay stays unbuilt.** Running the step again is sound exactly when the store says `aborted`, because the step
   is a function and nothing of it left. That is the right home for what pull request 236 builds. It still waits for
@@ -281,12 +283,12 @@ The cases, each held on the simulated store and on SQLite, through the package:
 
 | The step was begun by | The commit ends | What must be true after |
 |---|---|---|
-| `send`, awaited | `aborted`, `unknown` or a throw | The promise ends with a failure that says which. The system is closed and `onClose` says why |
-| `ask` | the same | The ask ends `lost`. No ask is left pending |
+| `send`, awaited | `aborted`, `unknown` or a throw | The promise rejects with an error whose `kind` is `aborted` or `unknown` and whose `cause` is the store's reason. The system is closed and `onClose` says why |
+| `ask` | the same | The ask ends `unconfirmed`. No ask is left pending |
 | Work settling, a timer, a view, a peer | the same | Every open ask ends. Nothing reaches the process as an unhandled rejection |
 | Anything | the same | No input is taken afterwards. One defect names the step and the store's reason |
 | One `send` whose handler raises an event, under `transact` | `committed` | One outer call of `transact` holds the step, with one call nested inside it for each handler |
-| A start | `aborted`, `unknown` or a throw | The start is refused, and its handle says so |
+| A start | `aborted`, `unknown` or a throw | `start` still returns its handle and does not throw. The system is closed as above, and the handle reads as any handle of a closed system does |
 
 ### 5.2. The simulated store fails every way a store can
 
@@ -386,11 +388,12 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **A sync past its time is not a loss.** It refuses new asks and raises its own defect, and a sync that returns
   after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The
   existing loss path says rows were lost and halts, and on a busy machine or a slow disk that would be false.
-- **What closes the gate.** As a loss: a commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)), or a wait the
-  store answers `lost` or rejects. As a stop, with what is held dropped as unconfirmed and every open ask ended: the
-  hard count, and a second, much longer time. That stop is sent at once and asks for no further sync. The count is
-  needed because work that settles and timers that expire still commit steps while nothing leaves. The long time is
-  needed because an ask taken before the stall would otherwise never end. Neither says rows were lost.
+- **What closes the gate.** As a loss: a wait the store answers `lost` or rejects, and nothing else. As a stop, with
+  what is held dropped as unconfirmed and every open ask ended: the hard count, a second, much longer time, and a
+  commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)). That stop is sent at once and asks for no further
+  sync. The count is needed because work that settles and timers that expire still commit steps while nothing leaves.
+  The long time is needed because an ask taken before the stall would otherwise never end. Neither says rows were
+  lost.
 - **A `stop` the program asks for asks for one last sync and waits for it no longer than the first time bound.** Then
   what is durable leaves and the rest is dropped, as now. It never waits on a sync that hangs.
 - **How many syncs, as assertions**: a step that only reads, none; k writing steps in one turn, one, for k up to
@@ -770,8 +773,9 @@ state declares outside itself answers two questions: when it exists, and what it
   or one of them goes. `effect` shared a cell with `holds`, which is why it goes.
 - **A new form names its cell first.** One that puts a column into a flag, as a `cancel` option on a single `work`
   key does, is refused: the column is the contract the paper says matters.
-- **Open:** `run` and a `load` with no `from` appear to share a cell. Their difference is listed from design, or
-  one is folded. Not read for this document.
+- **`run` and a `load` with no `from` share a cell and both stay.** They differ in one line, read in `door/`: a
+  `run` reports to its state's handlers as it goes and when it is done, and fills no field; a load fills the
+  field it is named for and reports to no handler.
 
 ### 6.7. A manual for someone building
 
@@ -1007,7 +1011,7 @@ that held a `Date` holds a number, and an event that carried a `Set` carries a l
 
 | | Builds | Its gate |
 |---|---|---|
-| 1 | **The store runs the step.** [5.1](#51-a-commit-ends-one-of-three-ways) and [5.2](#52-the-simulated-store-fails-every-way-a-store-can): `Store.step` gives `committed`, `aborted` or `unknown`, a throw is `unknown`, both close the system through the gate's `lost` path, and one outer call of `transact` holds a step, with a call nested inside it for each handler | Appendix A.1, A.2's commit rows and A.10, and pull request 243's 1.1 to 1.3, through the package, on both kernels, on SQLite and on the simulated store failing at every member |
+| 1 | **The store runs the step.** [5.1](#51-a-commit-ends-one-of-three-ways) and [5.2](#52-the-simulated-store-fails-every-way-a-store-can): `Store.step` gives `committed`, `aborted` or `unknown`, a throw is `unknown`, both close the system through the gate's `stop` input with one defect from the host, and one outer call of `transact` holds a step, with a call nested inside it for each handler | Appendix A.1, A.2's commit rows and A.10, and pull request 243's 1.1 to 1.3, through the package, on both kernels, on SQLite and on the simulated store failing at every member |
 | 2 | **Values are plain and defects are loud.** [5.3](#53-data-is-values) and [5.4](#54-a-defect-is-loud) | Every row of this document's first table passes but the last three, which are steps 4 and 5's. A.6 and A.11 are refused, naming the path. A piece of work that throws is not refused. Before the refusal is on for apack: the three items of 5.3 |
 | 3 | **One way to answer.** [6.1](#61-the-configuration-is-data), [6.3](#63-one-form-for-each-thing-meant) and [6.6](#66-a-ledger-of-forms): `awaits`, `onExit` and `effect` go, `done` becomes optional, `forward` is kept as data, what work was given goes into its entry in the same pass over `reference/` and the models that removes `WorkEntry.awaits`, and pull requests 237 to 239 are cut to replacements | The ledger of forms is a step of `npm run check`. One apack file with `async` answers is rewritten declared, and no real use in it is longer than before |
 | 4 | The binding a field at a time, with `Bound.send`. It touches `package/` alone and goes once step 1's first pull request is in, whose failed commit `Bound.send` passes on | Appendix A.3 gives no needless run |

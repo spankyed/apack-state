@@ -122,8 +122,13 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 **Must stay true.**
 
 - A throw from any member of the store is `unknown`. The host trusts no member not to throw.
-- `aborted` and `unknown` both close the system: every open ask ends `lost`, exactly one defect names the step and
-  the store's reason, `onClose` says which kind, and no input is taken afterwards. They stay two kinds in the type.
+- `aborted` and `unknown` both close the system: every open ask ends `unconfirmed`, exactly one defect names the
+  step and the store's reason, `onClose` says which kind, and no input is taken afterwards. They stay two kinds in
+  the type.
+- An awaited `send` rejects with an error whose `kind` is `'aborted'` or `'unknown'` and whose `cause` is the
+  store's reason. It is one exported class, so a caller can test for it.
+- A `start` whose commit fails still returns its handle and does not throw. The host's `taken` is told `false`,
+  the system is closed as above, and the handle reads as any handle of a closed system does.
 - After a step that did not commit, the configuration in memory is the one from before the step, and none of the
   step's outputs (answers, publications, launched work, timers) has left.
 - A step begun by nothing that awaits it (work settling, a timer, a view, a peer) fails the same way. Nothing
@@ -141,8 +146,11 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 
 - The function in `host/index.ts` that takes turns has a `finally` and no `catch`. Fixing only the awaited path
   leaves A.1 hanging. Write A.1 as a case first.
-- Do not close the system by throwing out of the turn. Use the gate's existing loss path (`into({ kind: 'lost' })`
-  in `host/index.ts`, `core/gate.ts`), so asks are ended by the kernel and not by the host by hand.
+- Do not close the system by throwing out of the turn. Close it the way `close` does in `host/index.ts`: the
+  gate's `stop` input (`into({ kind: 'stop', durable: store.durable(), why })`), then `shut('unconfirmed', ...)`.
+  The host raises the one defect, because `stop` raises none.
+- Do not use the gate's `lost` input for a failed commit. Its defect says "the store lost what was committed",
+  which is false after `aborted` and unknown after `unknown`. `lost` is for a store that says it lost.
 - The kernel calls the unit once per handler today, and a handler that throws is a refusal or a defect, not a
   failed commit. Keep those two apart: a handler's throw is still rolled back and reported as it is now.
 - `kept()` in `runtime/index.ts` counts a commit per handler. After this change it counts one per step. Check
@@ -162,15 +170,8 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 - Mutants tried: remove the catch on the unawaited path; treat `unknown` as `committed`; drop the outer call, so
   that each handler's `transact` stands alone. Each fails a case.
 
-**Unsure.**
-
-- Whether the gate's `lost` input, which takes "durable up to", fits `aborted` exactly, where the rows are known
-  to be the last step's. If it needs a new input kind, that is a kernel change: stop and ask.
-- What a `start` whose commit fails gives back. The RFC says "refused, and its handle says so". The handle's
-  present type was not read for this.
-- What `send`'s promise rejects with. The RFC says "a failure that says which". Its type is yours to propose.
-- elmdb's nesting and its two failures were read in `@elmdb/ears` 0.1.0 and not run. apack is not touched here,
-  so this does not block; do not claim it as tested.
+**Not verified.** elmdb's nesting and its two failures were read in `@elmdb/ears` 0.1.0 and not run. apack is not
+touched here, so this does not block; do not claim it as tested.
 
 ## 2. The simulated ports fail every way
 
@@ -201,8 +202,8 @@ copy of the tree: the simulated host finds it.
 RFC 5.4. Appendix A.2 (the silent row). Small, and independent of everything else.
 
 **Scope.** `package/`'s `system` reports a defect to the console when given no `onDefect`. The testing kit's
-`fromEvents` fails a test on any defect today. It gains a way for a test to say which defect it expects, and
-`defectGuard` is folded into that or kept beside it with one line saying how they differ. A sink that throws is itself
+`fromEvents` fails a test on any defect today. It gains an option, `expects`, a function given each defect that returns
+true for one the test expects. `defectGuard` is removed: `expects` is the one way. A sink that throws is itself
 reported. `onFault` gets the same default: the package prints a fault when given no sink for one.
 
 **Must stay true.**
@@ -217,8 +218,9 @@ or `host/`, which the layer table forbids.
 **Verify.** A.2's silent row prints. A test in the kit with an unexpected defect fails, and with an expected one
 passes. A sink that throws produces a report. `npm run package:smoke` passes.
 
-**Unsure.** How a test says it expects a defect. `defectGuard` exists in the testing kit; whether to keep its
-name is yours to propose. What is printed (fields, order) is not specified.
+**What is printed.** One `console.error` call for a defect, with, in this order: the defect's kind, the path of
+the state it was in, the event or ask that was being handled, and the error with its stack. A fault prints the
+same way through `console.warn`.
 
 ## 4. Values are plain
 
@@ -328,14 +330,15 @@ removes the entry's `awaits`.
 - The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
 - One apack file is written in the declared form (see Unsure) and no real use in it is longer than today.
 
-**Unsure.**
+**Decided.**
 
-- **Where the rewritten apack file lives.** apack installs `legacy`, so the file cannot be changed in apack.
-  My reading: an exemplar in `exemplars/` that transcribes one apack file with `async` answers, naming its
-  source and commit. `packages/default-setup/src/features/library/be/system.ts` is a candidate: it has ten such
-  answers and the callback helper. Confirm the choice with the owner before writing it.
-- How `forward`'s entry is spelled. 6.1's table says what it holds, not its type.
-- Whether anything in `sim/` or the models depends on `onExit`. Not read.
+- **The rewritten apack file is an exemplar.** apack installs `legacy`, so the file cannot be changed in apack.
+  `exemplars/library.ts` transcribes `packages/default-setup/src/features/library/be/system.ts` at apack's
+  `1b6afd4107`, which has ten `async` answers and the callback helper, and names that source and commit in its
+  first comment.
+- **`forward`'s entry is `{ to, ask, args }`**: the address forwarded to, the ask's name, and its args.
+
+**Not read.** Whether anything in `sim/` depends on `onExit`. Search before removing it.
 
 ## 7. `effect` goes into `holds`, and one constructor
 
@@ -358,8 +361,8 @@ what `acquire` is given.
 **Verify.** `flow-runs.ts` behaves as before under its existing cases. No exemplar uses `stateIn` or `effect`.
 Type tests for `defineNet` cover a wrong peer name and a wrong ask.
 
-**Unsure.** Whether pull request 238's hold with a function entry is wanted as the short form. The RFC's table
-for 238 says yes. If it makes two ways to write a hold, report that before adding it.
+**Decided.** Pull request 238's hold with a function entry is taken: it is the short form `effect` becomes, as the
+RFC's table for 238 says. It is the same hold with `release` left out, not a second form.
 
 ## 8. The ledger of forms
 
@@ -383,10 +386,13 @@ check that apack does not do: that form is removed instead.
 **Verify.** Remove an exemplar's use of a form on a copy: the check fails and names the form. Add a key to the
 door's definition type on a copy: the check fails.
 
-**Unsure.** Whether `run` and a `load` with no `from` share a cell: the RFC leaves it open. Read both in `door/`,
-and report whether they differ in one line or one folds into the other. Do not fold either here. Whether apack
-really uses `exit` and `invariants` enough to earn exemplars. If no real use is found
-in apack at `1b6afd4107`, report it; the owner decides between an exemplar and removal.
+**Decided.**
+
+- **`run` and a `load` with no `from` share a cell and both stay.** Their rows say how they differ: a `run`
+  reports to its state's handlers as it goes and when it is done, and fills no field; a load fills the field it
+  is named for and reports to no handler.
+- **`exit` and `invariants` get exemplars**, each transcribing a real use in apack at `1b6afd4107` and naming it.
+  A form with no real use there is removed in this row, which is what the check is for.
 
 ## 9. The binding, a field at a time
 
@@ -432,8 +438,9 @@ is not cleaned up when a root stops. Changing the draft before the model of it e
 100 and 100,000 untouched objects. A program that starts a child beside many others covers `both`, which A.4
 does not reach.
 
-**Unsure.** The host's queues and the watermark's scan were not measured. Measure them and report; change them
-only if the measurement says so. How the check should bound noise is yours to propose.
+**Unsure.** The host's queues and the watermark's scan were not measured. Measure them and report; change them only if
+the measurement says so. The check bounds noise by comparing a ratio: the cost at two sizes, one ten times the other,
+must differ by less than a set factor. It never compares a time with a fixed number.
 
 ## 11. What is held, finished: design only
 
@@ -518,8 +525,8 @@ fakes for what is outside, and is run under every ordering, or under as many as 
 
 - That `@apackdev/orderings` drives a system built by the runtime as it drives the bare host. It was read in
   `sim/`, `models/world.ts` and the library's types, and not run. Prove it with the first case before the rest.
-- The shape of what a test hands `explore`. That is the design note's to propose.
-- Whether folding equivalent orderings is sound for a whole system. If unsure, do not fold, and say so.
+- The shape of what a test hands `explore`. The design note states it, and the note is reviewed before code.
+- Equivalent orderings are not folded in this row. `reduced` is `false` in every result, and says so.
 
 ## 14. The router binding
 
@@ -546,8 +553,8 @@ commit that fails, and one for a host that commits later. One real use of it, as
 the application.
 
 **Unsure.** Which application uses it first. Nothing imports it today; `apack-community` depends on `vue-router`
-and not on this package. Whether tracking fields changes what `bound.state.value !== beforeValue` sees was not
-tested.
+and not on this package. A case in this row shows what `bound.state.value !== beforeValue` sees once fields
+are tracked apart.
 
 ## 15. The gate is checked on a store that syncs later
 
@@ -590,9 +597,8 @@ nothing is lost and the case passes for the wrong reason. That crash is simulate
 store set to be durable on return. `npm run gate` shows the claim open, with the reason. A mutant that lets an output
 go before its commit is durable fails the host's check under every schedule of syncs.
 
-**Unsure.** Whether the crash between two handlers can be made real on SQLite with a child process killed between
-two calls. If it can, it must follow the repo's rules for a process a test starts. If not, simulate it and say
-so.
+**Decided.** The crash between two handlers is simulated here too, on `sim/`'s store. No process is started or
+killed by a test in this row. A real crash on a real engine is apack's, on its adapter.
 
 ## 16. The host asks for the sync, and a store says what it is
 
@@ -630,10 +636,10 @@ defect naming the bound, and past the hard one the gate closes.
   that answers after the soft time is an ordinary success.
 - **The count bound.** Soft and hard: a number of held steps. Work that settles and timers that expire still
   commit steps during a stall, which is why a count is needed beside the time.
-- The gate closes as a loss on a commit that fails (row 1), and on `lost` or a throw from the ask. A bound never
-  closes it as a loss. Past a hard bound the host sends the gate's `stop` input at once (`core/gate.ts`), asking
-  for no further sync: what the store has told durable leaves, the rest is dropped as `unconfirmed`, and open
-  asks end. Nothing is said to be lost.
+- The gate closes as a loss on `lost` or a throw from the ask, and on nothing else. A commit that fails closes it as a
+  stop (row 1), and a bound never closes it as a loss. Past a hard bound the host sends the gate's `stop` input at
+  once (`core/gate.ts`), asking for no further sync: what the store has told durable leaves, the rest is dropped as
+  `unconfirmed`, and open asks end. Nothing is said to be lost.
 - A `stop` the program asks for is different: it asks for one last sync and waits for it no longer than the soft
   time. Then what is durable leaves and the rest is dropped, as now.
 - How many syncs, asserted: a step that only reads, 0; k writing steps in one turn, 1, for k up to the set
@@ -666,14 +672,21 @@ watermark to the commit at resolve time; ask for a sync on a step with nothing t
 as a loss on the soft time; close it as a loss on the hard time; make `stop` wait for a sync without limit; raise the
 watermark across an epoch on the number, in `sim/`'s store, which the kit's case then fails.
 
-**Unsure.**
+**Decided.**
 
-- The numbers for the two bounds and for the steps in a long turn, and what exactly a caller sees past each.
-  Propose them, as claims.
-- What the renamed shortcut is called.
-- Where the rule about epochs belongs: in the host, which would need the store to say which epoch a number is
-  of, or in each adapter, held by the kit's case. This plan assumes the adapter. If the port can carry it
-  cheaply, report that before choosing.
+- **The bounds' starting values**, each an option of the runtime with this default, each a claim:
+
+  | Bound | Soft | Hard |
+  |---|---|---|
+  | Time since a sync was asked for | 1,000 ms | 30,000 ms |
+  | Held steps | 1,024 | 16,384 |
+
+  A long turn asks for a sync after 64 steps. Past a soft bound an ask from outside ends `unavailable`, and a
+  `send` from outside rejects, each naming the bound. The values are the owner's to change once row 16's
+  readings exist.
+- **The shortcut is `volatile(transact)`.** `system({ transact })` no longer compiles, and its error names
+  `volatile`. The kit's one-line store is the same function.
+- **The epoch rule is the store's**, held by the kit's case. The host's port is given no epoch.
 
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
 on. Letting a step that touched no store leave early, and starting a load early, wait for that reading, each as a
