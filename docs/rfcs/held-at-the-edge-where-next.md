@@ -1,6 +1,6 @@
 # Held at the edge: where apack-state and the paper go next
 
-Status: proposed, 2026-12-10. Its eight decisions are taken, by the owner on 2026-12-10.
+Status: proposed, 2026-12-10. Its nine decisions are taken, by the owner on 2026-12-10.
 [Section 12](#12-what-was-decided) lists them and what each costs.
 
 Everything under "Measured" was run for this document on `master` at `5e1a62d`, on Node 24.16.0.
@@ -559,14 +559,14 @@ confirmed it. A caller that must know reads the rows.
   host's own closing, not by those outputs: every ask ends, work is aborted, each hold's `release` is started.
   The code does this on both paths. The case on SQLite (`checks/real/system.test.mjs`) covers a close with a
   held answer, and the plan's row 16 adds a loss and a held launch, release and abort.
-- **An input from a reader that is behind already ends well, with one limit.** A reader sees the last step
-  published. The owner it shows may have left in a step committed and not yet durable. An event sent to it is
-  the ordinary race of a click against a close. The runtime tells an address that never was, which it reports
-  as a defect, from one whose state has left, which it passes on, and it decides on the committed
-  configuration. The kernel then gives an `ignored` trace and no defect, and an ask ends `unavailable`. The
-  limit: a handle names a place and not an incarnation, by design. Where the place has been started again, an
-  event addressed to it is handled by whoever is there now. An application for which that is wrong carries a
-  revision in the event and compares it, as row 0a's import does.
+- **An input from a reader that is behind already ends well, with one limit.** A reader sees the last step published.
+  The owner it shows may have left in a step committed and not yet durable. An event sent to it is the ordinary race
+  of a click against a close. The runtime tells an address that never was, which it reports as a defect, from one
+  whose state has left, which it passes on, and it decides on the committed configuration. The kernel then gives an
+  `ignored` trace and no defect, and an ask ends `unavailable`. The limit: a handle names a place and not an
+  incarnation, by design. Where the place has been started again, an event addressed to it is handled by whoever is
+  there now. [Section 5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing) closes that for what a component
+  sends.
 - **`unknown` is finished.** A store that ends a step `unknown` has stopped trying. The rows either have the
   step or never will. A store whose commit could still land after it answered would break this, and is not a
   store this package can run on: it is an assumption on every store, stated in the plan.
@@ -591,6 +591,67 @@ whatever it closed over. The package hands a handler no database, so rows a hand
 closed over. Work is outside all of this by design. It does I/O, and only its outcome, as an input, is part of
 a step. Exploring every order ([section 8](#8-the-dividend)) is sound to the extent the handlers explored keep
 to that assumption, and where they read rows, to the extent those rows are the simulated store's.
+
+### 5.7. A click reaches the state it was shown, or nothing
+
+The lifetime rule stops one step short of the application. Work that ended, a timer that fired and a hold that was
+acquired are each checked against what their state still holds, and one that is stale takes no step
+(`step.stale-takes-none`). An event or an ask from outside is checked against nothing but an address. So a click on an
+editor that was closed, where another was opened at the same address, is handled by the other one. The gate of section
+5.5 widens that, since a reader is behind by as long as a sync takes.
+
+The kernel already has what is needed. Every state running at an address has a `run`, "which run of the address this
+is", a number from the counter in the configuration, given once and kept while the state moves between its own states
+(`Running`, `core/index.ts`). A child begun again with other arguments is another run. Nothing outside the kernel sees
+the number, and no input can name it.
+
+**The rule: what a component sends reaches the run it was shown, or nothing.**
+
+- **An event and an ask may name a run.** One that does is taken only where the state running at its address has that
+  run. Otherwise no handler runs: an event leaves an `ignored` trace that says the run it named has ended, and its
+  `send` resolves; an ask ends `unavailable`, saying the same. It is one comparison before any handler, made on the
+  committed configuration, and nothing is kept for a run that ended.
+- **A reader is told the run beside the snapshot.** The kernel gains a reader for it, as it has `read`. It is not a
+  field of `Value`: a handler does not see it, and no case that compares a snapshot changes.
+- **The binding names it, and nobody writes anything.** `Bound.send` names the run last shown at its address, and goes
+  on naming it while the component is shown nothing there. It sends by place only where it was never shown a run. That
+  is the edge of what is promised: a component that mounts while nothing is shown at its address, and sends before it
+  is shown anything, reaches whoever is there.
+- **A handle names a place, as it does today** (`handle.is-an-address`), and `Handle` is not changed. `start`, `at`
+  and `child` give what they give now. Naming a run is the binding's, inside the package: nothing a program imports
+  can do it, and `System` is not changed. It is exported when a caller outside the package needs it, and not before:
+  apack has none.
+
+**What is left by place, on purpose.** A stop: its input has no run to carry and its waiters are matched by address,
+and nothing has shown a stop reaching the wrong run to be a problem. What a handler tells or raises, which is in the
+step and cannot be stale. A peer, which names a role. And a program's own handle from `start`, which is the smaller
+half of the problem: making it name a run means a handle that learns its number after `start` has returned, and was
+drafted and turned down for that.
+
+**A run is good for one life of a system.** A system made again numbers its runs from the start, so a run kept from
+before names nothing true. No restart is built, and one that is has to say what a run from before means.
+
+**What it does not do.** A run answers "is this the one I was looking at". It does not answer "is it as I saw it". A
+document saved by another window is the same run with other data, and an event that depends on what was seen still
+carries a revision and compares it, as row 0a's import does. That is also the answer for a `send` kept in a closure,
+by a toast's Undo or a dialog: it names the run shown when it is called, not when it was made, and what it mostly
+races is another edit of the same run, which no run number tells apart. An action that must reach what it was made for
+carries what it was made for.
+
+**A binding goes on following its address.** Binding one run for a component's life, with the next run given a new
+component by `:key`, was drafted and turned down on a count of apack at `1b6afd4107`: about 150 uses of `useState`,
+some 70 of them a child of a fixed name, and none whose key moves. A child there is begun again under a panel that
+stays, when a repository, a sign-in or the chat shown changes, and one panel binds as many as seven states
+(`PullRequestPanel.vue`). A component cannot key itself, so each such panel would become a shell and an inner
+component, and would lose what it held on every restart of a child. That makes a real use harder to read, which stops
+it.
+
+**What it costs.** One optional field on two inputs, one reader, and one claim. Nothing that exists changes what it
+means. It is decision 9, and the plan's row 17 builds it.
+
+**Read for this, and not run:** `Running.run`, `takeEvent` and `takeAsk` in `core/index.ts`; the handles and `named`
+in `runtime/index.ts`; `package/vue.ts`; and by a second reader `reference/index.ts`, the host's queue and
+`tools/claims.mjs`.
 
 ## 6. Milestone 2: one way
 
@@ -624,12 +685,18 @@ So the forms that answer with work are not two spellings of one thing:
 | Survives the configuration being written down | Yes | No |
 | Exemplars that use it | 3 | 0 |
 
-**What the last row but one buys, and what it does not.** A declared answer makes the configuration something that
-can be written down and shown. It does not by that make a system start again from one. For that, a name has to
-mean the same function in the build that reads the configuration as in the build that wrote it, and a declared
-function must close over nothing that changes and is not in the configuration. Neither is specified here: no
-rule for a definition's identity, none for versions, and no row builds a restart. Declared answers are what a
-restart needs first, and no more is claimed.
+**What the last row but one buys, and what it does not.** A declared answer makes the configuration something that can
+be written down and shown. It does not by that make a system start again from one. For that, a name has to mean the
+same function in the build that reads the configuration as in the build that wrote it, and a declared function must
+close over nothing that changes and is not in the configuration. Neither is specified here: no rule for a definition's
+identity, none for versions, and no row builds a restart. Declared answers are what a restart needs first, and no more
+is claimed. A restart needs a second thing nobody has designed: a rule for work that may already have run outside. The
+configuration can say an operation is pending, with its name and what it was given. It cannot say whether the world
+already has its effect, where the process died after the effect and before the step that records it. Launching it
+again is safe only where the operation is idempotent, or carries an identity the other side refuses twice, or is first
+reconciled against what is outside. FoundationDB's guide says the same of a transaction whose outcome is unknown.
+Until that rule exists, what this builds is a configuration that can be written down and read back, and that is all
+the paper may claim of it.
 
 `legacy` declined a scoped `commit(fn)` because it is "a change to a state that no event names", and then the
 rewrite added `then`, which is one. The real rule was never that an event must name a change. It is this:
@@ -938,6 +1005,12 @@ resource, a system on a store), each compiled by the check as a program that imp
 form with its contract in three lines; and the inspector and the testing kit brought across, which the README
 already promises.
 
+It also says what belongs in one system, which nothing says today. States share a system because they have to change
+together: one step, one commit, one snapshot. They pay for it together too. A handler that is slow holds up every
+state in the system, a step that does not stop halts for all of them, and a commit the store fails closes all of them.
+So the rule is the need and not the application: what must be seen to change at once goes in one system, and what
+merely ships in the same program may be two, joined by a peer.
+
 ## 7. Milestone 3: locality
 
 Done when each row below is a claim with a measurement in the check that grows what the update does not touch and
@@ -1071,7 +1144,8 @@ What is not this: acknowledging before the sync and accepting the loss, as Postg
 | Group commit (DeWitt and others, 1984), and Aether's flush pipelining (Johnson and others, 2010) | One sync for many commits. In Aether a transaction finishes without waiting and only its reply is held until the log is flushed past it |
 | Raft's commit index, Kafka's high watermark | One rising number that readers are held behind |
 | Durable execution: Durable Functions (Burckhardt and others, 2021), Temporal | Sequential code made restartable by replaying it against recorded results. It is the honest price of a generator, and why section 6.1 matters |
-| Syndicate's blocking expressions, which a review of this work cited for sequential authoring over events | **Not verified.** The dissertation's page was read to chapter 4 and has nothing of it there. Chapters 5 to 8 were not reached. Do not cite it until someone has read them |
+| Defunctionalization (Reynolds 1972; Danvy and Nielsen, "Defunctionalization at work", 2001) | A function kept for later, replaced by a name and the data it closed over, with known code that reads the name. That is what section 6.1 does to an answer's phases, by hand and for one form. It is a relation to that work and not an instance of the general transformation. Given by a review; neither paper was read |
+| Syndicate's blocking expressions, which a review of this work cited for sequential authoring over events | **Not verified.** The dissertation's page was read to chapter 4 and has nothing of it there. A later review places it in section 6.5, as `react/suspend`: a handler's continuation captured and held as a nested facet, with the world free to change meanwhile. That was not read here. If it is so, sequential syntax and explicit lifetimes are not at odds, and declared phases are a choice for a configuration that can be read, not a finding that continuations are unsound. Do not cite it until someone has read it |
 
 With Elm cited, the contribution is easier to say and stronger: **the Elm step, given a database transaction it
 takes part in, a savepoint for each handler, lifetimes checked by generation, and an output commit.** Each part has
@@ -1087,6 +1161,13 @@ a precedent. The combination, with an implementation that can be run under every
 | H4 | Because a step is a function, the workspace can be explored under every ordering with no control of a scheduler, and that finds defects the other version has. A tool such as Coyote may find them too, with that control: the comparison is of what each needs, not of what is possible | The other version explored as fully, or no defect found |
 | H5 | A developer new to both finds and fixes a lifetime defect faster here | A counterbalanced study |
 
+**Two limits the paper's section on guarantees states, with the guarantees.** A step that reaches its budget is
+published with what it had done, which may be part of what its states meant: reconciling can be unfinished and what
+was queued is dropped. It is atomic and it is not complete. And until [section
+5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing) is built, a result loses its authority when its owner
+leaves, for work, a timer and a hold, and not for an event from outside. After it, that holds for what a component
+sends, and a handle a program holds still names a place.
+
 H1 and H2 are engineering, are false today, and are milestones 1 and 3. H4 is the one that would make the paper
 worth reading, and it is section 8's first item.
 
@@ -1096,6 +1177,11 @@ worth reading, and it is section 8's first item.
 |---|---|---|
 | A scoped `commit(fn)` inside work | It keeps authority across a wait, which rule 1 removed, and it is a function in the configuration | Nothing I can see. Declared phases say the same |
 | Generators, `function*` work | A suspended generator cannot be written down. Made restartable, it is durable execution: replay against recorded results, with every resumption the kernel's | Section 8's recording, built, and then a decision to build durable execution on it |
+| Undoing a whole step that reaches its budget | The budget also paces a state that starts more children than the budget across several steps. An input that happened once would be used up with its handler never run. The kernel's mode for taking an input with no handler stops a polling load for good and runs no exit ([section 5.6](#56-the-contract-in-one-place)) | A way to take a fact with no handler that leaves loads, slots and exits as a handled step does, and a budget that no longer paces reconciling |
+| A handle from `start` that names its run | The run is given inside the step, after `start` has returned, and inputs are built when they are called. It reverses `handle.is-an-address` ([section 5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing)) | A host that knows a run before `start` returns |
+| A public way to name a run, `system.shown` | Nothing outside the package needs one, and a form with no real use is removed (decision 5) | A caller outside `package/` that has to name a run |
+| A binding fixed to one run, the next run given a new component by `:key` | A component cannot key itself. Counted in apack: children are begun again under panels that stay, and one panel binds seven states, so each such panel becomes a shell and an inner component and loses what it held. It reverses `package.binding-follows-its-address` | A count of apack showing no component bound to a child that is begun again under it |
+| A `send` an author fixes to the run shown now, for a closure | It has to be remembered, and forgetting it says nothing. What a kept `send` mostly races is another edit of the same run, which a run does not tell apart | A use where a revision in the event cannot serve |
 | `take(event)` inside work | It hides a state inside a function, so `at` and the graph say nothing of what can be done now | Nothing. Waiting for an event is a state |
 | A replay after a write conflict (pull request 236) | No store apack uses can produce one | A store that aborts for a reason running again cures |
 | Parallel regions | The paper's own choice: one path, and composition for what runs side by side | A real fork and join that a coordinator state says badly |
@@ -1124,7 +1210,7 @@ Two that are merged, which reviews of this document asked about:
 
 ## 12. What was decided
 
-All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
+All nine are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
 244) converged on the same day, and decision 4 was widened after a later review found that refusing a cycle was
 not enough. That agreement is not a review by anyone independent: the four were written by
 agents of one lineage.
@@ -1145,10 +1231,12 @@ agents of one lineage.
    That second stage is where the decision may be looked at again, with the evidence.
 4. **State data may not hold itself, and a value reached twice is a value, not a cell.** A cycle is refused. An object
    may sit in two places, and an edit through one of them changes that place alone. That is what the data is after it
-   has crossed the wire or been read back from rows, where nothing is shared, so it is the only meaning that survives
-   a restart. It changes what the draft does today, which is to change both places (`door/draft.ts`). Refusing a cycle
-   alone would not do: what is left is a graph with shared nodes, and a draft that finishes from the paths it wrote
-   would leave the other place stale. Together they buy a draft that costs what it touches.
+   has crossed the wire or been read back from rows, where nothing is shared, so it is the meaning that survives a
+   restart with nothing added. A graph can be written down with its sharing and its cycles kept, by naming each node;
+   that was not chosen, since every read would then rebuild identity that JavaScript gives and rows do not. It changes
+   what the draft does today, which is to change both places (`door/draft.ts`). Refusing a cycle alone would not do:
+   what is left is a graph with shared nodes, and a draft that finishes from the paths it wrote would leave the other
+   place stale. Together they buy a draft that costs what it touches.
 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
    `follows`, `exit` and `invariants` are owed.
 6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
@@ -1161,6 +1249,11 @@ agents of one lineage.
    sync, about three milliseconds on the one machine read, and a write with no output nothing. The figure is confirmed
    by a reading on apack's own store when its adapter is written. That reading is where the decision may be looked at
    again, and the bounds are options, so a worse figure changes a number first.
+9. **A click reaches the state it was shown, or nothing.** An event and an ask may name a run of an address, the
+   binding names the one it was shown, and a handle still names a place. [Section
+   5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing) has the rule. It costs one optional field on two
+   inputs, one reader and one claim, and changes the meaning of nothing that exists. Taken 2026-12-10, after the other
+   eight.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
@@ -1189,12 +1282,13 @@ list.
 | 5 | The rest of [section 7](#7-milestone-3-locality), the draft after 2 | Each row a claim with a measurement in the check |
 | 6 | [6.4](#64-what-is-held-finished) | `open-files.ts` rewritten on it |
 | 7 | The runtime takes `calls`, after 1. Then [section 8](#8-the-dividend)'s first item for one system, once step 3 has removed `awaits` | The package's options are unchanged. A race seeded in an exemplar is found, and replayed from what the failure gave. A run that was not complete says so |
-| 8 | apack moves, after 1 to 3, 6, 7, 11 and 12, with its measures written first, with its adapter over elmdb's version 3 ([5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too)), and after the key press of [section 6.1](#what-apack-holds-today) has a design. That design is apack's to write, in `@apackdev/sdk/fe`, and has no step here | As the README has it. The three items of 5.3 are done. The adapter passes the testing kit's cases for a store, and the reading of the delay on apack's store is in the adapter's pull request |
+| 8 | apack moves, after 1 to 3, 6, 7, 11, 12 and 14, with its measures written first, with its adapter over elmdb's version 3 ([5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too)), and after the key press of [section 6.1](#what-apack-holds-today) has a design. That design is apack's to write, in `@apackdev/sdk/fe`, and has no step here | As the README has it. The three items of 5.3 are done. The adapter passes the testing kit's cases for a store, and the reading of the delay on apack's store is in the adapter's pull request |
 | 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
 | 10 | The router binding, on the binding of 4, from pull request 246. After 1 to 3, so that it does not take from them | Its cases pass on a send that returns a promise and a binding that tracks fields. Its use is shown by its cases, which mount a component under a router |
 | 11 | [5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too), first half, after 1 and before 8: the claim, the crash check, and a store's cases in the testing kit | The crash check fails on a store wired as apack's is today, a `transact` with no watermark, and names the output that left |
 | 12 | 5.5, second half, before 8: the host asks for the sync, the bounds, a store that says what it is. All in this package, on the simulated store | The crash check and the sync counts pass under every schedule. No test or exemplar gains a line |
 | 13 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
+| 14 | [5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing): what a component sends names the run it was shown. After 1 and 4 | A click on a state that was stopped and started again at its address reaches nothing, on SQLite through the binding with the sync held. A handle reaches the one there now, as before |
 
 ## 14. What was run, what was read, and what was not verified
 
@@ -1256,11 +1350,15 @@ checkpoints on a timer; and in apack at `1b6afd4107`, where `INSTALL_PACK` and `
 **Read and not run, for section 5.6:** `core/gate.ts`, where a held step keeps all its outputs and a dropped one
 settles only its askers; `host/index.ts`, where `defect` and `trace` are acted on as a step leaves; `docs/design.md`,
 "the kernel undoes a handler that throws", and the step's budget; `conformance/held.ts` and `conformance/drain.ts`,
-which already hold an acquire that lands after its state was left; and for the budget, `halt`, `drain` and
-`refusing` in `core/index.ts` and `reference/index.ts`, with the cases and claims that hold a halted step's prefix.
+which already hold an acquire that lands after its state was left; for section 5.7, `Running.run`, `takeEvent` and
+`takeAsk` in `core/index.ts`, the handles of `runtime/index.ts` and `package/vue.ts`; and for the budget, `halt`,
+`drain` and `refusing` in `core/index.ts` and `reference/index.ts`, with the cases and claims that hold a halted
+step's prefix.
 
 **Not verified:**
 
+- the defunctionalization papers and section 6.5 of the Syndicate dissertation, both given by a review of this
+  document and neither read;
 - that P and Coyote explore by controlling the scheduler under a program, which is said in the summary and in
   H4 from what is generally reported of them: neither was read;
 - elmdb's `holds` option is agreed and not built, and that elmdb opens a unit only after a failed session is

@@ -1250,6 +1250,12 @@ export const CLAIMS = [
     needs: PACKAGE,
   },
   {
+    id: 'package.binding-follows-its-address',
+    says: 'What a component is bound to is an address, not one run of it: through a stop it keeps the last it read, and it shows whatever is started there next.',
+    from: 'held-at-the-edge RFC, section 5.7',
+    needs: PACKAGE,
+  },
+  {
     id: 'package.wait-ends',
     says: 'A wait settles with what the state shows once its test holds, and is otherwise given up, saying why, when the state is not running as it begins or stops, when the system closes, when its test throws, when its signal aborts, or once as many steps that changed that state as it is bounded by have left with the test not holding; steps that changed only other states do not count. Once it has settled it holds nothing of the system’s or the signal’s.',
     from: PARITY,

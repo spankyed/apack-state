@@ -40,6 +40,7 @@ const mounted = (t, resolve) => {
   return { sys, app, useState, setup }
 }
 
+// holds: package.binding-follows-its-address
 test('a component reads a state by name, is told when a step that changed it leaves, and sends it events', async (t) => {
   const { sys, useState, setup } = mounted(t, (name) => `pack/${name}`)
   const handle = sys.start('pack/counter', counter)
