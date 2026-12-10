@@ -648,12 +648,14 @@ fails when the cost grows with it.
 | The host's queues shift and unshift arrays | Not measured | What is taken | Measure first |
 | A watermark scans every open ask | Not measured | The asks it lets go | Measure first |
 
-Two more belong to the binding and are fixed with it, both from pull request 242:
+Two more belong to the binding, both from pull request 242:
 
 - **`Bound.send` is typed `void`** (`package/vue.ts`) and drops the promise `System.send` gives, so a commit that
   fails under [section 5.1](#51-a-commit-ends-one-of-three-ways) is lost to the component. It returns the promise.
-- **`useRouteSync` assumes a send is kept before it returns** (`package/vue-router.ts`), by a comment. It waits on
-  the promise, or refuses a host that commits later.
+- **`useRouteSync` assumes a send is kept before it returns**, by a comment, and tells a change by the snapshot's
+  identity. Both change under this section. Nothing imports the router binding today, so it is taken off `master`
+  (pull request 245) and kept as a draft (pull request 246). It is planned and not abandoned: it is built again on
+  the binding once that has settled, waiting on the promise or refusing a host that commits later.
 
 **What the compiler costs is recorded, not gated:** `tsc --extendedDiagnostics` over the exemplars and the type
 tests, for each pull request, and a bound on the declaration is tried before `ArgsRefused` is kept (pull request
@@ -830,13 +832,14 @@ The first three are pull requests, in this order.
 | 1 | **The store runs the step.** [5.1](#51-a-commit-ends-one-of-three-ways) and [5.2](#52-the-simulated-store-fails-every-way-a-store-can): `Store.step` gives `committed`, `aborted` or `unknown`, a throw is `unknown`, both close the system through the gate's `lost` path, and `transact` is called once for a step with each handler nested | Appendix A.1, A.2 and A.10 and pull request 243's 1.1 to 1.3, through the package, on both kernels, on SQLite and on the simulated store failing at every member |
 | 2 | **Values are plain and defects are loud.** [5.3](#53-data-is-values) and [5.4](#54-a-defect-is-loud) | Every row of this document's first table passes. A.6 and A.11 are refused, naming the path. A piece of work that throws is not refused. Before the refusal is on for apack: the three items of 5.3 |
 | 3 | **One way to answer.** [6.1](#61-the-configuration-is-data), [6.3](#63-one-form-for-each-thing-meant) and [6.6](#66-a-ledger-of-forms): `awaits`, `onExit` and `effect` go, `done` becomes optional, `forward` is kept as data, what work was given goes into its entry in the same pass over `reference/` and the models that removes `WorkEntry.awaits`, and pull requests 237 to 239 are cut to replacements | The ledger of forms is a step of `npm run check`. One apack file with `async` answers is rewritten declared, and no real use in it is longer than before |
-| 4 | The binding a field at a time, with `Bound.send` and `useRouteSync`. It touches `package/` alone and can go beside any of the three | Appendix A.3 gives no needless run |
+| 4 | The binding a field at a time, with `Bound.send`. It touches `package/` alone and can go beside any of the three | Appendix A.3 gives no needless run |
 | 5 | The rest of [section 7](#7-milestone-3-locality), the draft after 2 | Each row a claim with a measurement in the check |
 | 6 | [6.4](#64-what-is-held-finished) | `open-files.ts` rewritten on it |
 | 7 | The runtime takes `calls`, after 1. Then [section 8](#8-the-dividend)'s first item for one system, after 3 | The package's options are unchanged. A race seeded in an exemplar is found, and replayed from what the failure gave. A run that was not complete says so |
 | 8 | apack moves, after 1 to 3, 6 and 7, with its measures written first | As the README has it |
 | 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
-| 10 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
+| 10 | The router binding, on the binding of 4, from pull request 246. After 1 to 3, so that it does not take from them | Its cases pass on a send that returns a promise and a binding that tracks fields. A real use of it is an exemplar or a case |
+| 11 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
 
 ## 14. What was run, what was read, and what was not verified
 
@@ -874,6 +877,8 @@ The first three are pull requests, in this order.
   that fails aborts the unit, and a durable commit whose sync failed is reported as made;
 - `runtime/index.ts`: `both` walks `listing`, and nothing removes from `listing`;
 - `package/vue.ts`: `Bound.send` is typed `void`; `package/vue-router.ts`: the comment on a synchronous commit;
+- in apack and its sibling projects on this machine: no `vue-router` in apack's manifests or lockfile, and no
+  import of the router binding anywhere;
 - `contract/index.ts`: `WorkFailure.error` is `unknown`; `docs/design.md`: a hold's `acquire` is given `report`;
 - in apack, that `validate-graphs.ts` and `validate-machine-handlers.ts` import `@apackdev/state/graph`;
 - `runtime/index.ts`: its options have no `calls` and none is passed to the host; `package/index.ts`: its options

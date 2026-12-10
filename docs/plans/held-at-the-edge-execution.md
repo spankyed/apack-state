@@ -54,6 +54,7 @@ Stop, and report the question with what was found, when:
 | 11 | What is held, finished: design only | 8 | `docs/` |
 | 12 | The runtime takes `calls` | 1 | `runtime/`, `package/` |
 | 13 | `explore`, for one system | 2, 6, 12 | `tools/`, a new `explore/`, `package.json` |
+| 14 | The router binding | 9, and 1 to 8 merged | `package/`, `checks/`, `type-tests/` |
 
 1, 3, 5 and 9 touch different layers and can be written at once. 12 and 13 land before apack moves. Not in this
 plan: the workspace, the manual, the rest of section 8, the paper, and apack's move. Each needs a plan of its own
@@ -331,8 +332,9 @@ in apack at `1b6afd4107`, report it; the owner decides between an exemplar and r
 RFC 7 (the binding row and the two bullets after the table). Appendix A.3. `package/` only.
 
 **Scope.** `package/vue.ts` tracks the fields of a state's data separately, so a change to `data.b` does not
-re-run what read only `data.a`. `Bound.send` returns the promise `System.send` gives. `useRouteSync` waits on
-that promise, or refuses a host that commits later.
+re-run what read only `data.a`. `Bound.send` returns the promise `System.send` gives.
+
+**Not in scope.** The router binding. Pull request 245 takes it off `master`, and row 14 builds it again.
 
 **Must stay true.** `useState`'s surface is unchanged. Fields are compared by identity, which the kernel's
 sharing makes exact. A field read for the first time after a publication sees the current value. Nothing is
@@ -343,10 +345,7 @@ otherwise. Tracking `at`, pending work and armed timers must still work. `legacy
 may be read.
 
 **Verify.** A.3 gives no needless run, for a `watchEffect` and for a `computed`. A case where `Bound.send`'s
-commit fails (row 1) reaches the caller. The router's existing cases pass.
-
-**Unsure.** What `useRouteSync` should do on a host that commits later: wait, or refuse at registration. The RFC
-allows either. Propose one and say why.
+commit fails (row 1) reaches the caller.
 
 ## 10. A cost follows what is touched
 
@@ -458,3 +457,31 @@ fakes for what is outside, and is run under every ordering, or under as many as 
   `sim/`, `models/world.ts` and the library's types, and not run. Prove it with the first case before the rest.
 - The shape of what a test hands `explore`. That is the design note's to propose.
 - Whether folding equivalent orderings is sound for a whole system. If unsure, do not fold, and say so.
+
+## 14. The router binding
+
+RFC 7 (the second bullet after the table). Planned, and certain to be built. It waits so that it takes nothing
+from rows 1 to 8.
+
+**Scope.** `@apackdev/state/vue-router` comes back from the draft of pull request 246, rebuilt on the binding of
+row 9: `useRouteSync`, its cases, its type tests, the export and the smoke test's section.
+
+**Must stay true.**
+
+- It no longer assumes a send is kept before it returns. It waits on the promise `Bound.send` gives, or refuses a
+  host that commits later, and the choice is stated where an author reads it.
+- A send whose commit fails (row 1) leaves the route and the state agreeing, or says that they do not.
+- How a change made by the route is told is re-proved against a binding that tracks fields. Today it is the
+  snapshot's identity.
+- The state's definition stays free of the router, and the package still has no `vue-router` peer.
+
+**Pitfalls.** Merging the draft as it stands: its cases passed on a binding that no longer exists. Changing row
+9's binding to suit the router.
+
+**Verify.** The cases of pull request 246 pass, with each one that had to change listed and why. A new case for a
+commit that fails, and one for a host that commits later. One real use of it, as an exemplar or a case that names
+the application.
+
+**Unsure.** Which application uses it first. Nothing imports it today; `apack-community` depends on `vue-router`
+and not on this package. Whether tracking fields changes what `bound.state.value !== beforeValue` sees was not
+tested.
