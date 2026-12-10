@@ -350,37 +350,77 @@ Found by pull request 243's author, after the four RFCs had converged, and read 
 
 What is built is the gate as it was meant, with one algorithm and nothing to switch off. The idea is external
 synchrony ([section 9](#precedents-it-does-not-cite-and-should)): commit without waiting, hold every output until
-the commit it depends on is on disk, and let what is held ask for the sync.
+the commit it depends on is on disk, and let what is held ask for the sync. The design below was settled with the
+authors of elmdb's version 3 and of hardwood, the engine under it.
 
 - **One invariant: left ≤ durable ≤ committed**, three numbers that only rise. Every guarantee here follows.
 - **Steps leave in the order they committed, when the durable number passes them.** This exists and is right,
-  a step that wrote nothing waiting behind one that did included.
-- **A held step with something to send asks for a sync** when none is under way, and a sync that ends with more
-  held asks again. Idle, that is one sync for a step. Loaded, many steps share one. A step with nothing to send
-  asks for none. There is no interval to tune.
-- **One watermark, not a promise for each step.** elmdb gives `lastCommit()` and `durable()`: note the first when
-  calling the second, and raise the watermark to it when that resolves.
-- **A bound on what is held**, as a claim with a number: past it the system takes no input and says so, and a sync
-  that fails closes the gate as a loss.
+  a step that wrote nothing waiting behind one that did included. A step that read the store depends on the
+  sequence it read at. No step leaves ahead of the watermark here.
+- **The host asks for a sync when the gate holds an output**: at the end of a turn, or after a set number of
+  steps in a long turn, whichever comes first. A write with no output asks for none. Quiescence and `stop` flush.
+  There is no timer.
+- **One wait in flight, by sequence number.** The adapter calls `admin.waitDurable(seq)`, which answers `durable`
+  or `lost`. On `durable` it raises the watermark to the `seq` it asked for, and waits again if `lastCommit()` has
+  moved past it. That costs one more round when later commits rode the same sync, and nothing else. On `lost`, or
+  a rejection, the gate closes as a loss at the highest number the adapter has told it: what was answered durable
+  stays durable, so that number is a safe floor, and at worst a step that was kept is dropped.
+- **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The
+  first tier refuses new asks from outside. The second closes the gate.
+- **A sync past its time is not a loss.** It refuses new asks and raises its own defect, and a sync that returns
+  after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The gate
+  closes when the store answers `lost`, when it rejects, and at the hard count, which is about memory and not
+  correctness. The existing loss path says rows were lost and halts, and on a busy machine or a slow disk that
+  would be false.
+- **`stop` does not wait on a sync that hangs.** What is durable leaves and the rest is dropped, as now.
+- **How many syncs, as assertions**: a step that only reads, none; k writing steps in one turn, one, for k up to
+  the set number; N steps that arrive during one sync, at most two; a write with no output, none until an
+  output, quiescence or `stop`. Only syncs the host asked for are counted: packs write to the same database
+  outside a step.
 - **A store says what it is:** it has a watermark, it is durable when it returns, or it is volatile. `transact`
   alone no longer means "the gate is off" without saying so. The testing kit ships a volatile store in one line,
   so no test or exemplar gets longer.
 - **The checks run on the store apack uses.** The cases a store must pass ship in the testing kit, and apack runs
   them on its own elmdb adapter, with a crash between a commit and its sync, and one between two handlers of a
-  step.
-- **One check for the host:** under any schedule of syncs the outputs are the sequence a store durable on return
-  gives, and after a crash at any point every output that left is at or below what the store comes back to.
+  step. One of the cases: what a store calls durable never goes back.
+- **One check for the host, prefix equivalence:** for every schedule of syncs and every crash point, with the
+  store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact
+  prefix of what a store durable on return gives.
 
-What is not known, and gates the second of the two steps:
+What elmdb's version 3 gives, read on its branch `feat/elmdb-v3` (`crates/elmdb-node/index.d.ts`):
+`transactWithReceipt(fn)` with `seq`, `readSeq` and `durable`; `admin.durable(seq)`, which answers `durable`,
+`not_yet` or `lost`; and `admin.waitDurable(seq)`. Its author reports that a wait starts a sync, that waits made
+together share one at the highest sequence asked for, and that the engine syncs only when asked. That was not
+read here.
 
-- **Whether `durable()` starts a sync or waits for the timed one.** Its description says it resolves once what was
-  committed is on disk, and rejects when "the sync it waits on" fails. If it only waits, an idle answer is held
-  100 ms, and elmdb needs a way to ask for a sync now. This is elmdb's to answer.
-- **What a sync costs on apack's store.** A reading on APFS from elsewhere, of the call alone after a 4 KiB write,
-  gave a median near half a millisecond for a barrier sync and three for a full one, with a worst of 18. So the
-  delay is probably acceptable. It is one machine and not apack's store, and the step waits on a reading there.
+Two things reported by hardwood's author, and not read here:
+
+- **The adapter keeps the highest number it has reported.** After a recovery, and until the first commit of the
+  new session is durable, the engine's read that does not sync answers `not_yet` for a commit it called durable
+  before. That commit is on disk the whole time: the author names the claims `commit.durable-prefix` and
+  `durable.answered-by-its-epoch` and a test of the exact sequence in `crates/kernel/tests/epochs.rs`. A wait
+  syncs, so it never answers `not_yet`, and the rule matters only where the read that does not sync is used. A
+  recovery can still lose commits after the last durable one, and that comes back as `lost`.
+- **A wait may later answer how far the store is durable**, proposed for elmdb and not built. It would save the
+  extra round, and is taken when it ships.
+
+What gates the second of the two steps:
+
+- **apack is not on elmdb's version 3.** The release it installs has `durable()` with no sequence number and no
+  `waitDurable`. The step waits on that move, which nothing has scheduled.
+- **A write can block inside the store while a sync hangs.** hardwood runs a checkpoint inside the write that
+  takes its journal past a bound, and a checkpoint syncs. So a hang can show as a step that does not return,
+  which no rule of the gate reaches. Which thread that blocks in elmdb's version 3, and whether such a write can
+  be refused, is elmdb's to answer.
+- **What a sync costs on apack's store.** hardwood's sync on macOS is the full one (`F_FULLFSYNC`). A reading
+  elsewhere gave a median near three milliseconds, so that is what an idle step with an output waits. It is one
+  machine and not apack's store. The step takes its own reading there, the worst cases with the median.
 - **The decision is the owner's.** If the measured delay is refused, the paper says the gate's guarantee does not
   hold under apack's wiring.
+
+After it, and not before: a reading that splits out the time an output waited for a sync it did not depend on.
+Letting a step that touched no store leave ahead of the watermark, and starting a load early, come only after
+that reading, each as a claim with a model first.
 
 ## 6. Milestone 2: one way
 
@@ -940,7 +980,7 @@ number, and an event that carried a `Set` carries a list.
 | 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
 | 10 | The router binding, on the binding of 4, from pull request 246. After 1 to 3, so that it does not take from them | Its cases pass on a send that returns a promise and a binding that tracks fields. A real use of it is an exemplar or a case |
 | 11 | [5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too), first half, after 1 and before 8: the claim, the crash check, and a store's cases in the testing kit | The crash check fails under apack's wiring as it is, and names the output that left |
-| 12 | 5.5, second half, before 8: a store with a watermark over elmdb, a sync asked for by what is held, a store that says what it is | elmdb has answered whether `durable()` starts a sync. A reading of the delay on apack's store. The crash check passes. No test or exemplar is longer |
+| 12 | 5.5, second half, before 8: a store with a watermark over elmdb's version 3, a sync asked for by what is held, a store that says what it is | apack is on elmdb's version 3. A reading of the delay on apack's store. The crash check and the sync counts pass. No test or exemplar is longer |
 | 13 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
 
 ## 14. What was run, what was read, and what was not verified
@@ -991,8 +1031,8 @@ number, and an event that carried a `Set` carries a list.
 
 - every precedent in section 9 but the last is from memory, and the last could not be confirmed;
 - 5.5 was read and not run: no crash was injected, apack's wiring on `legacy` was read in `bus/app.ts` and by a
-  search for the frontier's names, and the sync timings are from elmdb's type definitions and a reading taken
-  elsewhere;
+  search for the frontier's names, version 3's calls were read in its type definitions and its worker was not,
+  and the sync timing is a reading taken elsewhere;
 - the costs are one run each on a machine doing other work, so the figures are loose and the linear shape is not;
 - that a builder can be dropped anywhere in 6.2 was not tried;
 - the census of 6.1 is of the reference's configuration. The core's holds the same things by other structures and
