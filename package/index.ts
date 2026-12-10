@@ -58,6 +58,7 @@ export {
 } from '../door/index.ts'
 export {
   address,
+  CommitFailed,
   type Asking,
   type ChildAddress,
   type ChildOf,
@@ -75,6 +76,7 @@ export {
   type Port,
   type Sending,
   type Shown,
+  type StepEnded,
   type Store,
   type System,
   type Tie,

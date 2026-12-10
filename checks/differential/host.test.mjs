@@ -2,11 +2,11 @@
 // schedule runs, under every order their parts can land in. Each test is run with every kernel there is.
 //
 //   node --test 'checks/**/*.test.mjs'
-import { deepStrictEqual as equal, ok } from 'node:assert'
+import { deepStrictEqual as equal, ok, rejects } from 'node:assert'
 import { test } from 'node:test'
 import { everyOrder } from '@apackdev/orderings'
 import { answered, define } from '../../contract/index.ts'
-import { host } from '../../host/index.ts'
+import { CommitFailed, host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { sim } from '../../sim/index.ts'
@@ -619,7 +619,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: an unchanged state reads as the same value, and a snapshot lists its states by name`, () => {
     const store = {
       watermark: false,
-      unit: (run) => run(),
+      step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
       committed: () => 0,
       durable: () => 0,
       watch: () => () => {},
@@ -700,7 +700,7 @@ for (const [name, kernel] of kernels) {
     }
     const store = {
       watermark: false,
-      unit: (run) => run(),
+      step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
       committed: () => 0,
       durable: () => 0,
       watch: () => () => {},
@@ -757,7 +757,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: an ask handed in to a host that has stopped holds no name`, async () => {
     const store = {
       watermark: false,
-      unit: (run) => run(),
+      step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
       committed: () => 0,
       durable: () => 0,
       watch: () => () => {},
@@ -829,8 +829,16 @@ for (const [name, kernel] of kernels) {
       return {
         store: {
           watermark,
-          unit: (run) => ((dirty = true), run()),
-          committed: () => (dirty ? ((dirty = false), ++commit) : commit),
+          step: (run) => {
+            dirty = false
+            run((u) => ((dirty = true), u()))
+            if (dirty) {
+              dirty = false
+              commit += 1
+            }
+            return { kind: 'committed', commit }
+          },
+          committed: () => commit,
           durable: () => (watermark ? durable : commit),
           watch: (told) => (watchers.add(told), () => watchers.delete(told)),
         },
@@ -1007,7 +1015,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: work that was dropped asks no peer, and an ask given up as it is made is given up once it can be`, async () => {
     const store = {
       watermark: false,
-      unit: (run) => run(),
+      step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
       committed: () => 0,
       durable: () => 0,
       watch: () => () => {},
@@ -1257,7 +1265,7 @@ for (const [name, kernel] of kernels) {
       }
       const store = {
         watermark: false,
-        unit: (run) => run(),
+        step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
         committed: () => 0,
         durable: () => 0,
         watch: () => () => {},
@@ -1289,7 +1297,7 @@ for (const [name, kernel] of kernels) {
       const defects = []
       const store = {
         watermark: false,
-        unit: (run) => run(),
+        step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
         committed: () => 0,
         durable: () => 0,
         watch: () => () => {},
@@ -1474,7 +1482,13 @@ for (const [name, kernel] of kernels) {
       let kept
       const h = host({
         kernel,
-        store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+        store: {
+          watermark: false,
+          step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
+          committed: () => 0,
+          durable: () => 0,
+          watch: () => () => {},
+        },
         clock: { now: () => 0, after: () => () => {} },
         deliver: (_delivery, run) => {
           if (how === 'throws first') throw new Error('first')
@@ -1509,7 +1523,13 @@ const delivered = (kernel) => {
   const read = []
   const h = host({
     kernel,
-    store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+    store: {
+      watermark: false,
+      step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
+      committed: () => 0,
+      durable: () => 0,
+      watch: () => () => {},
+    },
     clock: { now: () => 0, after: () => () => {} },
     deliver: (delivery, run) => {
       const was = inside
@@ -1761,7 +1781,13 @@ for (const [name, kernel] of kernels) {
       let report
       const h = host({
         kernel,
-        store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+        store: {
+          watermark: false,
+          step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
+          committed: () => 0,
+          durable: () => 0,
+          watch: () => () => {},
+        },
         clock: { now: () => 0, after: () => () => {} },
         ...(framed ? { frame: (run) => void frames.push(run) } : {}),
         watch: { stepped: ({ input }) => void inputs.push(input.kind) },
@@ -1804,7 +1830,13 @@ for (const [name, kernel] of kernels) {
     let report
     const h = host({
       kernel,
-      store: { watermark: false, unit: (run) => run(), committed: () => 0, durable: () => 0, watch: () => () => {} },
+      store: {
+        watermark: false,
+        step: (run) => (run((u) => u()), { kind: 'committed', commit: 0 }),
+        committed: () => 0,
+        durable: () => 0,
+        watch: () => () => {},
+      },
       clock: { now: () => 0, after: () => () => {} },
       frame: () => {
         throw new Error('no frame')
@@ -1935,7 +1967,12 @@ for (const [name, kernel] of kernels) {
     let commit = 0
     const store = {
       watermark: false,
-      unit: (run) => ((commit += 1), run()),
+      step: (run) => {
+        let ran = false
+        run((u) => ((ran = true), u()))
+        if (ran) commit += 1
+        return { kind: 'committed', commit }
+      },
       committed: () => commit,
       durable: () => commit,
       watch: () => () => {},
@@ -1966,5 +2003,78 @@ for (const [name, kernel] of kernels) {
     )
     equal(h.read('s'), undefined, 'and what it gave back was stopped')
     h.close('done')
+  })
+
+  // holds: host.store-runs-step
+  test(`${name}: Store.step aborted, unknown, and throws close the host cleanly, notify taken(false), and reject awaited send`, async () => {
+    const directSchedule = { later: (_lane, run) => run(), clock: { now: () => 0, after: () => () => {} } }
+    for (const mode of ['aborted', 'unknown', 'throw']) {
+      const expectedKind = mode === 'aborted' ? 'aborted' : 'unknown'
+      const s = sim(directSchedule, { watermark: false })
+      const defects = []
+      const closed = []
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        outside: { defect: (d) => void defects.push(d) },
+      })
+      h.onClose((why) => void closed.push(why))
+
+      const takenCalls = []
+      const boom = new Error(`fail ${mode}`)
+      s.store.failNext(
+        mode === 'aborted'
+          ? { kind: 'aborted', why: boom }
+          : mode === 'unknown'
+            ? { kind: 'unknown', why: boom }
+            : { kind: 'throw', error: boom },
+      )
+      h.start('s', define({ data: { n: 1 } }), undefined, undefined, (started) => void takenCalls.push(started))
+      equal(takenCalls, [false], 'failed start tells taken(false)')
+      equal(h.closed(), true)
+      equal(h.read('s'), undefined)
+      equal(defects.length, 1)
+      ok(closed[0].startsWith(`${expectedKind}: `))
+
+      // Separate host for awaited send rejection & open ask termination
+      const s2 = sim(directSchedule, { watermark: false })
+      const defects2 = []
+      const closed2 = []
+      const h2 = host({
+        kernel,
+        store: s2.store,
+        clock: s2.clock,
+        outside: { defect: (d) => void defects2.push(d) },
+      })
+      h2.onClose((why) => void closed2.push(why))
+      h2.start(
+        's',
+        define({
+          data: { n: 0 },
+          on: { INC: (_e, { data }) => (s2.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
+          answers: { WAIT: { work: () => new Promise(() => {}), done: () => 'done' } },
+        }),
+      )
+      const openAsk = h2.ask('s', 'WAIT')
+      s2.store.failNext(
+        mode === 'aborted'
+          ? { kind: 'aborted', why: boom }
+          : mode === 'unknown'
+            ? { kind: 'unknown', why: boom }
+            : { kind: 'throw', error: boom },
+      )
+      await rejects(
+        () => h2.send('s', { type: 'INC' }),
+        (err) => err instanceof CommitFailed && err.kind === expectedKind && err.cause === boom,
+      )
+      const askEnded = await openAsk.outcome
+      equal(askEnded.ok, false)
+      equal(askEnded.failure.kind, 'unconfirmed')
+      equal(h2.read('s')?.data.n, 0, 'configuration untouched after failed commit')
+      if (mode === 'aborted') equal(s2.store.get('n'), undefined, 'aborted rolled back sim rows')
+      equal(defects2.length, 1)
+      ok(closed2[0].startsWith(`${expectedKind}: `))
+    }
   })
 }
