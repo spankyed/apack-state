@@ -160,11 +160,11 @@ export const shifting = state<{ states: { idle: {}; shifted: {}; later: {} } }, 
     if (early)
       return {
         SHIFT: () => answered('ok', { at: 'shifted' }),
-        LATER: answer('LATER', { work: later, done: () => answered('ok', { at: 'later' }) }),
+        LATER: answer({ work: later, done: () => answered('ok', { at: 'later' }) }),
       }
     return {
       SHIFT: () => answered('ok', { at: 'shifted' }),
-      LATER: answer('LATER', { work: later, done: () => answered('ok', { at: 'later' }) }),
+      LATER: answer({ work: later, done: () => answered('ok', { at: 'later' }) }),
     }
   },
   states: { idle: {}, shifted: {}, later: {} },

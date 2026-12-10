@@ -36,7 +36,7 @@ export const brain = (rows: (surfaceId: string) => Promise<Rows | undefined>) =>
       }),
     },
     answers: (answer) => ({
-      REQUEST_SURFACE_DATA: answer('REQUEST_SURFACE_DATA', {
+      REQUEST_SURFACE_DATA: answer({
         prepare: (args, { refuse }) => {
           if (args.surfaceId === '') throw refuse('unknown-surface', 'which surface is not said', args)
           return args.surfaceId

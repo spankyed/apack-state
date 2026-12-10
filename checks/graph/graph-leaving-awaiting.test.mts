@@ -109,7 +109,7 @@ run([
         ],
         [
           `answers: (answer) => ({
-    L: answer('L', {
+    L: answer({
       work: async () => 1,
       done: (_outcome, { awaits }) => awaits(async () => 'more', () => answered('done', { at: 'z' } as const)),
     }),

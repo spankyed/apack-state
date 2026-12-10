@@ -2157,13 +2157,14 @@ const analyseState = (
           unreadHandler(here, where(path, label))
           handlerAt(path, label, name).unknown = true
         }
-        const opts = unwrapTransparentOrFreeze(env, init.arguments[1])
-        if (!opts || !ts.isObjectLiteralExpression(opts) || ts.isSpreadElement(init.arguments[0]!)) {
+        const rawArg0 = init.arguments[0]
+        const opts =
+          rawArg0 !== undefined && !ts.isSpreadElement(rawArg0) ? unwrapTransparentOrFreeze(env, rawArg0) : undefined
+        if (!opts || !ts.isObjectLiteralExpression(opts) || init.arguments.length !== 1) {
           markUnknown(`could not statically read ${where(path, label)}`, init)
           scan(init, here)
           continue
         }
-        scan(init.arguments[0]!, here)
         const entries = flattenObjectLiteral(env, opts, spreadCache)
         const doneFound = findFlattenedOption(entries, 'done')
         // A `prepare` that hands nothing on, every run of it that returns answering the ask itself, refusing, with
@@ -2175,10 +2176,8 @@ const analyseState = (
             ? inlineHandlerFn(prepareFound.entry.node)
             : undefined
         const launches = !prepareFn || !everyReturn(prepareFn, ANSWERS_ITSELF)
-        let hasUnreadOpt = false
         for (const opt of entries) {
           if (opt.kind === 'unread') {
-            hasUnreadOpt = true
             scan(opt.node, here)
             markUnknown(unreadPropNote(opt.node, where(path, label)), opt.node)
           } else if (opt.kind === 'accessor') {
@@ -2206,15 +2205,11 @@ const analyseState = (
           const doneNode = ts.isPropertyAssignment(doneFound.entry.node)
             ? doneFound.entry.node.initializer
             : doneFound.entry.node
-          if (isNothing(doneNode)) {
-            markUnknown(`could not statically read ${where(path, label)}`, doneFound.entry.node)
-          } else {
+          if (!isNothing(doneNode)) {
             const doneReturned = real(env, checker.getTypeAtLocation(doneNode)).flatMap((fn) => returnedBy(fn) ?? [])
             readAnswerReturns(doneReturned, path, label, here, name, doneFound.entry.node)
             handler(doneFound.entry.node, here, path, label, name)
           }
-        } else if (!doneFound && !hasUnreadOpt) {
-          markUnknown(`could not statically read ${where(path, label)}`, init)
         }
         continue
       }

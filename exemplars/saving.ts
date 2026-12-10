@@ -17,7 +17,7 @@ const tab = (write: (path: string, text: string) => void) =>
   state<TabShape, never, TabAsks>()({
     data: { path: given },
     answers: (answer) => ({
-      SAVE: answer('SAVE', {
+      SAVE: answer({
         prepare: (args, { data }) => ({ path: data.path, text: args.text }),
         work: (saving) => {
           write(saving.path, saving.text)

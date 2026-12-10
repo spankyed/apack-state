@@ -322,7 +322,7 @@ export const reloading = [
     internal: { TICK: (_event, { reload }) => void reload('read') },
     answers: (answer) => ({
       REFRESH: (_args, { reload }) => (reload('read'), 1),
-      LATER: answer('LATER', {
+      LATER: answer({
         prepare: (_args, { reload }) => (reload('read'), 1),
         work: (n) => n,
         done: (_outcome, { reload }) => (reload('read'), 1),

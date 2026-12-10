@@ -804,11 +804,11 @@ export const byAnswer = state<Three, never, { GET: { args: {}; answer: number } 
 })
 export const byPrepare = state<Three, never, { GET: { args: {}; answer: number } }>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
-  states: { live: {}, dead: { answers: (answer) => ({ GET: answer('GET', { prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
+  states: { live: {}, dead: { answers: (answer) => ({ GET: answer({ prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
 })
 export const byAnswerDone = state<Three, never, { GET: { args: {}; answer: number } }>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
-  states: { live: {}, dead: { answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
+  states: { live: {}, dead: { answers: (answer) => ({ GET: answer({ work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
 })
 type Late = { arms: { never: 'single'; then: 'single' }; states: { live: {}; late: {} } }
 export const byExpired = state<Late, never>()({
@@ -896,11 +896,11 @@ export const byAnswer = state<Two, never, { GET: { args: {}; answer: number } }>
 })
 export const byPrepare = state<Two, never, { GET: { args: {}; answer: number } }>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
-  states: { live: { answers: (answer) => ({ GET: answer('GET', { prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
+  states: { live: { answers: (answer) => ({ GET: answer({ prepare: (_, { arm }) => { arm('t'); return prepared({}, { at: 'beyond' }) }, work: async () => 1, done: () => 1 }) }) }, beyond: {} },
 })
 export const byAnswerDone = state<Two, never, { GET: { args: {}; answer: number } }>()({
   initial: 'live', arms: ({ single }) => ({ t: single({ after: 100, expired: () => {} }) }),
-  states: { live: { answers: (answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
+  states: { live: { answers: (answer) => ({ GET: answer({ work: async () => 1, done: (_, { arm }) => { arm('t'); return answered(1, { at: 'beyond' }) } }) }) }, beyond: {} },
 })
 type Then = { arms: { first: { single: 'at arm' }; then: 'single' }; states: { live: {}; beyond: {} } }
 export const byExpired = state<Then, Event>()({

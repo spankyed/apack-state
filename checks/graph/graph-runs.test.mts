@@ -587,14 +587,14 @@ export const g = state<Shape, { type: 'GO' }, { GET: { args: {}; answer: number 
         [
           'prepare',
           (end) => ({
-            answers: `(answer) => ({ GET: answer('GET', { prepare: (_, { call }) => { call('x'); ${end} }, work: async () => 1, done: () => 1 }) })`,
+            answers: `(answer) => ({ GET: answer({ prepare: (_, { call }) => { call('x'); ${end} }, work: async () => 1, done: () => 1 }) })`,
           }),
           'return prepared({})',
         ],
         [
           'answer done',
           (end) => ({
-            answers: `(answer) => ({ GET: answer('GET', { work: async () => 1, done: (_, { call }) => { call('x'); ${end} } }) })`,
+            answers: `(answer) => ({ GET: answer({ work: async () => 1, done: (_, { call }) => { call('x'); ${end} } }) })`,
           }),
           'return 1',
         ],
@@ -841,7 +841,7 @@ export const g = state<Shape, never, Asks>()({
 `
       const plain = (end: string): string => `{ GET: (_, { call, refuse, data }) => { call('x'); ${end} } }`
       const prepared = (end: string, done = "arm('t'); return answered(1, { at: 'got' })"): string =>
-        `(answer) => ({ GET: answer('GET', { prepare: (_, { call, refuse, data, awaits }) => { call('x'); ${end} }, work: async (_, { ask }) => { await ask('other', 'PING', {}); return 1 }, done: (_, { arm, refuse }) => { ${done} } }) })`
+        `(answer) => ({ GET: answer({ prepare: (_, { call, refuse, data, awaits }) => { call('x'); ${end} }, work: async (_, { ask }) => { await ask('other', 'PING', {}); return 1 }, done: (_, { arm, refuse }) => { ${done} } }) })`
       const refused = "return refuse('no', 'never')"
       // What answers, whether the graph reads it as calling `x`, launching its work and arming `t` once that settles,
       // and what each kernel does as it is asked: the work it launches and how it answers.

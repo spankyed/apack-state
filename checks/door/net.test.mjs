@@ -44,7 +44,7 @@ for (const [name, kernel] of kernels) {
       internal: { INNER: at('internal', 1) },
       answers: (answer) => ({
         NOW: (_args, scope) => (says('answer')(scope), 'now'),
-        SLOW: answer('SLOW', {
+        SLOW: answer({
           prepare: (_args, scope) => (says('prepare')(scope), 1),
           work,
           done: at('answer done', 1),

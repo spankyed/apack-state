@@ -145,7 +145,7 @@ export const answering = [
   }),
   state<{}, never, Bare>()({
     answers: (answer) => ({
-      BARE: answer('BARE', {
+      BARE: answer({
         prepare: (args) => {
           const exactly: Check<Same<typeof args, {}>> = true
           // @ts-expect-error nor in a phase
@@ -163,7 +163,7 @@ export const answering = [
   // and its work is handed it where no prepare says otherwise
   state<{}, never, Bare>()({
     answers: (answer) => ({
-      BARE: answer('BARE', {
+      BARE: answer({
         work: (input) => {
           const exactly: Check<Same<typeof input, {}>> = true
           return String(exactly)

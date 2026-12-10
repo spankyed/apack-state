@@ -385,13 +385,14 @@ export type Settled = { readonly ok: true } | { readonly ok: false; readonly fai
 /**
  * An ask whose answer waits for work. `prepare` runs in the step the ask arrives in and returns what the work is
  * given (the ask's `args` where there is no `prepare`), `prepared(input, next)` to change as well, or `answered(...)`
- * to answer at once and launch nothing. `done` runs in a step of its own once the work has settled, for as long as
- * the state that declares the answer is active, whether or not the asker is still there.
+ * to answer at once and launch nothing. `done`, where declared, runs in a step of its own once the work has settled,
+ * for as long as the state that declares the answer is active, whether or not the asker is still there; without
+ * `done`, the work's value is the answer and a work failure ends the ask `failed`.
  */
 export interface TwoPhase {
   readonly prepare?: (args: unknown, scope: AnswerScope) => unknown
   readonly work: Work
-  readonly done: (outcome: WorkOutcome, scope: AnswerScope & { readonly args: unknown }) => unknown
+  readonly done?: (outcome: WorkOutcome, scope: AnswerScope & { readonly args: unknown }) => unknown
 }
 
 /** Work a state declares for itself, launched when the state is entered and given what `args` makes of its data. */

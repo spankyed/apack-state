@@ -616,6 +616,12 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'answer.done-optional',
+    says: 'In a two-phase answer, `done` may be left out: when the work gives a value that value is the answer, and when the work fails the ask ends `failed`, while the ask remains owed until settled (so leaving the state ends it `abandoned`). A `done` that is neither absent nor a function is refused when the definition starts. At the door, a two-phase answer omits the repeated ask name and infers its ask from the table key, requiring `work` to return the ask’s answer type when `done` is omitted.',
+    from: 'held-at-the-edge RFC §6.1, §6.3',
+    needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
     id: 'answer.refusal-is-an-error',
     says: '`isRefusal` takes only an `Error` that carries a refusal’s mark, so what it takes is narrowed to a refusal and so to an `Error`, and what it does not take is left as it was. A value that carries the mark and is no `Error` is no refusal: an answerer that returns one answers it as a value, and one that throws it has failed.',
     from: 'legacy type-tests, refusals.ts',

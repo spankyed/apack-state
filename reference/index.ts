@@ -455,9 +455,9 @@ const uncallable = (def: Def, where: string): string | undefined => {
   }
   for (const [name, answerer] of Object.entries<unknown>(decl(def, 'answers') ?? {})) {
     if (fn(answerer)) continue
-    if (!table(answerer) || !fn(answerer['work']) || !fn(answerer['done']))
-      return `${where} answers ${name} with no work or no done`
-    if (!maybe(answerer['prepare'])) return `${where} answers ${name} with a prepare that is not a function`
+    if (!table(answerer) || !fn(answerer['work'])) return `${where} answers ${name} with no work`
+    if (!maybe(answerer['prepare']) || !maybe(answerer['done']))
+      return `${where} answers ${name} with a prepare or done that is not a function`
   }
   for (const key of ['on', 'internal'] as const) {
     for (const [name, handler] of Object.entries(decl(def, key) ?? {})) {

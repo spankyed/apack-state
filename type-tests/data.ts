@@ -103,7 +103,7 @@ export const handedOn = [
     internal: { TAKEN: () => undefined },
     answers: (answer) => ({
       LIST: (_args, { data }) => data.items,
-      STREAM: answer('STREAM', {
+      STREAM: answer({
         prepare: (_args, { data }) => data.items,
         work: (items, { progress }) => (progress(items), items),
         done: (outcome, { data }) => (outcome.ok ? outcome.value : data.items),

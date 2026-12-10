@@ -593,4 +593,64 @@ export const asks: readonly Case[] = [
       )
     },
   },
+
+  // holds: answer.done-optional
+  {
+    name: 'a two-phase answer with no done answers with the work’s value, fails as failed, and stays owed until settled',
+    run: (kernel) => {
+      const work = (): void => {}
+      const state = define({
+        data: { base: 10 },
+        initial: 'live',
+        on: { LEAVE: () => ({ at: 'gone' }) },
+        states: {
+          live: {
+            answers: {
+              DIRECT: { work },
+              PREPPED: { prepare: (args, { data }) => ({ args, base: data.base }), work },
+            },
+          },
+          gone: {},
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+
+      // 1. Direct (no prepare, no done): ok returns value directly
+      const w1 = only(b.ask('s', 'DIRECT', 'a1', { x: 1 }), 'launch')
+      equal(w1.input, { x: 1 }, 'work receives ask args')
+      equal(
+        answersTo(b.settle(w1.work, { ok: true, value: 42 }), 'a1'),
+        [{ ok: true, value: 42 }],
+        'ok answers with work’s value',
+      )
+
+      // 2. Direct (no done): work failure ends ask as failed
+      const w2 = only(b.ask('s', 'DIRECT', 'a2'), 'launch').work
+      const [failed] = answersTo(b.settle(w2, { ok: false, failure: { kind: 'failed', message: 'boom' } }), 'a2')
+      equal(kindOf(failed), 'failed', 'work failure ends ask as failed')
+
+      // 3. Prepared (with prepare, no done): ok returns value directly
+      const w3 = only(b.ask('s', 'PREPPED', 'a3', { k: 'v' }), 'launch')
+      equal(w3.input, { args: { k: 'v' }, base: 10 }, 'prepare hands input to work')
+      equal(
+        answersTo(b.settle(w3.work, { ok: true, value: 'done' }), 'a3'),
+        [{ ok: true, value: 'done' }],
+        'prepared work without done answers with work’s value',
+      )
+
+      // 4. Leaving the state while in flight with no done is still a defect and abandons the ask
+      const w4 = only(b.ask('s', 'DIRECT', 'a4'), 'launch').work
+      const left = b.event('s', 'LEAVE')
+      ok(of(left, 'defect').length > 0, 'leaving while owed is still a defect')
+      equal(of(left, 'abort'), [{ kind: 'abort', id: w4 }], 'work is aborted')
+      equal(kindOf(answersTo(left, 'a4')[0]), 'abandoned', 'asker is told abandoned')
+
+      // 5. A non-function `done` is still refused when starting the definition
+      const bad = define({ answers: { BAD: { work, done: 1 as never } } })
+      const started = b.start('bad', bad)
+      ok(of(started, 'defect').length > 0, 'non-function done is refused at start')
+      equal(b.read('bad'), undefined, 'refused definition does not start')
+    },
+  },
 ]
