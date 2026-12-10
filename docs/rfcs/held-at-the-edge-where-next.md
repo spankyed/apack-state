@@ -1,9 +1,7 @@
 # Held at the edge: where apack-state and the paper go next
 
-Status: proposed, 2026-12-10. Two things are decided, by the owner on 2026-12-10: the configuration is data
-([section 6.1](#61-the-configuration-is-data)), and a value is plain data only
-([section 5.3](#53-data-is-values)). [Section 12](#12-what-was-decided) lists what else the owner decides and
-what each choice costs.
+Status: proposed, 2026-12-10. Its eight decisions are taken, by the owner on 2026-12-10.
+[Section 12](#12-what-was-decided) lists them and what each costs.
 
 Everything under "Measured" was run for this document on `master` at `5e1a62d`, on Node 24.16.0.
 [Appendix A](#appendix-a-the-programs) holds each program. What was read and not run, and what could not be
@@ -455,8 +453,8 @@ What gates the adapter, which is apack's:
   elsewhere gave a median near three milliseconds, so that is what an idle step with an output waits. It is one
   machine and not apack's store. The adapter's pull request takes its own reading there, the worst cases with
   the median.
-- **The decision is the owner's.** If the measured delay is refused, the paper says the gate's guarantee does not
-  hold under apack's wiring.
+- **The decision is taken** ([section 12](#12-what-was-decided), decision 8), on the figure read elsewhere. The
+  reading on apack's store confirms it or reopens it.
 
 After it, and not before: a reading that splits out the time an output waited for a sync it did not depend on.
 Letting a step that touched no store leave ahead of the watermark, and starting a load early, come only after
@@ -965,9 +963,9 @@ Two that are merged, which reviews of this document asked about:
 
 ## 12. What was decided
 
-Decisions 1 and 3 are the owner's, taken 2026-12-10. The rest are what the four RFCs (pull requests 241 to 244)
-converged on the same day. That agreement is not a review by anyone independent: the four were written by agents
-of one lineage. Each of 2, 4, 5, 6 and 7 is the owner's to take, and merging this does not take them.
+All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
+244) converged on the same day. That agreement is not a review by anyone independent: the four were written by
+agents of one lineage.
 
 1. **The configuration is data.** It costs `awaits`, and makes a sequence of work a declaration.
    [Section 6.1](#61-the-configuration-is-data) has what the decision finds and what follows.
@@ -992,10 +990,11 @@ of one lineage. Each of 2, 4, 5, 6 and 7 is the owner's to take, and merging thi
    first.
 7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9 and
    11, and gives up nothing the present evidence could hold anyway.
-
-8. **Open, the owner's: what leaves waits for the disk on apack's store.**
-   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it and measures the delay. If the
-   delay is refused, the paper says the gate's guarantee does not hold under apack's wiring.
+8. **What leaves waits for the disk, on apack's store too.**
+   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step with an
+   output one sync, about three milliseconds on the one machine read, and a write with no output nothing. The
+   figure is confirmed by a reading on apack's own store when its adapter is written. That reading is where the
+   decision may be looked at again, and the bounds are options, so a worse figure changes a number first.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows

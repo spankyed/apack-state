@@ -11,9 +11,7 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
 
 - **Read first:** `CLAUDE.md`, the RFC sections the pull request names, and `docs/design.md` for the form touched.
 - **Target `master`.** Never touch `legacy`. Start after pull request 244 is merged.
-- **Merging 244 does not take the owner's decisions** (RFC section 12). Decisions 1 and 3 are taken. Row 1 builds
-  decision 2, rows 4 and 10 rest on decision 4, and rows 7 and 8 on decision 5. Before starting one of those
-  rows, confirm with the owner that its decision is taken.
+- **The eight decisions of RFC section 12 are taken**, by the owner on 2026-12-10. No row waits on one.
 - **One pull request does one row of the table below.** If the work needs something a later row owns, stop and
   report. Do not widen the scope and do not add a form, an option or an export the row does not name.
 - **Order inside a pull request:** the claim (`tools/claims.mjs`), the failing case, the reference, then `core/`.
@@ -42,8 +40,7 @@ Stop, and report the question with what was found, when:
 - a row's "Unsure" item turns out to decide the design;
 - the reference and `core/` cannot be made to agree without changing a claim;
 - an exemplar cannot be written in the forms that remain;
-- a case outside the row's scope starts failing;
-- the row rests on a decision of RFC section 12 that the owner has not taken.
+- a case outside the row's scope starts failing.
 
 ## Sequence
 
@@ -701,7 +698,8 @@ place.
    merged there. The release apack installs today has `durable()` with no sequence number and no `waitDurable`.
 2. A reading of what an idle step with an output waits on apack's own store, the worst cases with the median,
    with its conditions. A reading from another machine gave about three milliseconds for the full sync, which is
-   the one hardwood does on macOS. The owner decides on apack's figure.
+   the one hardwood does on macOS. Decision 8 is taken on that figure, and apack's reading confirms it or
+   reopens it.
 
 **What it does.**
 
