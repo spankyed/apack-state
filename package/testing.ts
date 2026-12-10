@@ -147,23 +147,30 @@ export function waitFor<S extends Shape>(
   })
 }
 
+export interface DefectGuardOptions {
+  /** Returns true for a defect the test expects; `check` throws only for defects not expected. */
+  readonly expects?: (this: void, defect: Defect) => boolean
+}
+
 export interface DefectGuard {
   /** Hand it to a system as `onDefect`. */
   readonly onDefect: (defect: Defect) => void
   readonly defects: readonly Defect[]
-  /** Throws if there was a defect, naming each. Call it when the test has done what it does. */
+  /** Throws if there was an unexpected defect, naming each. Call it when the test has done what it does. */
   readonly check: () => void
 }
 
-/** Keeps every defect a system reports, for a test that expects none. */
-export const defectGuard = (): DefectGuard => {
+/** Keeps every defect a system reports, for a test that expects none or only those `expects` says it expects. */
+export const defectGuard = (options?: DefectGuardOptions): DefectGuard => {
+  const expects = options?.expects
   const defects: Defect[] = []
   return {
     onDefect: (defect) => void defects.push(defect),
     defects,
     check: () => {
-      if (defects.length === 0) return
-      throw new Error(`${defects.length} defect(s): ${defects.map((defect) => defect.message).join('; ')}`)
+      const unexpected = expects === undefined ? defects : defects.filter((defect) => expects(defect) !== true)
+      if (unexpected.length === 0) return
+      throw new Error(`${unexpected.length} defect(s): ${unexpected.map((defect) => defect.message).join('; ')}`)
     },
   }
 }
@@ -204,6 +211,8 @@ export type FromEvents<S extends Shape, E extends AnyEvent, A extends Asks> = {
   readonly around?: (this: void, system: System, clock: ManualClock) => void
   /** Holds after every step that changed anything: what is read of the state then, and what was sent so far. */
   readonly always: (this: void, shown: Shown<S> | undefined, sent: readonly Read<E>[]) => void
+  /** Returns true for a defect the run expects, which does not fail the run. */
+  readonly expects?: (this: void, defect: Defect) => boolean
   /** How many events a run sends, how many runs there are, and the seed the first is drawn from. */
   readonly steps: number
   readonly runs: number
@@ -234,8 +243,20 @@ export const fromEvents = async <S extends Shape, E extends AnyEvent, A extends 
     const sent: Read<E>[] = []
     let failed: { readonly error: unknown } | undefined
     const fail = (error: unknown): void => void (failed ??= { error })
+    const { expects } = options
     const clock = manualClock()
-    const sys = made({ clock, onDefect: (defect) => fail(new Error(`a defect: ${defect.message}`, { cause: defect })) })
+    const sys = made({
+      clock,
+      onDefect: (defect) => {
+        try {
+          if (expects?.(defect) === true) return
+        } catch (error) {
+          fail(error)
+          return
+        }
+        fail(new Error(`a defect: ${defect.message}`, { cause: defect }))
+      },
+    })
     try {
       const { around, always } = options
       around?.(sys, clock)

@@ -1,7 +1,7 @@
 // What a program imports: the door it writes states through, and the system that runs them.
 import { core } from '../core/index.ts'
 import type { Net, NetArgsDeclared } from '../door/index.ts'
-import { runtime, type Clock, type Options as RuntimeOptions, type System } from '../runtime/index.ts'
+import { runtime, type Clock, type Defect, type Options as RuntimeOptions, type System } from '../runtime/index.ts'
 
 export {
   defined,
@@ -111,11 +111,38 @@ export const within = <V extends { readonly at: string }, P extends Through<V['a
   shown.at === state || shown.at.startsWith(`${state}.`)
 
 /**
- * The timers of every place a program runs, named as far as they are used, since this layer is compiled against no
- * one of them.
+ * The timers and console of every place a program runs, named as far as they are used, since this layer is compiled
+ * against no one of them.
  */
 declare const setTimeout: (run: () => void, ms: number) => unknown
 declare const clearTimeout: (timer: unknown) => void
+declare const console:
+  | {
+      readonly error?: (...args: readonly unknown[]) => void
+      readonly warn?: (...args: readonly unknown[]) => void
+    }
+  | undefined
+
+/** Reports a fault when no sink is given or when a sink itself throws: what was called, then the error. */
+const reportFault = (error: unknown, what: string): void => {
+  try {
+    console?.warn?.(what, error)
+  } catch {
+    // What reports a fault has thrown too, and there is nobody left to tell
+  }
+}
+
+/** Reports a defect when no sink is given: message, ref where present, and error with its stack where present. */
+const reportDefect = (defect: Defect): void => {
+  const args: unknown[] = [defect.message]
+  if (defect.ref !== undefined) args.push(defect.ref)
+  if (defect.error !== undefined) args.push(defect.error)
+  try {
+    console?.error?.(...args)
+  } catch (thrown) {
+    reportFault(thrown, 'console.error')
+  }
+}
 
 /** The longest a timer waits in one go: a longer wait is run in parts, since a longer one would run at once. */
 const LONGEST = 2 ** 31 - 1
@@ -148,4 +175,29 @@ export const system: <N extends Net = never>(this: NetArgsDeclared<N>, options?:
   N extends Net = never,
 >(
   options: Options = {},
-): System<N> => made<N>({ ...options, clock: options.clock ?? realClock })
+): System<N> => {
+  const { onDefect: givenDefect, onFault: givenFault, ...rest } = options
+  const onFault = (error: unknown, what: string): void => {
+    if (givenFault === undefined) {
+      reportFault(error, what)
+      return
+    }
+    try {
+      givenFault(error, what)
+    } catch (thrown) {
+      reportFault(thrown, 'onFault')
+    }
+  }
+  const onDefect = (defect: Defect): void => {
+    if (givenDefect === undefined) {
+      reportDefect(defect)
+      return
+    }
+    try {
+      givenDefect(defect)
+    } catch (thrown) {
+      onFault(thrown, 'onDefect')
+    }
+  }
+  return made<N>({ ...rest, clock: options.clock ?? realClock, onDefect, onFault })
+}
