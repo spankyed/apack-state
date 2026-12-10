@@ -125,7 +125,6 @@ declare const console:
 
 /** Reports a fault when no sink is given or when a sink itself throws: what was called, then the error. */
 const reportFault = (error: unknown, what: string): void => {
-  if (typeof console === 'undefined') return
   try {
     console?.warn?.(what, error)
   } catch {
@@ -135,7 +134,6 @@ const reportFault = (error: unknown, what: string): void => {
 
 /** Reports a defect when no sink is given: message, ref where present, and error with its stack where present. */
 const reportDefect = (defect: Defect): void => {
-  if (typeof console === 'undefined') return
   const args: unknown[] = [defect.message]
   if (defect.ref !== undefined) args.push(defect.ref)
   if (defect.error !== undefined) args.push(defect.error)
