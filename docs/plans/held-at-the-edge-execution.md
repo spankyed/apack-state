@@ -100,8 +100,8 @@ section 8, the paper, and apack's move. Three more are owed before apack moves a
 
 ## 0. Housekeeping
 
-- Close pull requests 241, 242 and 243 with a link to 244. Leave 236 open and unmerged. Close 240, or rewrite it:
-  it describes 236 to 239 as the stack being built (RFC section 11).
+- Close pull requests 241, 242 and 243 with a link to 244. Leave 236 open and unmerged. Close 240: it describes
+  236 to 239 as the stack being built, and this plan replaces it as the handoff (RFC section 11).
 - Merge 245, which takes the router binding off `master`. 246 stays a draft until row 14.
 - Pull requests 237, 238 and 239 are not merged as they are. Rows 5 and 7 take what is kept from them.
 - This is the owner's to do, or to tell an agent to do. It is listed so that row 1 does not start before it.

@@ -947,7 +947,7 @@ worth reading, and it is section 8's first item.
 | 237 | `defineNet` | Yes, with `stateIn` removed in the same change |
 | 238 | One `work` key, shorthand holds, key-less answers | Key-less answers, replacing the named form, and the hold with a function entry that `effect` becomes. Not the `work` key: [section 6.2](#62-work-has-one-shape-and-several-contracts) |
 | 239 | `given<T>()`, `InferShape`, `state.of`, aliases | `given<T>()` and `InferShape`, with the null-prototype defect fixed. No aliases, no second builder |
-| 240 | The handoff document | Rewritten or closed. It describes 236 to 239 as the stack being built, and this document cuts them to replacements |
+| 240 | The handoff document | Closed. It describes 236 to 239 as the stack being built, and this document cuts them to replacements. The execution plan is the handoff |
 
 Two that are merged, which reviews of this document asked about:
 
