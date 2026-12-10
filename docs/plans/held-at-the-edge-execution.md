@@ -11,6 +11,9 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
 
 - **Read first:** `CLAUDE.md`, the RFC sections the pull request names, and `docs/design.md` for the form touched.
 - **Target `master`.** Never touch `legacy`. Start after pull request 244 is merged.
+- **Merging 244 does not take the owner's decisions** (RFC section 12). Decisions 1 and 3 are taken. Row 1 builds
+  decision 2, rows 4 and 10 rest on decision 4, and rows 7 and 8 on decision 5. Before starting one of those
+  rows, confirm with the owner that its decision is taken.
 - **One pull request does one row of the table below.** If the work needs something a later row owns, stop and
   report. Do not widen the scope and do not add a form, an option or an export the row does not name.
 - **Order inside a pull request:** the claim (`tools/claims.mjs`), the failing case, the reference, then `core/`.
@@ -39,7 +42,8 @@ Stop, and report the question with what was found, when:
 - a row's "Unsure" item turns out to decide the design;
 - the reference and `core/` cannot be made to agree without changing a claim;
 - an exemplar cannot be written in the forms that remain;
-- a case outside the row's scope starts failing.
+- a case outside the row's scope starts failing;
+- the row rests on a decision of RFC section 12 that the owner has not taken.
 
 ## Sequence
 
@@ -50,9 +54,9 @@ Stop, and report the question with what was found, when:
 | 2 | The simulated ports fail every way | 1 | `sim/`, `models/`, `checks/` |
 | 3 | A defect is loud | 0 | `package/` |
 | 4 | Values are plain | 1 | `contract/`, `reference/`, `core/`, `door/`, `host/`, `type-tests/`, `conformance/`, `exemplars/` |
-| 5 | An answer is declared once | 0 | `contract/`, `reference/`, `core/`, `door/`, `type-tests/`, `exemplars/` |
-| 6 | `awaits` and `onExit` go | 5 | every layer |
-| 7 | `effect` goes into `holds`, one constructor | 5 | `door/`, `type-tests/`, `exemplars/`, `docs/` |
+| 5 | An answer is declared once | 0 | `contract/`, `reference/`, `core/`, `conformance/`, `door/`, `type-tests/`, `exemplars/` |
+| 6 | `awaits` and `onExit` go | 1, 5 | every layer |
+| 7 | `effect` goes into `holds`, one constructor | 5 | `door/`, `graph/`, `contract/`, `reference/`, `core/`, `conformance/`, `type-tests/`, `exemplars/`, `docs/` |
 | 8 | The ledger of forms | 6, 7 | `tools/`, `exemplars/` |
 | 9 | The binding, a field at a time | 1 | `package/` |
 | 10 | A cost follows what is touched | 4 | `runtime/`, `door/`, `checks/` |
@@ -61,7 +65,10 @@ Stop, and report the question with what was found, when:
 | 13 | `explore`, for one system | 2, 6, 12 | `tools/`, a new `explore/`, `package.json` |
 | 14 | The router binding | 9, and 1 to 8 merged | `package/`, `checks/`, `type-tests/` |
 | 15 | The gate is checked on a store that syncs later | 1 | `sim/`, `models/`, `checks/`, `tools/`, `package/testing.ts` |
-| 16 | The host asks for the sync, and a store says what it is | 15 | `host/`, `runtime/`, `sim/`, `models/`, `checks/`, `package/` |
+| 16 | The host asks for the sync, and a store says what it is | 15 | `host/`, `runtime/`, `sim/`, `models/`, `checks/`, `package/`, `exemplars/`, `type-tests/` |
+
+The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
+that adds a claim also changes `tools/claims.mjs`.
 
 1, 3 and 5 need only row 0 and can be written at once. 1 and 3 both touch `package/`, so the second to merge
 rebases. 9 is written after 1 is merged. 15 and 16 are taken straight after 1. 12, 13, 15 and 16 land before apack
@@ -121,8 +128,9 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
   step's outputs (answers, publications, launched work, timers) has left.
 - A step begun by nothing that awaits it (work settling, a timer, a view, a peer) fails the same way. Nothing
   reaches the process as an unhandled rejection.
-- Under `transact`, one step calls it once. A handler that throws takes back its own rows and not the rows of the
-  handlers before it in the same step.
+- Under `transact`, one outer call holds the step, and each handler runs in a call nested inside it. A handler
+  that throws takes back its own rows and not the rows of the handlers before it in the same step. So a
+  `transact` given to the package has to nest, and its documentation says so.
 - A step that writes no rows still behaves as before: commit numbers are monotonic and the durability gate sees
   the same sequence it sees today for a store that commits. Under `transact` that means the gate is still off,
   as it is today: row 16 turns it on, and this row does not claim it.
@@ -144,14 +152,15 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 
 - A.1 and A.2's commit rows are cases under `checks/package/`, through `package/index.ts`, on SQLite and on the
   simulated store, for each of: awaited `send`, `ask`, work settling, a timer. Each ends as the table in 5.1 says.
-- A.10 gives `begin, EV, INNER, commit` in that shape: one begin, one commit.
+- A.10 gives `begin, begin, EV, commit, begin, INNER, commit, commit`: one outer pair around the step, and a
+  nested pair around each handler. Today it gives two pairs side by side.
 - Pull request 243's cases 1.1 to 1.3 pass on both kernels. Read them in 243: RFC section 13 makes them part of
   this step's gate.
 - A case where the second handler of a step throws: the first handler's rows are kept or not exactly as the
   kernel's result says, and the store agrees with the configuration.
 - New claims in `tools/claims.mjs`, each held by a case. `npm run claims:update` run.
-- Mutants tried: remove the catch on the unawaited path; treat `unknown` as `committed`; call `transact` per
-  handler. Each fails a case.
+- Mutants tried: remove the catch on the unawaited path; treat `unknown` as `committed`; drop the outer call, so
+  that each handler's `transact` stands alone. Each fails a case.
 
 **Unsure.**
 
@@ -192,8 +201,9 @@ copy of the tree: the simulated host finds it.
 RFC 5.4. Appendix A.2 (the silent row). Small, and independent of everything else.
 
 **Scope.** `package/`'s `system` reports a defect to the console when given no `onDefect`. The testing kit's
-system fails the test on a defect the test did not say it expects. A sink that throws is itself reported.
-`onFault` gets the same default: the package prints a fault when given no sink for one.
+`fromEvents` fails a test on any defect today. It gains a way for a test to say which defect it expects, and
+`defectGuard` is folded into that or kept beside it with one line saying how they differ. A sink that throws is itself
+reported. `onFault` gets the same default: the package prints a fault when given no sink for one.
 
 **Must stay true.**
 
@@ -287,7 +297,7 @@ the builder and say in one line why.
 
 RFC 6.1, decision 1. The largest row. Read 6.1 whole before starting, including its census table.
 
-**Scope.** `awaits` leaves the contract, both kernels, the door, the models, the graph analyser, `conformance/`
+**Scope.** `awaits` leaves the contract, both kernels, the door, the graph analyser, `conformance/`
 (`awaits.ts`) and the type tests. `onExit` leaves the contract. `forward` stays, kept as data: where to, the ask's
 name and its args. What a piece of work was given goes into its entry in the configuration, in the same pass that
 removes the entry's `awaits`.
@@ -331,9 +341,11 @@ removes the entry's `awaits`.
 
 RFC 6.3, decision 5, and what is kept of pull requests 237 and 239.
 
-**Scope.** `effect` is removed. `flow-runs.ts`, the one exemplar that uses it, becomes a hold. A net is declared
-once and gives the constructor (`defineNet`), and `stateIn` is removed. `given<T>()` and `InferShape` are kept
-from 239, with its null-prototype defect fixed. The log says `entered` where the door says `entered`.
+**Scope.** `effect` is removed, from the door and from the analyser that reads it (`graph/tables.ts`,
+`graph/analyse.ts`, and their cases under `checks/graph/`). `flow-runs.ts`, the one exemplar that uses it, becomes a
+hold. A net is declared once and gives the constructor (`defineNet`), and `stateIn` is removed. `given<T>()` and
+`InferShape` are kept from 239, with its null-prototype defect fixed. The log says `entered` where the door says
+`entered`: its kind is `'setup'` today in `contract/`, both kernels and `conformance/log.ts`.
 
 **Not in scope.** `state.of`, the aliases of 239, a second builder. A hold's `update` or `use` (row 11).
 
@@ -548,7 +560,9 @@ repository. This package depends on no engine, so nothing here runs elmdb.
   R, every output that left came from a commit at or below R, and the outputs are an exact prefix of what a
   store durable on return gives.
 - `sim/`'s store gains a way to sync later: a commit is durable only once a sync has run, a schedule chooses when
-  one runs, and a crash drops what was not synced.
+  one runs, and a crash drops what was not synced. It can be set to be durable on return.
+- `sim/` gains a `transact` of the same kind, for the runtime's built-in store (`kept`, `runtime/index.ts`):
+  what it wrote is kept only once a sync has run. That is apack's wiring today, simulated.
 - A check that runs a host on that store with a crash between a commit and its sync, and between two handlers of
   one step.
 - The cases a store must pass, shipped in `package/testing.ts`. They take a store and a way to crash it. Here
@@ -572,9 +586,9 @@ cases on its own adapter when it moves.
 a process to stand for a crash between a commit and its sync: the operating system keeps what was written, so
 nothing is lost and the case passes for the wrong reason. That crash is simulated here.
 
-**Verify.** The check fails on the built-in store over a `transact` that syncs later, and passes on a store that
-is durable on return. `npm run gate` shows the claim open, with the reason. A mutant that lets an output go before
-its commit is durable fails the host's check under every schedule of syncs.
+**Verify.** The check fails on the built-in store over `sim/`'s `transact` that syncs later, and passes on `sim/`'s
+store set to be durable on return. `npm run gate` shows the claim open, with the reason. A mutant that lets an output
+go before its commit is durable fails the host's check under every schedule of syncs.
 
 **Unsure.** Whether the crash between two handlers can be made real on SQLite with a child process killed between
 two calls. If it can, it must follow the repo's rules for a process a test starts. If not, simulate it and say
@@ -608,18 +622,20 @@ defect naming the bound, and past the hard one the gate closes.
 - The host asks for a sync at the end of a turn, or after a set number of steps in a long turn, whichever comes
   first. A write with no output asks for none. Quiescence asks for one. No sync is asked for by a clock: the two
   time bounds below are the only timers this row adds.
-- One ask in flight. When the store tells `durable`, the watermark rises to the number it gives, and the host
-  asks again if a held step is past it. On `lost` or a throw the gate closes through the loss path, at the
+- One ask in flight. When the store tells `durable`, the watermark rises to the number it gives, and the host asks
+  again if a held step with an output is past it. On `lost` or a throw the gate closes through the loss path, at the
   highest number the gate has been told. That number is kept, as the floor: it is not discarded.
 - A step that read the store depends on the number it read at. No step leaves ahead of the watermark in this row.
 - **The time bound.** Soft: a sync that has not answered in a set time. Hard: a second, much longer time. A sync
   that answers after the soft time is an ordinary success.
 - **The count bound.** Soft and hard: a number of held steps. Work that settles and timers that expire still
   commit steps during a stall, which is why a count is needed beside the time.
-- The gate closes as a loss on `lost` or a throw, and on nothing else. Past a hard bound it closes as a
-  `stop`: what is held is dropped as `unconfirmed` and open asks end. Nothing is said to be lost.
-- `stop` asks for one last sync and waits for it no longer than the soft time. Then what is durable leaves and
-  the rest is dropped, as now.
+- The gate closes as a loss on a commit that fails (row 1), and on `lost` or a throw from the ask. A bound never
+  closes it as a loss. Past a hard bound the host sends the gate's `stop` input at once (`core/gate.ts`), asking
+  for no further sync: what the store has told durable leaves, the rest is dropped as `unconfirmed`, and open
+  asks end. Nothing is said to be lost.
+- A `stop` the program asks for is different: it asks for one last sync and waits for it no longer than the soft
+  time. Then what is durable leaves and the rest is dropped, as now.
 - How many syncs, asserted: a step that only reads, 0; k writing steps in one turn, 1, for k up to the set
   number; N steps arriving during one sync, at most 2; a write with no output, 0 until an output, quiescence or
   `stop`.
@@ -636,24 +652,25 @@ defect naming the bound, and past the hard one the gate closes.
   **asked for**, unless the engine says how far it got.
 - Sending a sync past its time down the loss path. That path says rows were lost and halts, which is false on a
   busy machine or a slow disk.
-- Comparing a commit with the watermark as two numbers and nothing more. `host/index.ts` does today
-  (`commit > durable`). A store's number after a recovery may be higher while an earlier commit was lost, so the
-  case above must fail before the fix.
+- Telling `durable` with a number of a later epoch before the earlier epoch is settled. The gate compares a
+  commit with the watermark as two numbers (`step.commit > durable`, `core/gate.ts`) and is not changed here, so
+  the rule is held in the store. In this repository that store is `sim/`'s: it settles the earlier epoch, and
+  tells `lost` if its tail went, before it tells any number of the later one.
 - Leaving `transact` meaning "volatile" without the word appearing where the caller writes it.
 
-**Verify.** Row 15's crash check passes with the gate on. The prefix check passes on the simulated store under
-every schedule, with every answer the ask can get. The sync counts hold. Mutants tried: raise the watermark to
-the commit at resolve time; ask for a sync on a step with nothing to send; drop a bound; close the gate as a loss
-on the soft time; close it as a loss on the hard time; make `stop` wait for a sync without limit; raise the
-watermark across an epoch on the number.
+**Verify.** Row 15's crash check passes with the gate on, for a store with a watermark and for one durable on return,
+and the claim is recorded held for those two. Row 15's firing case stays: it now runs on a store that says it is
+volatile, and shows the output leaving early, which is what volatile means. The prefix check passes on the simulated
+store under every schedule, with every answer the ask can get. The sync counts hold. Mutants tried: raise the
+watermark to the commit at resolve time; ask for a sync on a step with nothing to send; drop a bound; close the gate
+as a loss on the soft time; close it as a loss on the hard time; make `stop` wait for a sync without limit; raise the
+watermark across an epoch on the number, in `sim/`'s store, which the kit's case then fails.
 
 **Unsure.**
 
 - The numbers for the two bounds and for the steps in a long turn, and what exactly a caller sees past each.
   Propose them, as claims.
 - What the renamed shortcut is called.
-- How long `stop` waits. "No longer than the soft time" is this plan's reading of two rules: `stop` flushes, and
-  `stop` never waits on a sync that hangs. Say so in the pull request, so that it is reviewed.
 - Where the rule about epochs belongs: in the host, which would need the store to say which epoch a number is
   of, or in each adapter, held by the kit's case. This plan assumes the adapter. If the port can carry it
   cheaply, report that before choosing.

@@ -121,8 +121,8 @@ here ([appendix A.10](#a10-a-step-that-is-two-transactions)).
 
 - A handler ran `data.counts.set('x', 2)` on a `Map` and then threw. A snapshot read before the event gave `2`
   afterwards. One defect was reported, and no publication.
-- An edit of a draft ran `draft.counts.set('x', 2)` and `draft.n = 1`. The snapshot read before the event then held
-  `x: 2` beside `n: 0`: a value the state never had.
+- An edit of a draft ran `draft.counts.set('x', 3)` and `draft.n = 1`. The snapshot read before the event then held
+  `x: 3` beside `n: 0`: a value the state never had.
 - An edit of a draft ran `draft.counts.set('x', 2)` and nothing else, and its step was kept. The snapshot read
   before gave `2`, and a read after gave the very same snapshot. The door compares fields by identity, finds the
   same map, and hands the kernel no change. So the one way the door gives to edit data changed what was already
@@ -255,11 +255,11 @@ type Ended =
 ```
 
 - **Ending a transaction and reading a number are two members.** One returns `Ended`. The other reads.
-- **A step is one transaction, whichever way the store is given.** The port's member is a `step` that the store
-  runs whole and that gives back `Ended`, as pull request 243 proposes. Under `transact` the step runs in one call
-  and each handler in a call nested inside it. elmdb's nests: in the `@elmdb/ears` 0.1.0 apack installs, a
-  `transact` inside another is a savepoint of the outer unit, rolled back when it throws and released when it
-  returns (`dist/database.js`, the `levels` it keeps).
+- **A step is one transaction, whichever way the store is given.** The port's member is a `step` that the store runs
+  whole and that gives back `Ended`, as pull request 243 proposes. Under `transact` the step runs in one outer call
+  and each handler in a call nested inside it, so a `transact` given to the package has to nest. elmdb's nests: in the
+  `@elmdb/ears` 0.1.0 apack installs, a `transact` inside another is a savepoint of the outer unit, rolled back when
+  it throws and released when it returns (`dist/database.js`, the `levels` it keeps).
 - **apack's own store produces `aborted` today, and `unknown` only where a commit is asked to be durable.** In the
   same file, a commit that fails aborts the unit. "A durable commit whose sync failed was made all the same"
   (`NOT_DURABLE`) arises only for a commit asked to be durable, which apack's wiring never asks for. An earlier
@@ -285,7 +285,7 @@ The cases, each held on the simulated store and on SQLite, through the package:
 | `ask` | the same | The ask ends `lost`. No ask is left pending |
 | Work settling, a timer, a view, a peer | the same | Every open ask ends. Nothing reaches the process as an unhandled rejection |
 | Anything | the same | No input is taken afterwards. One defect names the step and the store's reason |
-| One `send` whose handler raises an event, under `transact` | `committed` | `transact` was called once for the step, with each handler nested inside |
+| One `send` whose handler raises an event, under `transact` | `committed` | One outer call of `transact` holds the step, with one call nested inside it for each handler |
 | A start | `aborted`, `unknown` or a throw | The start is refused, and its handle says so |
 
 ### 5.2. The simulated store fails every way a store can
@@ -328,8 +328,9 @@ Three things come before the refusal is turned on for apack, and are that pull r
 
 - **The package's `system` reports a defect to the console when it is given no `onDefect`.** The runtime layer
   sees no platform and keeps requiring a sink. The package, which already gives the real clock, gives this.
-- **The testing kit's system fails the test on a defect unless the test says it expects one.** `defectGuard`
-  exists and has to be asked for. It should be what a test gets.
+- **A system from the testing kit fails the test on a defect unless the test says it expects one.** `fromEvents`
+  fails on any defect today and has no way to expect one, and `defectGuard` has to be asked for. One way to say
+  which defect is expected, for both.
 - **A sink that throws is itself reported**, to the console, and never lost.
 - **`onFault` gets the same default.** A callback the system was given that throws is told to `onFault`, which is
   optional and silent today (`runtime/index.ts`). The package prints it when no sink is given.
@@ -366,17 +367,18 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **The host asks for a sync when the gate holds an output**: at the end of a turn, or after a set number of
   steps in a long turn, whichever comes first. A write with no output asks for none. Quiescence asks for one.
   No sync is asked for by a clock.
-- **One wait in flight, by sequence number.** The adapter calls `admin.waitDurable(seq)`, which answers `durable`
-  or `lost`. On `durable` it raises the watermark to the `seq` it asked for, and waits again if `lastCommit()` has
-  moved past it. That costs one more round when later commits rode the same sync, and nothing else. On `lost`, or
-  a rejection, the gate closes as a loss at the highest number the adapter has told it: what was answered durable
-  stays durable, so that number is a safe floor, and at worst a step that was kept is dropped.
+- **One wait in flight, by sequence number.** The host asks, and the adapter turns the ask into
+  `admin.waitDurable(seq)`, which answers `durable` or `lost`. On `durable` it raises the watermark to the `seq` asked
+  for, and the host asks again if a held step with an output is past it. That costs one more round when later commits
+  rode the same sync, and nothing else. On `lost`, or a rejection, the gate closes as a loss at the highest number the
+  adapter has told it: what was answered durable stays durable, so that number is a safe floor, and at worst a step
+  that was kept is dropped.
 - **A durable number is comparable only within one epoch.** A sequence of elmdb's version 3 is an epoch and a
   place in it, and a recovery begins a new epoch. A recovery may lose commits that were not durable, in a
   process that lives through it: a sync fails, and the next write recovers the session first. Steps commit at
   places 11 and 12 of epoch 1, the recovery keeps 11 and loses 12, and the next step is the first of epoch 2 and
-  is durable. A watermark raised to it on the number alone releases the step that was lost, and the host
-  compares the two as numbers today (`commit > durable`, `host/index.ts`). So when a commit comes back in a later
+  is durable. A watermark raised to it on the number alone releases the step that was lost, because the gate
+  compares the two as numbers (`step.commit > durable`, `core/gate.ts`). So when a commit comes back in a later
   epoch, the adapter first waits on the last sequence it committed in the earlier one. `durable` means all it
   committed there is durable. `lost` closes the gate. The watermark never crosses an epoch on a number alone.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The
@@ -384,12 +386,13 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **A sync past its time is not a loss.** It refuses new asks and raises its own defect, and a sync that returns
   after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The
   existing loss path says rows were lost and halts, and on a busy machine or a slow disk that would be false.
-- **What closes the gate.** As a loss: the store answers `lost`, or rejects. As a stop, with what is held dropped
-  as unconfirmed and every open ask ended: the hard count, and a second, much longer time. The count is needed
-  because work that settles and timers that expire still commit steps while nothing leaves. The long time is
+- **What closes the gate.** As a loss: a commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)), or a wait the
+  store answers `lost` or rejects. As a stop, with what is held dropped as unconfirmed and every open ask ended: the
+  hard count, and a second, much longer time. That stop is sent at once and asks for no further sync. The count is
+  needed because work that settles and timers that expire still commit steps while nothing leaves. The long time is
   needed because an ask taken before the stall would otherwise never end. Neither says rows were lost.
-- **`stop` asks for one last sync and waits for it no longer than the first time bound.** Then what is durable
-  leaves and the rest is dropped, as now. It never waits on a sync that hangs.
+- **A `stop` the program asks for asks for one last sync and waits for it no longer than the first time bound.** Then
+  what is durable leaves and the rest is dropped, as now. It never waits on a sync that hangs.
 - **How many syncs, as assertions**: a step that only reads, none; k writing steps in one turn, one, for k up to
   the set number; N steps that arrive during one sync, at most two; a write with no output, none until an
   output, quiescence or `stop`. Only syncs the host asked for are counted: packs write to the same database
@@ -720,7 +723,7 @@ Design's Open section has two questions that every real resource asks, and apack
 - When the state is left, the work's signal aborts, and `release` runs once what borrowed the value has let go. A
   borrower that does not let go is a defect.
 
-Neither is built in the first three pull requests. They are written against `open-files.ts` first, and they are
+Neither is built in the first three steps of section 13. They are written against `open-files.ts` first, and they are
 answered before apack moves. Until then an author's way through is a handle in a table beside the module, which is
 the thing the declared hold exists to end.
 
@@ -979,7 +982,8 @@ of one lineage. Each of 2, 4, 5, 6 and 7 is the owner's to take, and merging thi
    costs what it touches.
 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
    `follows`, `exit` and `invariants` are owed.
-6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2, once what the move
+6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
+   [section 13](#13-sequence-and-gates) puts before it, once what the move
    measures is written down (pull request 241, section 8). An earlier version of this document put the workspace
    first.
 7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9 and
@@ -1003,13 +1007,13 @@ that held a `Date` holds a number, and an event that carried a `Set` carries a l
 
 | | Builds | Its gate |
 |---|---|---|
-| 1 | **The store runs the step.** [5.1](#51-a-commit-ends-one-of-three-ways) and [5.2](#52-the-simulated-store-fails-every-way-a-store-can): `Store.step` gives `committed`, `aborted` or `unknown`, a throw is `unknown`, both close the system through the gate's `lost` path, and `transact` is called once for a step with each handler nested | Appendix A.1, A.2 and A.10 and pull request 243's 1.1 to 1.3, through the package, on both kernels, on SQLite and on the simulated store failing at every member |
+| 1 | **The store runs the step.** [5.1](#51-a-commit-ends-one-of-three-ways) and [5.2](#52-the-simulated-store-fails-every-way-a-store-can): `Store.step` gives `committed`, `aborted` or `unknown`, a throw is `unknown`, both close the system through the gate's `lost` path, and one outer call of `transact` holds a step, with a call nested inside it for each handler | Appendix A.1, A.2's commit rows and A.10, and pull request 243's 1.1 to 1.3, through the package, on both kernels, on SQLite and on the simulated store failing at every member |
 | 2 | **Values are plain and defects are loud.** [5.3](#53-data-is-values) and [5.4](#54-a-defect-is-loud) | Every row of this document's first table passes but the last three, which are steps 4 and 5's. A.6 and A.11 are refused, naming the path. A piece of work that throws is not refused. Before the refusal is on for apack: the three items of 5.3 |
 | 3 | **One way to answer.** [6.1](#61-the-configuration-is-data), [6.3](#63-one-form-for-each-thing-meant) and [6.6](#66-a-ledger-of-forms): `awaits`, `onExit` and `effect` go, `done` becomes optional, `forward` is kept as data, what work was given goes into its entry in the same pass over `reference/` and the models that removes `WorkEntry.awaits`, and pull requests 237 to 239 are cut to replacements | The ledger of forms is a step of `npm run check`. One apack file with `async` answers is rewritten declared, and no real use in it is longer than before |
-| 4 | The binding a field at a time, with `Bound.send`. It touches `package/` alone and can go beside any of the three | Appendix A.3 gives no needless run |
+| 4 | The binding a field at a time, with `Bound.send`. It touches `package/` alone and goes once step 1's first pull request is in, whose failed commit `Bound.send` passes on | Appendix A.3 gives no needless run |
 | 5 | The rest of [section 7](#7-milestone-3-locality), the draft after 2 | Each row a claim with a measurement in the check |
 | 6 | [6.4](#64-what-is-held-finished) | `open-files.ts` rewritten on it |
-| 7 | The runtime takes `calls`, after 1. Then [section 8](#8-the-dividend)'s first item for one system, after 3 | The package's options are unchanged. A race seeded in an exemplar is found, and replayed from what the failure gave. A run that was not complete says so |
+| 7 | The runtime takes `calls`, after 1. Then [section 8](#8-the-dividend)'s first item for one system, once step 3 has removed `awaits` | The package's options are unchanged. A race seeded in an exemplar is found, and replayed from what the failure gave. A run that was not complete says so |
 | 8 | apack moves, after 1 to 3, 6, 7, 11 and 12, with its measures written first, with its adapter over elmdb's version 3 ([5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too)), and after the key press of [section 6.1](#what-apack-holds-today) has a design. That design is apack's to write, in `@apackdev/sdk/fe`, and has no step here | As the README has it. The three items of 5.3 are done. The adapter passes the testing kit's cases for a store, and the owner has taken the reading of the delay on apack's store |
 | 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
 | 10 | The router binding, on the binding of 4, from pull request 246. After 1 to 3, so that it does not take from them | Its cases pass on a send that returns a promise and a binding that tracks fields. A real use of it is an exemplar or a case |
