@@ -94,22 +94,13 @@ const isPlainObject = (value: object): boolean => {
   return proto === Object.prototype || proto === null
 }
 
-const hasProtoProp = (value: object, key: PropertyKey): boolean => {
-  let proto = Object.getPrototypeOf(value) as object | null
-  while (proto !== null) {
-    if (Object.getOwnPropertyDescriptor(proto, key) !== undefined) return true
-    proto = Object.getPrototypeOf(proto) as object | null
-  }
-  return false
-}
-
-/** Resolves a mirror proxy (or Vue `readonly`/`shallowReadonly` wrapper over one) to its frozen kernel object without invoking getters. */
+/** Resolves a mirror proxy (or Vue wrapper over one) to its frozen kernel object without touching opaque objects or invoking getters. */
 const rawOf = (value: object): object | undefined => {
   let cur: object = value
   for (let depth = 0; depth < 8; depth++) {
     const direct = mirrorRaw.get(cur)
     if (direct !== undefined) return direct()
-    if (hasProtoProp(cur, '__v_raw')) return undefined
+    if (!isPlainObject(cur)) return undefined
     const desc = Object.getOwnPropertyDescriptor(cur, '__v_raw')
     if (desc !== undefined && !('value' in desc)) return undefined
     const next: unknown = (cur as { readonly __v_raw?: unknown }).__v_raw
@@ -272,11 +263,20 @@ const makeTracked = (
     return slot.value
   }
 
+  const rawCarrier = {
+    get __v_isReactive(): boolean {
+      return true
+    },
+    get __v_raw(): Record<PropertyKey, unknown> {
+      return getObj()
+    },
+  }
+
   const view = new Proxy(Object.create(proto) as Record<string, unknown>, {
     get: (_, prop, receiver) => {
-      if (prop === '__v_isReactive' && !Object.hasOwn(getObj(), prop)) return true
+      if (prop === '__v_isReadonly' && !Object.hasOwn(getObj(), prop)) return true
       if (prop === '__v_isShallow' && !Object.hasOwn(getObj(), prop)) return shallow
-      if (prop === '__v_raw' && !Object.hasOwn(getObj(), prop)) return getObj()
+      if (prop === '__v_raw' && !Object.hasOwn(getObj(), prop)) return rawCarrier
       const v = valOf(prop)
       if (v !== MISSING) return v
       return proto !== null ? Reflect.get(proto, prop, receiver) : undefined
@@ -401,11 +401,20 @@ const makeMirror = (now: Value): Mirror => {
     return MISSING
   }
 
+  const stateRawCarrier = {
+    get __v_isReactive(): boolean {
+      return true
+    },
+    get __v_raw(): Value {
+      return mirror.current
+    },
+  }
+
   const stateView = new Proxy({} as Value, {
     get: (_, prop, receiver) => {
-      if (prop === '__v_isReactive') return true
+      if (prop === '__v_isReadonly') return true
       if (prop === '__v_isShallow') return false
-      if (prop === '__v_raw') return mirror.current
+      if (prop === '__v_raw') return stateRawCarrier
       const v = readField(prop)
       if (v !== MISSING) return v
       return Reflect.get(Object.prototype, prop, receiver)

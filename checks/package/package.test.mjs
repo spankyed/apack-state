@@ -14,6 +14,7 @@ import {
   effectScope,
   isProxy,
   isReactive,
+  isReadonly,
   nextTick,
   reactive,
   readonly,
@@ -605,21 +606,53 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     }),
   )
 
-  // Vue reactivity flags and interoperability (`isProxy`, `toRaw`, `ref`, `reactive`)
+  // Vue reactivity flags and interoperability (`isProxy`, `isReadonly`, `toRaw`, `ref`, `reactive` including reassignment)
   equal(isReactive(bound.state.value), true, 'state view is reactive')
+  equal(isReadonly(bound.state.value), true, 'state view is readonly')
   equal(isProxy(bound.state.value), true, 'state view is a Vue proxy')
   ok(toRaw(bound.state.value) === sys.read(h), 'toRaw(state) returns the exact current frozen kernel snapshot')
   equal(isReactive(bound.state.value.data), true, 'data view is reactive')
+  equal(isReadonly(bound.state.value.data), true, 'data view is readonly')
   equal(isProxy(bound.state.value.data), true, 'data view is a Vue proxy')
   ok(toRaw(bound.state.value.data) === sys.read(h).data, 'toRaw(data) returns the exact current frozen kernel data')
   ok(ref(bound.state.value.data).value === bound.state.value.data, 'ref(data) does not double-wrap mirror proxy')
   ok(reactive({ d: bound.state.value.data }).d === bound.state.value.data, 'reactive({ d: data }) does not double-wrap')
   equal(isReactive(bound.state.value.pending), true, 'pending view is reactive')
+  equal(isReadonly(bound.state.value.pending), true, 'pending view is readonly')
   equal(isReactive(bound.state.value.armed), true, 'armed view is reactive')
+  equal(isReadonly(bound.state.value.armed), true, 'armed view is readonly')
   equal(isReactive(bound.state.value.armed.byKey), true, 'armed each view is reactive')
+  equal(isReadonly(bound.state.value.armed.byKey), true, 'armed each view is readonly')
+
+  const rState = ref(null)
+  rState.value = bound.state.value
+  const rStateReassign = ref(bound.state.value)
+  const rPending = ref(null)
+  rPending.value = bound.state.value.pending
+  const rArmed = ref(null)
+  rArmed.value = bound.state.value.armed
+  const rx = reactive({ s: null, p: null, a: null })
+  rx.s = bound.state.value
+  rx.p = bound.state.value.pending
+  rx.a = bound.state.value.armed
+  const rxArr = reactive([])
+  rxArr.push(bound.state.value)
+  ok(rState.value === bound.state.value, 'ref.value = state preserves mirror proxy')
+  ok(rPending.value === bound.state.value.pending, 'ref.value = pending preserves mirror proxy')
+  ok(rArmed.value === bound.state.value.armed, 'ref.value = armed preserves mirror proxy')
+  ok(rx.s === bound.state.value, 'reactive.s = state preserves mirror proxy')
+  ok(rx.p === bound.state.value.pending, 'reactive.p = pending preserves mirror proxy')
+  ok(rx.a === bound.state.value.armed, 'reactive.a = armed preserves mirror proxy')
+  ok(rxArr[0] === bound.state.value, 'reactive([]).push(state) preserves mirror proxy')
+  const rStateSeen = []
+  scope.run(() => {
+    watchEffect(() => void rStateSeen.push(rState.value.data.a), { flush: 'sync' })
+  })
+  equal(rStateSeen, [0])
 
   // Atomic transition + multi-field step: no torn state and no duplicate sync run
   await bound.send({ type: 'ENTER' })
+  rStateReassign.value = bound.state.value
   equal(withinSeen, ['idle', 'doc-1'], 'within() never sees at=busy before substate doc is installed')
   equal(atWatchLog, [{ at: 'busy', a: 1 }], 'watch(at) sees the new step data, never stale')
   equal(
@@ -633,6 +666,10 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   ok(dataWatchCount >= 1, 'watch(bound.state.value.data) fires on data change')
 
   await bound.send({ type: 'BOTH' })
+  equal(rStateSeen, [0, 1, 2], 'state mirror assigned to ref stays reactive across subsequent steps')
+  equal(rStateReassign.value.data.a, 2, 'reassigned ref(state) keeps tracking live updates')
+  equal(rx.s.data.a, 2, 'state mirror assigned to reactive object stays reactive')
+  equal(rxArr[0].data.a, 2, 'state mirror pushed to reactive array stays reactive')
   equal(
     pairs,
     [
@@ -709,6 +746,19 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
   ok(bound.state.value.data.saved === customWithProtoRaw, 'non-plain object with prototype __v_raw is never collapsed')
 
+  // Opaque class instance wrapped in a Proxy whose get trap throws passes untouched through Bound.send (zero property reads)
+  class Opaque {}
+  let opaqueGetCalls = 0
+  const opaqueProxy = new Proxy(new Opaque(), {
+    get() {
+      opaqueGetCalls += 1
+      throw new Error('opaque proxy get should not be called')
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: opaqueProxy })
+  equal(opaqueGetCalls, 0, 'opaque Proxy get trap is never invoked by unwrap')
+  ok(bound.state.value.data.saved === opaqueProxy, 'opaque Proxy passes untouched through Bound.send')
+
   const plainOwnRaw = { __v_raw: bound.state.value.data, tag: 'keep-me' }
   const expectedOwnRawData = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: plainOwnRaw })
@@ -718,7 +768,7 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     'plain own { __v_raw } is not collapsed',
   )
 
-  // `readonly(data)` still unwraps cleanly even when state data itself owns a `__v_raw` field
+  // `readonly(data)` still unwraps cleanly even when state data itself owns a truthy or falsy `__v_raw` field
   const sVraw = state()({
     data: { __v_raw: 'user-val', n: 1, saved: null },
     on: { SAVE: (e) => ({ data: { saved: e.snapshot } }) },
@@ -729,7 +779,23 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   const bVraw = vrawScope.run(() => app.runWithContext(() => useState('vraw')))
   const expectedVrawData = sys.read(hVraw).data
   await bVraw.send({ type: 'SAVE', snapshot: readonly(bVraw.state.value.data) })
-  equal(bVraw.state.value.data.saved, expectedVrawData, 'readonly(data) unwraps even when data owns a __v_raw field')
+  equal(bVraw.state.value.data.saved, expectedVrawData, 'readonly(data) unwraps when data owns truthy __v_raw')
+
+  const sVrawFalsy = state()({
+    data: { __v_raw: '', n: 1, saved: null },
+    on: { SAVE: (e) => ({ data: { saved: e.snapshot } }) },
+  })
+  const hVrawFalsy = sys.start('vrawFalsy', sVrawFalsy)
+  const bVrawFalsy = vrawScope.run(() => app.runWithContext(() => useState('vrawFalsy')))
+  const expectedVrawFalsyData = sys.read(hVrawFalsy).data
+  const roVrawFalsy = readonly(bVrawFalsy.state.value.data)
+  ok(roVrawFalsy !== bVrawFalsy.state.value.data, 'Vue wraps mirror proxy in readonly when data owns falsy __v_raw')
+  await bVrawFalsy.send({ type: 'SAVE', snapshot: roVrawFalsy })
+  equal(
+    bVrawFalsy.state.value.data.saved,
+    expectedVrawFalsyData,
+    'readonly(data) wrapper unwraps when data owns falsy __v_raw',
+  )
 
   const expectedNullProtoData = sys.read(h).data
   const nullProtoBox = Object.create(null)
@@ -833,6 +899,8 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   )
   equal(Object.keys(bound.state.value.armed.byKey), ['2', '10', 'b', 'a'])
   equal(armedKeySnapshots.at(-1), ['2', '10', 'b', 'a'], 'Object.keys(armed.byKey) tracked key reorders')
+  equal(rArmed.value.byKey.a, true, 'armed mirror assigned to ref stays reactive')
+  equal(rx.a.byKey.b, true, 'armed mirror assigned to reactive object stays reactive')
   ok(armedWatchCount >= 1, 'watch(bound.state.value.armed) traverses nested byKey changes')
 
   await bound.send({ type: 'CALL_KEY', key: 'a' })
@@ -845,6 +913,8 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     'pending.each key order matches kernel snapshot exactly',
   )
   equal(Object.keys(bound.state.value.pending.each), ['2', '10', 'a', 'b'])
+  equal(rPending.value.each.a, true, 'pending mirror assigned to ref stays reactive')
+  equal(rx.p.each.b, true, 'pending mirror assigned to reactive object stays reactive')
   ok(pendingWatchCount >= 1, 'watch(bound.state.value.pending) traverses nested each changes')
   for (const done of gates.values()) done()
   await sys.settled()
