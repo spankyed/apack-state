@@ -18,18 +18,16 @@ type DocumentShape = {
   data: {
     revision: number
     document: ImportedDocument | null
-    note: string
   }
 }
 
-type DocumentEvents = { type: 'BUMP_REVISION' } | { type: 'SET_NOTE'; note: string }
+type DocumentEvents = { type: 'BUMP_REVISION' }
 
 type DocumentAsks = {
   IMPORT: {
     args: { path: string }
     answer: ImportedDocument
     refuses: {
-      'read-failed': {}
       'stale-revision': { expected: number; current: number }
     }
   }
@@ -37,10 +35,9 @@ type DocumentAsks = {
 
 export const documents = ({ read, save }: ImportDeps) =>
   state<DocumentShape, DocumentEvents, DocumentAsks>()({
-    data: { revision: 0, document: null, note: '' },
+    data: { revision: 0, document: null },
     on: {
       BUMP_REVISION: (_event, { data }) => ({ data: { revision: data.revision + 1 } }),
-      SET_NOTE: ({ note }) => ({ data: { note } }),
     },
     answers: (answer) => ({
       IMPORT: answer({
@@ -51,7 +48,7 @@ export const documents = ({ read, save }: ImportDeps) =>
           text: await read(path, signal),
         }),
         done: (outcome, { data, refuse }) => {
-          if (!outcome.ok) throw refuse('read-failed', outcome.failure.message)
+          if (!outcome.ok) throw new Error(outcome.failure.message)
           if (data.revision !== outcome.value.revision) {
             throw refuse(
               'stale-revision',
