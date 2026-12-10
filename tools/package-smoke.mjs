@@ -40,13 +40,23 @@ guard.check()
 sys.close()
 `
 const TYPES = `
-import { defineNet, state, stateIn, system, type Asks, type DefinedNet, type Handle, type Started, type State } from '@apackdev/state'
+import { defineNet, state, stateIn, system, type Asks, type DefinedNet, type Handle, type HoldScope, type Started, type State } from '@apackdev/state'
 import { manualClock, waitFor } from '@apackdev/state/testing'
-type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
+type Net = { here: { log: { events: { type: 'LINE'; line: string }; asks: { PING: { answer: string } } } }; peers: {}; views: {} }
 export const appNet: DefinedNet<Net> = defineNet<Net>()
 export const logFromNet = appNet.define('log')<{ data: { n: number } }>()({
   data: { n: 0 },
   on: { LINE: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
+  holds: (hold) => ({
+    watch: hold((scope: HoldScope<unknown, '', { type: 'LINE'; line: string }, never>) => {
+      void scope.signal.aborted
+      return () => {}
+    }),
+  }),
+  work: (work) => work({ run: async (data) => data.n, done: () => undefined }),
+  answers: (answer) => ({
+    PING: answer({ work: async () => 'pong', done: (o) => (o.ok ? o.value : '') }),
+  }),
 })
 const sysFromNet = system(appNet, { clock: manualClock() })
 void sysFromNet.start('log', logFromNet)

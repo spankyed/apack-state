@@ -189,7 +189,7 @@ const isKernelCall = (env: GraphEnv, call: TS.CallExpression, cache: SpreadCache
 /** The tables of declarations a builder returns, each entry made by what the table is handed. */
 const TABLES: ReadonlySet<string> = new Set(['starts', 'loads', 'follows', 'calls', 'arms', 'holds'])
 /** The state's own work, made by what its key is handed, from one object of options. */
-const OWN_WORK: ReadonlySet<string> = new Set(['write', 'run'])
+const OWN_WORK: ReadonlySet<string> = new Set(['work', 'write', 'run'])
 /** Builders whose returned table and entry option objects stay inside the kernel (`answers`'s `done` returns to the asker, so `'answers'` is excluded from `TABLES`). */
 const BUILDER_TABLES: ReadonlySet<string> = new Set([...TABLES, ...OWN_WORK, 'answers'])
 /** The tables a state's handlers are written in, each of which returns what happens next. */
@@ -1051,7 +1051,17 @@ export const resolveStaticFrom = (env: GraphEnv, expr: TS.Node, cache: SpreadCac
   return { kind: 'dynamic', display: unwrapTransparentOrFreeze(env, expr) ?? expr }
 }
 
-export type TableKind = 'starts' | 'follows' | 'loads' | 'calls' | 'arms' | 'holds' | 'answers' | 'write' | 'run'
+export type TableKind =
+  | 'starts'
+  | 'follows'
+  | 'loads'
+  | 'calls'
+  | 'arms'
+  | 'holds'
+  | 'answers'
+  | 'work'
+  | 'write'
+  | 'run'
 
 /** A table builder written out: an arrow, a function expression or a method, called once with what makes entries. */
 export type TableFn = TS.ArrowFunction | TS.FunctionExpression | TS.MethodDeclaration

@@ -1186,10 +1186,20 @@ type TwoPhase<
 > = BuiltFor<`answer ${K}`, readonly [R, H, E, I, A[K]]>
 
 type AnswerBuilder<R, H extends string, E extends AnyEvent, A extends Asks, I extends AnyEvent> = {
+  /** Key-less two-phase answer without `prepare`: infers the ask key `K` from the property name in `answers`. */
+  <K extends keyof A & string, Out = unknown>(
+    phases: DirectPhases<R, H, E, I, A[NoInfer<K>], NoInfer<K>, Out>,
+  ): TwoPhase<R, H, E, A, I, K>
+  /** Key-less two-phase answer with `prepare`: infers the ask key `K` from the property name in `answers`. */
+  <K extends keyof A & string, In = ArgsOf<A[NoInfer<K>]>, Out = unknown>(
+    phases: Phases<R, H, E, I, A[NoInfer<K>], NoInfer<K>, In, Out>,
+  ): TwoPhase<R, H, E, A, I, K>
+  /** Named two-phase answer without `prepare` (`answer('NAME', phases)`). */
   <K extends keyof A & string, Out = unknown>(
     name: K,
     phases: DirectPhases<R, H, E, I, A[K], K, Out>,
   ): TwoPhase<R, H, E, A, I, K>
+  /** Named two-phase answer with `prepare` (`answer('NAME', phases)`). */
   <K extends keyof A & string, In = ArgsOf<A[K]>, Out = unknown>(
     name: K,
     phases: Phases<R, H, E, I, A[K], K, In, Out>,
@@ -1217,8 +1227,11 @@ type Step<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (
   scope: Scope<R, H, E, I>,
 ) => Next<R, H> | void
 
-/** What an `effect` is given. It is no step: what it raises is handled in a step of its own, as a report is. */
-export interface EffectScope<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
+/**
+ * What a shorthand `holds` function is given. Runs outside any step while its state is active: what it raises, tells,
+ * and reports is handled in a step of its own, and returned or `defer`red cleanups run last-first on exit.
+ */
+export interface HoldScope<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
   /** The fields of the state and of the states above it, as the state was entered. */
   readonly data: Read<DataAt<R, H>>
   /** Aborted as the state is left. */
@@ -1229,10 +1242,19 @@ export interface EffectScope<R, H extends string, E extends AnyEvent, I extends 
   readonly tell: Tell<NetOf<R>>
   /** Reports to the state that started this one, in a step of its own, for as long as the state is active. */
   readonly report: (event: Read<Reported<R>>) => void
-  /** What to undo as the state is left. */
-  readonly onExit: (cleanup: () => unknown) => void
   /** What to undo as the state is left, with a way to take it back. */
   readonly defer: (cleanup: () => unknown) => () => void
+}
+
+/** What an `effect` is given. Prefer shorthand `holds: (hold) => ({ name: hold(scope => cleanup) })`. */
+export interface EffectScope<R, H extends string, E extends AnyEvent, I extends AnyEvent> extends HoldScope<
+  R,
+  H,
+  E,
+  I
+> {
+  /** What to undo as the state is left. */
+  readonly onExit: (cleanup: () => unknown) => void
 }
 
 interface HoldOptions<R, H extends string, E extends AnyEvent, I extends AnyEvent, In, Held> {
@@ -1248,7 +1270,11 @@ interface HoldOptions<R, H extends string, E extends AnyEvent, I extends AnyEven
 }
 
 type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = {
-  <Held = unknown>(hold: HoldOptions<R, H, E, I, undefined, Held> & { readonly args?: undefined }): Built<'hold'>
+  <Held = unknown>(
+    hold:
+      | ((this: void, scope: HoldScope<R, H, E, I>) => (() => unknown) | undefined)
+      | (HoldOptions<R, H, E, I, undefined, Held> & { readonly args?: undefined }),
+  ): Built<'hold'>
   <In = undefined, Held = unknown>(
     hold: HoldOptions<R, H, E, I, In, Held> & {
       /** A part of a step: what it makes of the data is what acquiring is given. */
@@ -1274,6 +1300,45 @@ type OwnBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent, Kin
       readonly args: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
     },
   ): Built<Kind>
+}
+
+type WorkBase<R, H extends string, E extends AnyEvent, I extends AnyEvent, In, Out> = {
+  /** The external work, run outside any step. */
+  readonly run: Work<In, Out, Reports<At<R, H>>, NetOf<R>>
+  /** A step for each update `run` reports, in the order reported and before `done`. */
+  readonly progress?: (this: void, update: Reports<At<R, H>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
+}
+
+type WorkWithArgs<R, H extends string, In> = {
+  /** Optional selector mapping state data to `run`'s input. When omitted, `run` receives frozen state `data`. */
+  readonly args: (this: void, data: Read<DataAt<R, H>>) => Settled<In>
+}
+
+type WorkDirect = { readonly args?: undefined }
+
+type SettleDone<R, H extends string, E extends AnyEvent, I extends AnyEvent, Out> = {
+  readonly cancel: 'settle'
+  readonly done: (this: void, outcome: Outcome<NoInfer<Out>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
+}
+
+type AbortDone<R, H extends string, E extends AnyEvent, I extends AnyEvent, Out> = {
+  readonly cancel?: 'abort'
+  readonly done?: (this: void, outcome: Outcome<NoInfer<Out>>, scope: Scope<R, H, E, I>) => Next<R, H> | void
+}
+
+type WorkBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = {
+  <Out = unknown>(
+    work: WorkBase<R, H, E, I, Read<DataAt<R, H>>, Out> & WorkDirect & SettleDone<R, H, E, I, Out>,
+  ): Built<'work'>
+  <In, Out = unknown>(
+    work: WorkBase<R, H, E, I, In, Out> & WorkWithArgs<R, H, In> & SettleDone<R, H, E, I, Out>,
+  ): Built<'work'>
+  <Out = unknown>(
+    work: WorkBase<R, H, E, I, Read<DataAt<R, H>>, Out> & WorkDirect & AbortDone<R, H, E, I, Out>,
+  ): Built<'work'>
+  <In, Out = unknown>(
+    work: WorkBase<R, H, E, I, In, Out> & WorkWithArgs<R, H, In> & AbortDone<R, H, E, I, Out>,
+  ): Built<'work'>
 }
 
 /** What an `args` gives: what is asked for, or `null`, `undefined` or `false` to ask for nothing under that key. */
@@ -2190,7 +2255,14 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
     /** Names kept, unhandled, while this state is active. */
     readonly postpones?: readonly (E['type'] | (keyof A & string))[]
     readonly holds?: (this: void, hold: HoldBuilder<R, H, E, I>) => Readonly<Record<string, Built<'hold'>>>
+    /**
+     * Work owned by this state: `cancel: 'abort'` (default) aborts on exit; `cancel: 'settle'` lets the work settle
+     * and requires `done`. When `args` is omitted, `run` receives frozen state `data`. Replaces `run` and `write`.
+     */
+    readonly work?: (this: void, work: WorkBuilder<R, H, E, I>) => Built<'work'>
+    /** Prefer `work` with `cancel: 'settle'`. */
     readonly write?: (this: void, write: OwnBuilder<R, H, E, I, 'write'>) => Built<'write'>
+    /** Prefer `work` with `cancel: 'abort'` (the default). */
     readonly run?: (this: void, run: OwnBuilder<R, H, E, I, 'run'>) => Built<'run'>
     /** Views of the store this one follows, by name. */
     readonly follows?: <Names>(
@@ -2244,7 +2316,7 @@ type Fn = (...given: unknown[]) => unknown
 type Table = Readonly<Record<string, unknown>>
 
 const same = <T>(entry: T): T => entry
-const named = <T>(_name: string, entry: T): T => entry
+const named = <T>(first: string | T, second?: T): T => (typeof first === 'string' ? second : first) as T
 
 /** A load as it is written: its own work, or whom it asks, the ask's name and the rest. */
 const load = (...given: readonly unknown[]): unknown =>
@@ -2407,6 +2479,7 @@ const callsAlong = (along: readonly string[]): Table => ({
 /** The tables a builder makes each entry of, and what the builder makes of what it is given. */
 const BUILDERS: Readonly<Record<string, (...given: readonly never[]) => unknown>> = {
   holds: same,
+  work: same,
   write: same,
   run: same,
   starts: (entry: Readonly<Record<string, unknown>>) => standing(entry, 'whole'),

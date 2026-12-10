@@ -4,7 +4,7 @@
 // out whom it asks.
 //
 //   node --test checks/graph/graph-forms.test.mts
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { composeGraphs, type StateGraph } from '../../graph/index.ts'
 import { run } from './cases.mts'
 import { door, graphsIn, messages, typeErrorsIn } from './graph-helpers.mts'
@@ -345,6 +345,80 @@ export const g = stateIn<Net>({ peers: { github: true, gitlab: true } })<S, { ty
       // And one that gives nothing at all says no target
       const nothing = graphsIn(source(`(): never => { throw new Error('no one') }`))
       deepStrictEqual([edges(nothing[0]!), messages(nothing[0]!).length], [['call system ? SAVE'], 1])
+    },
+  ],
+  [
+    'unified work, shorthand holds, and key-less two-phase answers produce complete graphs with exact moves and edges',
+    () => {
+      const [g] = compiled(`
+type Net = {
+  here: { log: { events: { type: 'LINE' } } }
+  peers: { git: { events: { type: 'SYNC' }; asks: { STATUS: { answer: string } } } }
+  views: {}
+}
+type S = { data: { n: number }; states: { idle: {}; working: {}; done: {} }; initial: 'idle' }
+type E = { type: 'GO' } | { type: 'TICK' }
+type A = { SAVE: { args: { text: string }; answer: number }; PING: { answer: string } }
+export const g = stateIn<Net>({ peers: { git: true } })<S, E, A>()({
+  data: { n: 0 },
+  initial: 'idle',
+  on: {
+    GO: () => ({ at: 'working' }),
+    TICK: () => undefined,
+  },
+  answers: (answer) => ({
+    SAVE: answer({
+      prepare: (args) => args.text.length,
+      work: async (n, { ask }) => {
+        await ask('git', 'STATUS')
+        return n
+      },
+      done: (outcome) => answered(outcome.ok ? outcome.value : 0, { at: 'done' }),
+    }),
+    PING: answer({
+      work: async () => 'pong',
+      done: (outcome) => (outcome.ok ? outcome.value : ''),
+    }),
+  }),
+  states: {
+    idle: {},
+    working: {
+      holds: (hold) => ({
+        watcher: hold(({ raise, tell }) => {
+          raise({ type: 'TICK' })
+          tell('log', { type: 'LINE' })
+          tell('git', { type: 'SYNC' })
+          return () => {}
+        }),
+      }),
+      work: (work) =>
+        work({
+          cancel: 'settle',
+          run: async (data, { ask }) => {
+            await ask('git', 'STATUS')
+            return data.n
+          },
+          done: () => ({ at: 'done' }),
+        }),
+    },
+    done: {},
+  },
+})`)
+      strictEqual(g!.complete, true)
+      deepStrictEqual(messages(g!), [])
+      deepStrictEqual(g!.answers, ['SAVE', 'PING'])
+      ok(
+        g!.moves.some((m) => m.from === 'working' && m.on === 'work (done)' && m.to.includes('done')),
+        'work (done) move to done is read',
+      )
+      ok(
+        g!.moves.some((m) => m.on === 'SAVE (answering)' && m.to.includes('done')),
+        'key-less answer done move to done is read',
+      )
+      ok(edges(g!).includes('tell system log LINE'), 'shorthand hold local tell read')
+      ok(edges(g!).includes('tell peer git SYNC'), 'shorthand hold peer tell read')
+      ok(edges(g!).includes('ask peer git STATUS'), 'work and key-less answer ask read')
+      ok(g!.text.includes('work: settle'), `expected work: settle in graph text, got:\n${g!.text}`)
     },
   ],
 ])

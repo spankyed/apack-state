@@ -43,6 +43,7 @@ export {
   type EffectScope,
   type EventsOf,
   type Every,
+  type HoldScope,
   type InFlight,
   type LoadShape,
   type Net,

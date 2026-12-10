@@ -235,8 +235,40 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
       const doorOnly = (key: string, type: TS.Type): unknown => {
         const handed = parameters(type)
         const at = handed.findIndex((each) => each.getProperty('raise'))
-        if (at < 0) return fail(key, type)
-        return { holds: handed[at]!.getProperty('signal') ? 'outside' : 'step', scope: at }
+        if (at >= 0) return { holds: handed[at]!.getProperty('signal') ? 'outside' : 'step', scope: at }
+        // A door-only built entry (such as `work`) takes a builder function whose overloads accept an options object.
+        if (handed.length === 1 && handed[0]!.getCallSignatures().length > 0) {
+          const steps: Record<string, number> = {}
+          const ofData = new Set<string>()
+          const outside = new Set<string>()
+          const values = new Set<string>()
+          for (const sig of handed[0]!.getCallSignatures()) {
+            const firstParam = sig.parameters.find((param) => param.name !== 'this')
+            if (!firstParam) continue
+            const opts = typeOf(firstParam)
+            for (const option of opts.getProperties()) {
+              const optType = typeOf(option)
+              if (optType.getCallSignatures().length === 0) {
+                if (option.name !== 'args') values.add(option.name)
+              } else {
+                const idx = parameters(optType).findIndex((p) => p.getProperty('raise'))
+                if (idx >= 0) steps[option.name] = idx
+                else if (option.name === 'args') ofData.add(option.name)
+                else outside.add(option.name)
+              }
+            }
+          }
+          return {
+            holds: 'entry',
+            options: {
+              steps,
+              ofData: sorted([...ofData]),
+              outside: sorted([...outside]),
+              values: sorted([...values]),
+            },
+          }
+        }
+        return fail(key, type)
       }
       const typed = declared('Typed', forms)
       const fromDoor = typed.getProperties().filter((key) => !def.getProperty(key.name))

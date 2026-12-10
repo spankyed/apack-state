@@ -193,12 +193,12 @@ const letGo = ({ left, held }: Effecting): { readonly threw: true; readonly erro
 }
 
 /**
- * An `effect` as the hold it is: acquiring it runs the effect, after the step that enters its state, with the data
- * the state was entered with, ways to raise an event of the state's own and to tell and report through the state, a
- * signal, and two ways to say what to do as it is let go. Releasing it, as the state is left, aborts the signal and runs those, last first, the cleanup the
- * effect gave first of all. An effect that throws is let go at once, and has failed to be acquired.
+ * An `effect` or shorthand `holds` entry as the contract hold it is: acquiring it runs the function after the step
+ * that enters its state, with the data the state was entered with, ways to raise an event of the state's own and to
+ * tell and report through the state, a signal, and `defer` (plus `onExit` for legacy `effect`). Releasing it, as the
+ * state is left, aborts the signal and runs cleanups last-first, the returned cleanup first of all.
  */
-const effectHold = (effect: Fn, sends: string): Table => ({
+const effectHold = (effect: Fn, sends: string, withOnExit = true): Table => ({
   args: (data: Data) => data,
   acquire: (data: Data, { report }: { readonly report: (e: AnyEvent) => void }): Effecting => {
     const effecting: Effecting = { left: leaving(), held: cleanups() }
@@ -210,12 +210,16 @@ const effectHold = (effect: Fn, sends: string): Table => ({
         raise: report,
         tell: (to: unknown, event: AnyEvent) => report({ type: sends, to, event } as AnyEvent),
         report: (event: AnyEvent) => report({ type: sends, event } as AnyEvent),
-        onExit: (fn: unknown) => void held.add(fn),
         defer: held.add,
+        ...(withOnExit ? { onExit: (fn: unknown) => void held.add(fn) } : {}),
       })
       if (gave !== undefined) {
         if (typeof gave !== 'function') {
-          throw new TypeError('an effect gives what lets go of it, a function, or nothing')
+          throw new TypeError(
+            withOnExit
+              ? 'an effect gives what lets go of it, a function, or nothing'
+              : 'a hold gives what lets go of it, a function, or nothing',
+          )
         }
         held.add(gave)
       }
@@ -309,23 +313,68 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
   entries('loads', { progress: 1, done: 1 })
   for (const key of ['write', 'run']) if (key in typed) made[key] = one(typed[key], { progress: 1, done: 1 })
 
+  const unifiedWork = typed['work']
+  if (unifiedWork !== undefined) {
+    delete made['work']
+    if (typed['run'] !== undefined || typed['write'] !== undefined) {
+      throw new TypeError(`the state at '${path}' has both work and run/write: use work alone`)
+    }
+    if (unifiedWork === null || typeof unifiedWork !== 'object') {
+      throw new TypeError(`the state at '${path}' has a work that is no options table`)
+    }
+    const { cancel, run: runFn, args, ...rest } = unifiedWork as Table
+    if (cancel !== undefined && cancel !== 'abort' && cancel !== 'settle') {
+      throw new TypeError(`the state at '${path}' has work.cancel '${String(cancel)}': expected 'abort' or 'settle'`)
+    }
+    const targetKey = cancel === 'settle' ? 'write' : 'run'
+    const normalized: Record<string, unknown> = {
+      ...rest,
+      args: args === undefined ? (data: Data) => data : args,
+      ...('run' in (unifiedWork as Table) ? { work: runFn } : {}),
+    }
+    made[targetKey] = one(normalized, { progress: 1, done: 1 })
+  }
+
+  const sends = effectSends(path)
+  let needsEffectRelay = false
+
+  const holdsTable = made['holds']
+  if (holdsTable !== null && typeof holdsTable === 'object') {
+    const entriesList = Object.entries(holdsTable as Table)
+    if (entriesList.some(([, entry]) => typeof entry === 'function')) {
+      needsEffectRelay = true
+      made['holds'] = Object.fromEntries(
+        entriesList.map(([holdName, entry]) => [
+          holdName,
+          typeof entry === 'function' ? effectHold(entry as Fn, sends, false) : entry,
+        ]),
+      )
+    }
+  }
+
   const effect = typed['effect']
   if (effect !== undefined) {
     delete made['effect']
     if (typeof effect !== 'function') throw new TypeError(`the state at '${path}' has an effect that is no function`)
-    const sends = effectSends(path)
+    needsEffectRelay = true
+    const holds = made['holds'] ?? {}
+    if (holds !== null && typeof holds === 'object') {
+      if (Object.hasOwn(holds, EFFECT)) {
+        throw new TypeError(`the state at '${path}' holds ${EFFECT}, which is the name of its effect`)
+      }
+      made['holds'] = { ...holds, [EFFECT]: effectHold(effect as Fn, sends, true) }
+    }
+  }
+
+  if (needsEffectRelay) {
     const holds = made['holds'] ?? {}
     const internal = made['internal'] ?? {}
     // A table of holds or of internal handlers that is no table is handed on as it is, for the kernel to refuse
     if (holds !== null && typeof holds === 'object' && internal !== null && typeof internal === 'object') {
-      if (Object.hasOwn(holds, EFFECT)) {
-        throw new TypeError(`the state at '${path}' holds ${EFFECT}, which is the name of its effect`)
-      }
       if (Object.hasOwn(internal, sends)) {
         throw new TypeError(`the state at '${path}' handles ${sends}, which is what its effect sends with`)
       }
-      made['holds'] = { ...holds, [EFFECT]: effectHold(effect as Fn, sends) }
-      // What the effect tells or reports, handled in a step of its own: told as a handler tells, or reported to its starter
+      // What an effect or shorthand hold tells or reports, handled in a step of its own
       const sent = (event: { readonly to?: unknown; readonly event: AnyEvent }, scope: EffectSending): void => {
         if ('to' in event) scope.tell(event.to, event.event)
         else scope.report(event.event)

@@ -8,7 +8,7 @@ import { joinPath } from './types.ts'
 /** What a state declares by name, written under the state that declares it. */
 export interface PlacedEntry {
   readonly path: string
-  readonly kind: 'answers' | 'starts' | 'holds' | 'write' | 'run' | 'follows' | 'loads' | 'calls' | 'arms'
+  readonly kind: 'answers' | 'starts' | 'holds' | 'work' | 'write' | 'run' | 'follows' | 'loads' | 'calls' | 'arms'
   readonly name: string
   /** What it is read from and how it runs, as the entry's line says after its name; `''` for nothing. */
   readonly detail: string
@@ -39,6 +39,7 @@ const KINDS: ReadonlyArray<PlacedEntry['kind']> = [
   'answers',
   'starts',
   'holds',
+  'work',
   'write',
   'run',
   'follows',

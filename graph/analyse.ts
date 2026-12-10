@@ -1648,6 +1648,7 @@ const analyseState = (
 
   const inlineHandlerFn = (written: TS.Node): TS.FunctionLikeDeclaration | undefined => {
     if (ts.isMethodDeclaration(written) && written.body) return written
+    if (isInlineFn(ts, written)) return unwrapParens(ts, written) as TS.ArrowFunction | TS.FunctionExpression
     if (ts.isPropertyAssignment(written)) {
       const value = unwrapParens(ts, written.initializer)
       if (isInlineFn(ts, value)) return value
@@ -2157,13 +2158,14 @@ const analyseState = (
           unreadHandler(here, where(path, label))
           handlerAt(path, label, name).unknown = true
         }
-        const opts = unwrapTransparentOrFreeze(env, init.arguments[1])
-        if (!opts || !ts.isObjectLiteralExpression(opts) || ts.isSpreadElement(init.arguments[0]!)) {
+        const keyLess = init.arguments.length === 1
+        const opts = unwrapTransparentOrFreeze(env, keyLess ? init.arguments[0] : init.arguments[1])
+        if (!opts || !ts.isObjectLiteralExpression(opts) || init.arguments.some((arg) => ts.isSpreadElement(arg))) {
           markUnknown(`could not statically read ${where(path, label)}`, init)
           scan(init, here)
           continue
         }
-        scan(init.arguments[0]!, here)
+        if (!keyLess) scan(init.arguments[0]!, here)
         const entries = flattenObjectLiteral(env, opts, spreadCache)
         const doneFound = findFlattenedOption(entries, 'done')
         // A `prepare` that hands nothing on, every run of it that returns answering the ask itself, refusing, with
@@ -2462,11 +2464,28 @@ const analyseState = (
     entry: TS.Node,
   ): void => {
     const { own, first, second, opts } = optionsOf(call, name)
-    const ownWork = name === 'write' || name === 'run'
+    const ownWork = name === 'work' || name === 'write' || name === 'run'
     const entryLabel = where(path, ownWork ? name : `${name}.${entryName}`)
     const heardAt = HEARS[name]
     const heardKeys = Object.keys(heardAt)
     const labelOf = (heard: string): string => `${entryName} (${heard})`
+    // Shorthand hold: `hold((scope) => cleanup)` runs outside any step like `effect`, moving nowhere.
+    if (
+      name === 'holds' &&
+      opts &&
+      !ts.isObjectLiteralExpression(opts) &&
+      call.arguments.length === 1 &&
+      !call.arguments.some((arg) => ts.isSpreadElement(arg)) &&
+      (isInlineFn(ts, opts) || real(env, checker.getTypeAtLocation(opts)).some((t) => t.getCallSignatures().length > 0))
+    ) {
+      scan(call.expression, here)
+      scanHandler(opts, here, 0)
+      const alreadyPlaced = placed.some(
+        (each) => each.path === path && each.kind === 'holds' && each.name === entryName && each.detail === '',
+      )
+      if (!alreadyPlaced) placed.push({ path, kind: 'holds', name: entryName, detail: '' })
+      return
+    }
     if (
       (!own && (!first || !second)) ||
       !opts ||
@@ -2545,6 +2564,15 @@ const analyseState = (
               : 'once'
     const feature = name === 'follows' ? written('feature') : undefined
     const view = name === 'follows' ? written('view') : undefined
+    const cancelOpt = name === 'work' ? optionOf(entries, 'cancel') : undefined
+    const cancelVal =
+      name === 'work'
+        ? cancelOpt === '?'
+          ? '?'
+          : cancelOpt
+            ? (staticString(propValue(cancelOpt.node)) ?? '?')
+            : 'abort'
+        : undefined
     const what =
       name === 'follows'
         ? `${feature ? nodeText(ts, unwrapTransparentOrFreeze(env, feature) ?? feature) : '?'} ${view ? nodeText(ts, unwrapTransparentOrFreeze(env, view) ?? view) : '?'}`
@@ -2553,7 +2581,9 @@ const analyseState = (
           : own
             ? name === 'holds'
               ? undefined
-              : 'work'
+              : name === 'work'
+                ? cancelVal
+                : 'work'
             : `${nodeText(ts, first!)} ${nodeText(ts, second!)}`
     const detail = [what, depends].filter(Boolean).join(', ')
     if (name === 'follows' || !own) {
@@ -2837,7 +2867,7 @@ const analyseState = (
         scanHandler(property, here, 0)
         continue
       }
-      if (name === 'write' || name === 'run') {
+      if (name === 'work' || name === 'write' || name === 'run') {
         readOwnWork(made, property, name, path, here)
         continue
       }

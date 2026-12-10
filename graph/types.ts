@@ -159,10 +159,14 @@ export const isAmbient = (env: GraphEnv, decl: TS.Node | undefined): boolean => 
   return false
 }
 
-/** Whether a value is a handler's scope: what tells, raises, arms and starts, as the kernel hands every handler. */
+/** Whether a value is a handler's scope (`Scope`) or a hold/effect scope (`HoldScope` / `EffectScope`). */
 export const isScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
   const t = env.checker.getTypeAtLocation(expr)
-  return Boolean(t?.getProperty('tell') && t?.getProperty('raise') && t?.getProperty('arm') && t?.getProperty('child'))
+  return Boolean(
+    t?.getProperty('tell') &&
+    t?.getProperty('raise') &&
+    ((t?.getProperty('arm') && t?.getProperty('child')) || (t?.getProperty('signal') && t?.getProperty('defer'))),
+  )
 }
 
 const isWorkScopeReceiver = (env: GraphEnv, expr: TS.Node): boolean => {
