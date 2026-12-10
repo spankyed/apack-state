@@ -1,0 +1,1310 @@
+# Held at the edge: where apack-state and the paper go next
+
+Status: proposed, 2026-12-10. One thing is decided, by the owner on 2026-12-10: the configuration is data
+([section 6.1](#61-the-configuration-is-data)). [Section 12](#12-what-the-owner-decides) lists what else the owner
+decides and what each choice costs.
+
+Everything under "Measured" was run for this document on `master` at `5e1a62d`, on Node 24.16.0.
+[Appendix A](#appendix-a-the-programs) holds each program. What was read and not run, and what could not be
+verified, is in [section 14](#14-what-was-run-what-was-read-and-what-was-not-verified).
+
+## In one page
+
+**Where this came from.** XState gave every concern an actor of its own, so every concern published by itself and
+apack wrote the protocols that put them back together. `legacy` gave several owners one step and declared what
+should exist, and kept handlers that awaited. The rewrite made the step a function.
+
+**What we have.** One decision carries everything that is good here: **a step is a function over plain data, and a
+second program, written to be read, says what that function must give.** The gate, drain, the models, a host run
+under every ordering, and a cost for each input all follow from it. Nothing else in this project is as valuable, and
+nothing in this document changes it.
+
+**What is wrong.** One thing, seen seven times: **the discipline stops at the kernel.** Between the kernel and the
+program that imports the package there is a host, a runtime, a draft, a binding and an authoring surface, and none of
+them is held the way the kernel is.
+
+| Measured at the package's edge | Result |
+|---|---|
+| The store's commit throws on a step nobody awaits | The ask is never answered. The process gets an unhandled rejection. No defect, and the system stays open |
+| The store's commit throws on an awaited `send` | The caller gets the store's own error. No defect, and the system stays open and takes the next input |
+| A handler changes a `Map` and then throws | The snapshot taken before it reads the new value |
+| A handler throws, on a system made with no options | `await send(...)` resolves. Nothing is printed |
+| A component reads field `a`, and five events change only field `b` | The component's effect runs five more times |
+| One event to one root, beside 10,000 roots that ran and stopped | 13 times the cost of the same event alone |
+| One nested edit through a draft, beside 100,000 untouched objects | 100 ms. The same edit written as a plain change costs 23 µs |
+
+`npm run check` passes at this commit, 12 steps of 12. None of the seven shows in it.
+
+**The direction.** No new idea is needed. **Finish the one we have: take the kernel's discipline out to the edge
+of the package, and hold every claim there, where a program meets it.** Then stop adding to the surface, and spend
+what a pure kernel buys that nothing else in this field has.
+
+1. **Trust.** A commit ends one of three ways and each is defined. Data is values. A defect is loud. The simulated
+   store fails every way a store can.
+2. **One way.** One form for each thing an author means. Every form is used by an exemplar or it goes. One small
+   application is written through the package and becomes the place every question of authoring is settled.
+3. **Locality.** A cost is a claim, measured at the package. An update costs what it changes.
+4. **The dividend.** An application's tests run under every ordering. A session is recorded and run again. The
+   system says why. A system starts from its rows.
+5. **The paper follows the artifact.** It is re-pinned to the rewrite, splits the model from this implementation of
+   it, and claims what the artifact shows.
+
+**What I would not build:** a scoped `commit`, generators, a replay after a write conflict, any new spelling of a
+form that exists, or anything else with no consumer. [Section 10](#10-what-not-to-build) says why for each.
+
+## 1. Where this came from
+
+| | Got right | Cost |
+|---|---|---|
+| XState, in apack | States with names. A graph that can be drawn. A child whose life follows its parent's state | Each actor published alone, so two owners that had to change together were seen apart. apack wrote the acknowledgements and the waiting states by hand |
+| `legacy` | Several owners, one step, one commit. Existence declared and reconciled. Ordinary `async` code. A Vue mirror held a field at a time. `Map` and `Set` read-only in their types. A manual of the API. An inspector | Things happened outside while a step was still being worked out. So the gate, drain, a replay and a restart each needed code of their own, and a scope kept across an `await` had authority it should have lost |
+| The rewrite | The step is a function. A reference beside it. Every protocol modelled. A host that runs under every ordering. A ledger where a claim is held by a mark or is open | The discipline stops at the kernel. The surface grew. What `legacy` did well at the edge was not brought across |
+
+The paper's survey gives the starting point: of 49 XState machines in apack, 33 had one state or none, and 1,175
+transitions only ran a handler. The states were mostly not the point. Ownership, one commit and lifetimes were.
+
+### The mistakes this has to avoid
+
+Each of these has been made many times, by others and here.
+
+1. **A guarantee that holds in the core and not at the edge.** The kernel can be right while the program that uses
+   it hangs. [Section 2](#2-what-was-measured) is seven cases of it.
+2. **A surface that only grows.** Every form added is typed, checked, taught and read by the graph analyser for
+   ever. The open pull requests add about six ways to write things and remove none.
+3. **A framework before its application.** No apack feature runs on this kernel. The exemplars stand in for one,
+   and four forms of the door are used by no exemplar at all.
+4. **Proof of the wrong thing.** Two kernels written from one contract agree about that contract's mistakes. A suite
+   passes beside a hang when no case throws from a commit.
+5. **A paper about a program that is gone.** The paper's evidence is pinned to a `legacy` commit and describes
+   members this kernel removed.
+6. **Authority kept across a wait.** It is what rule 1 removed. It comes back quietly as a function kept in the
+   configuration ([section 6.1](#61-the-configuration-is-data)).
+
+## 2. What was measured
+
+Each row is a program in [appendix A](#appendix-a-the-programs), run through `package/index.ts`.
+
+### A commit that throws
+
+`host/index.ts` calls `store.committed()` to end a step's transaction, after the kernel has run and before the new
+configuration is kept. Nothing catches what it throws, and the function that takes turns has a `finally` and no
+`catch`. `checks/real/sqlite-store.mjs` runs `COMMIT` inside it, so it is a call that can fail.
+
+- **On a step nobody awaits.** An answer awaited work. The work settled, the handler for its result ran, and the
+  commit threw. The asker's promise was still pending 50 ms later and after the next send. The process received
+  `unhandledRejection`. No defect was reported and `onClose` was not called. The next `send` was taken. The
+  configuration still lists that work as in flight, so the ask is owed for ever.
+- **On an awaited `send`.** The caller's promise was rejected with the store's error, as it came. No defect, not
+  closed, the next `send` taken. The state kept its old value. Whether the rows agree with it depends on whether
+  the store kept them before it threw, and the host cannot tell which happened.
+
+The simulated store (`sim/index.ts`) confirms a commit late and loses one after the fact. It never throws from
+`committed()`. So no model and no schedule reaches this.
+
+### A value that is not a value
+
+- A handler ran `data.counts.set('x', 2)` on a `Map` and then threw. A snapshot read before the event gave `2`
+  afterwards. One defect was reported, and no publication.
+- An edit of a draft ran `draft.counts.set('x', 2)` and `draft.n = 1`. The snapshot read before the event then held
+  `x: 2` beside `n: 0`: a value the state never had.
+
+This is the contract as written: a `Map` is opaque, "its owner's to keep unchanged". But `Read` types it as a `Map`,
+`type-tests/read.ts` holds that `.set` compiles, and so the natural line of code breaks the one thing a snapshot is
+for. `legacy` typed it `ReadonlyMap`.
+
+### A defect nobody hears
+
+`system()` with no options, a handler that throws, `await sys.send(...)`: the promise resolves and nothing is
+written anywhere. `send` settles when the step has left, which is right. The silence is the defect.
+
+### A binding that tells everyone
+
+`package/vue.ts` keeps one `shallowRef` for each address and replaces the whole snapshot when a step that changed
+it leaves. Two effects read `data.a` and `data.list`. Five events changed `data.b` only. Each effect ran 6 times,
+where 1 was needed. `legacy`'s mirror wrote the fields a step replaced and no others.
+
+### A cost that follows what is not touched
+
+One run each on the author's Mac with other work running. The shape is the finding, not the figure.
+
+| One `INC` to one root, with | µs per send |
+|---|---|
+| nothing else | 7.7 |
+| 1,000 other roots running | 15.0 |
+| 10,000 other roots running | 100.0 |
+| 1,000 roots that ran and stopped | 16.5 |
+| 10,000 roots that ran and stopped | 99.3 |
+| 10,000 running and 10,000 stopped | 225.7 |
+
+`runtime/index.ts` finds what a changed address runs under with `[...begun.keys()].find(...)`, and `begun` keeps
+every root an input ever started. The core's own table says an event costs `log n`.
+
+| One edit, beside a list of | A field of the root | A field two levels in, by draft |
+|---|---|---|
+| 0 objects | 21 µs | 29 µs |
+| 1,000 objects | 13 µs | 863 µs |
+| 10,000 objects | 11 µs | 8.8 ms |
+| 100,000 objects | 12 µs | 100 ms |
+
+The nested edit written as a plain change, `{ data: { small: { inner: { n } } } }`, costs 23 µs beside 100,000
+objects. So the cost is the draft's: `door/draft.ts` has a fast path for nothing changed and one for the root alone,
+and otherwise walks everything the data reaches.
+
+### What the exemplars use
+
+Counted in `exemplars/*.ts`, 1,179 lines, which is "what apack does today, written on the door".
+
+| Form | Uses | Form | Uses |
+|---|---|---|---|
+| `run` | 12 | `starts` | 3 |
+| `holds` | 10 | `write` | 3 |
+| `calls` | 6 | `loads` | 3 |
+| `answers` | 4, three of them two-phase | `entered` | 3 |
+| `arms` | 4 | `forward` | 2 |
+| `internal` | 3 | `postpones`, `effect` | 1 each |
+| `awaits` | 0 | `follows`, `exit`, `invariants` | 0 each |
+
+## 3. The diagnosis
+
+| Ring | What it is | What holds its claims today |
+|---|---|---|
+| 0 | The kernel, and the gate | A reference, cases for every claim, models that visit every state, mutation of a copy |
+| 1 | The host | Models and schedules, over a store that fails two ways of the many a store can |
+| 2 | The runtime: names, peers, the store's port | Cases on SQLite. No statement of cost |
+| 3 | The package: the door, the draft, the Vue binding, the testing kit | Type tests and cases. No fault is injected here, and no cost is stated |
+| 4 | A program | Nothing: no application runs on it |
+
+A program meets ring 3. Every row of [section 2](#2-what-was-measured) is a claim that is true at ring 0 and false
+or unstated at ring 3:
+
+- Ring 0 says a step that is lost tells its askers `lost` and halts. Ring 1 loses a step without telling the gate.
+- Ring 0 says a snapshot is frozen through. Ring 3 hands out a `Map` with `.set` on it.
+- Ring 0 says a handler that fails is a defect. Ring 3 has nowhere for it to go unless the program gave one.
+- Ring 0 says which states a step changed and costs `log n`. Rings 2 and 3 scan, walk and replace.
+
+So the work is not a new kernel and not a new model. **It is to move the line the claims are held at from ring 0
+to ring 3.**
+
+## 4. Five rules for the next phase
+
+These are the kernel's own habits, applied outward. Each would have caught something in section 2.
+
+1. **A claim is held where a program meets it.** A claim an author relies on needs evidence that goes through
+   `package/`, on a real store and on the simulated one. Evidence at ring 0 alone holds a claim about the kernel, and
+   the ledger should say which a claim is.
+2. **One way to say each thing.** A form is added only with the exemplar that needs it, and a form that says what
+   another says replaces it in the same change. There is no consumer to keep an old spelling for.
+3. **A cost is a claim.** `core/README.md` states a cost for each input. The same table is owed for the package, with
+   a measurement that grows what is not touched and holds what is.
+4. **Nothing is built before what uses it.** A feature names the exemplar or the apack call site that needs it.
+5. **The paper says what the artifact shows.** A sentence in the paper is the model's, this implementation's, or a
+   hypothesis, and says which.
+
+## 5. Milestone 1: trust
+
+Done when every row of the first table in this document is a case that passes through the package.
+
+### 5.1. A commit ends one of three ways
+
+The paper already asks for it (section 5.4): "Adapter contracts must distinguish a definite abort from an uncertain
+outcome." The store's port does not. `committed()` reads the last commit's number and, in the SQLite store, also
+ends the transaction, and the port says nothing of what a throw from it means.
+
+Proposed, as a contract and not a design:
+
+```ts
+type Ended =
+  | { readonly kind: 'committed'; readonly commit: number } // kept: keep the configuration, hand over the outputs
+  | { readonly kind: 'aborted'; readonly why: unknown } // nothing of the step was kept, and the store says so
+  | { readonly kind: 'unknown'; readonly why: unknown } // the store cannot say what was kept
+```
+
+- **Ending a transaction and reading a number are two members.** One returns `Ended`. The other reads.
+- **A store that throws from either has said `unknown`.** The host believes a store as little as the kernel
+  believes its unit.
+- **`aborted` and `unknown` both close the system, in this build.** The gate already has the path: a loss ends each
+  open ask as `lost`, reports a defect and halts, and the runtime gives back what it holds outside. A commit that
+  throws is a loss the host has to tell the gate of. The two kinds differ in what `onClose` says and in what a
+  restart may assume: after `aborted` the rows are the last step's, and after `unknown` they have to be read.
+- **Replay stays unbuilt.** Running the step again is sound exactly when the store says `aborted`, because the step
+  is a function and nothing of it left. That is the right home for what pull request 236 builds. It still waits for
+  a store that aborts for a reason running again can cure, which a single writer over LMDB does not have.
+
+The cases, each held on the simulated store and on SQLite, through the package:
+
+| The step was begun by | The commit ends | What must be true after |
+|---|---|---|
+| `send`, awaited | `aborted`, `unknown` or a throw | The promise ends with a failure that says which. The system is closed and `onClose` says why |
+| `ask` | the same | The ask ends `lost`. No ask is left pending |
+| Work settling, a timer, a view, a peer | the same | Every open ask ends. Nothing reaches the process as an unhandled rejection |
+| Anything | the same | No input is taken afterwards. One defect names the step and the store's reason |
+| A start | the same | The start is refused, and its handle says so |
+
+### 5.2. The simulated store fails every way a store can
+
+The models found what they were shown. The rule that would have found the hang: **every member of a port is a
+place the simulated port can fail, and a schedule chooses whether it does.** For the store that is a throw from the
+unit before the handler runs, an abort and an unknown end, a throw from the read, a throw from `durable`, and a
+watcher told twice or out of order. For the clock and for work, the same question is asked of each member.
+
+A port grows a member only with the fault it adds to the simulated one. That is what makes "held at ring 1" mean
+what "held at ring 0" means.
+
+### 5.3. Data is values
+
+The promise an author hears is: a snapshot never changes, and a handler that fails leaves nothing. It should be true
+of every line that compiles without a cast.
+
+Which of two things this section builds is [decision 3](#12-what-the-owner-decides).
+
+**If a value is plain data and nothing else**, which is what I would now choose:
+
+- **A `Map`, a `Set`, a `Date`, a function and an instance of a class are refused** in a state's data, as a getter
+  is today: by the types where the type says, and as a defect that names the field where it does not. The step is
+  not kept.
+- **`Read` and the draft stay as they are.** There is no map to make read-only and none to copy.
+- **The claim holds as it is written:** a snapshot never changes, because nothing it can hold can be changed.
+
+**If a `Map` and a `Set` are values:**
+
+- **`Read` types a `Map` as `ReadonlyMap` and a `Set` as `ReadonlySet`**, as `legacy` did. A handler that calls
+  `.set` on what it was handed does not compile.
+- **A draft copies a `Map` or a `Set` before it writes to it**, as it copies a plain object. Then
+  `draft.counts.set('x', 2)` is the natural line and is correct: the snapshot before keeps its map.
+- **A `Date` stays opaque and is said to be**, since freezing one does not stop `setTime`.
+- **The claim is rewritten to what is held:** a snapshot's plain data, maps and sets never change; an opaque value
+  changes only if a program changes it.
+
+Under the second, the kernel does not change: it still freezes what is plain and leaves the rest, and this is the
+door's work. Under the first, the pass that freezes is the pass that refuses.
+
+### 5.4. A defect is loud
+
+- **The package's `system` reports a defect to the console when it is given no `onDefect`.** The runtime layer
+  sees no platform and keeps requiring a sink. The package, which already gives the real clock, gives this.
+- **The testing kit's system fails the test on a defect unless the test says it expects one.** `defectGuard`
+  exists and has to be asked for. It should be what a test gets.
+- **A sink that throws is itself reported**, to the console, and never lost.
+- **`send` keeps its meaning.** It settles when the step has left. The manual says in its first paragraph that an
+  event has no outcome and an ask has one.
+
+## 6. Milestone 2: one way
+
+Done when a person who has not read `docs/design.md` can write, extend and debug the workspace of
+[section 6.5](#65-one-application-through-the-package) from the manual alone, and every form of the door is
+used by an exemplar.
+
+### 6.1. The configuration is data
+
+**Decided by the owner, 2026-12-10: the configuration is data. What follows work is always declared.**
+
+This was the decision under most of the arguments about authoring, and it had not been named.
+
+Design says the configuration is "plain data, and all the kernel remembers". That is what makes three things
+possible that section 11.1 of the settled writes RFC wants: a system started from a configuration that was kept, a
+recording that begins partway through a session, and a configuration an inspector can show. A recording that begins
+where its session began does not need it: run again from the start, the handlers make the same functions again.
+
+It is true of almost everything. A handler, a piece of declared work and its `done` are functions, but a definition
+gives each back by its name and place, so the configuration need only say which. **What an answer `awaits` is not
+like that.** `awaits(work, then, failed)` puts three functions made while a handler ran into the configuration.
+Nothing can give them back after a restart, write them down, or show them.
+
+So the forms that answer with work are not two spellings of one thing:
+
+| | `answer({ prepare, work, done })` | `awaits(work, then, failed)` |
+|---|---|---|
+| The work and what follows it | Declared: found again by the ask's name | Made in the handler: found nowhere else |
+| What the work is given | A value `prepare` returned | Whatever the function closed over |
+| Read by the graph analyser | A table entry | A function's body, by following its returns |
+| Survives the configuration being written down | Yes | No |
+| Exemplars that use it | 3 | 0 |
+
+`legacy` declined a scoped `commit(fn)` because it is "a change to a state that no event names", and then the
+rewrite added `then`, which is one. The real rule was never that an event must name a change. It is this:
+**every change to a state is made in a step, the step's log names what caused it, and what the step may do can be
+read without running it.** `then` keeps the first two parts and weakens the third.
+
+The other choice was that the configuration may hold functions: `awaits` stays, and a chain of them is the cheap
+way to write a sequence. It was the easier week, and it closes the part of this project nobody else has.
+
+#### What the decision finds
+
+A census of the reference's configuration (`reference/index.ts`, the types above `Cfg`), for everything in it
+that is not data. Four kinds, and only the first is fine as it is.
+
+| | What | Where | Under the decision |
+|---|---|---|---|
+| 1 | Functions a definition gives back: a state's definition, a hold's `release`, the work and `done` of an entry | `Running.def`, `HoldEntry.release`, read from `def` by entry and name | Nothing to do. The configuration says which, by address, entry and name |
+| 2 | Functions made while a handler ran: what an answer `awaits` | `WorkEntry.awaits`: `onValue`, `onFailure`, and the awaited function itself, carried as the work's `input` | `awaits` goes. Its three uses are below |
+| 3 | The same, below the door: what a handler gives `onExit` | `Cfg.exits`, each a function | The door already refuses it: a step's scope is handed no `onExit`. The contract still takes it, so it leaves the contract, or the claim says the list is always empty through the door |
+| 4 | Values in data that are not data: a function or an instance of a class, in a state's data, an event, an ask's args or an answer | Anywhere a value is kept | Run: both are taken with no defect. No exemplar holds one, and what apack holds is counted below. [Decision 3](#12-what-the-owner-decides) widens from "what is a `Map`" to "what may a value be" |
+
+And one thing that is missing, not extra: **what a piece of work was given is not kept.** For an answer's work and
+for `run` and `write`, the entry of work in flight holds the ask's args or nothing, and the value the work was
+launched with is only in the `launch` output. A read keeps its args and a call keeps what it was called with. So
+"reconciling launches again what was in flight" has nothing to launch three of the five kinds with. It costs one
+field, and it is owed before a start from a kept configuration, not before anything in this document's sequence.
+
+#### What becomes of `awaits`
+
+| Written with `awaits` | Written declared |
+|---|---|
+| `() => awaits(work)`: answer with what the work gives | `answer({ work })`. `prepare` is optional today and `done` is not. A `done` left out comes to mean what `awaits(work)` meant: the work's value, or `failed` |
+| `awaits(work, then, failed)`: a step after the work | `answer({ work, done })`, where `done` takes the outcome, ok or failed |
+| A handler that decides whether to answer now or wait | `prepare`, which may answer, refuse, or hand the work its input |
+| A handler that chooses between two pieces of work | One `work` that is given which, as a value from `prepare` |
+| `then` that returns another `awaits`: a sequence | Declared phases (`docs/deferred/phases.md` on `legacy`), built when the workspace's import or save needs them and not before |
+| `forward(to)` | Stays. Its work and what follows are the contract's own, the same for every forward, and what it is given is data: where to, the ask's name and its args. Its entry says it is a forward and no longer carries an `Awaits` of functions |
+
+#### What apack holds today
+
+Counted on 2026-12-10 at apack `1b6afd4107`, by the type checker and not by a search
+([appendix A.7](#a7-what-apacks-states-hold) and [A.8](#a8-what-apack-keeps-beside-a-state)). apack runs the
+package built at `6714268`, from before the rewrite, so the forms it is written in are `legacy`'s. What it holds is
+what would move.
+
+There are 66 definitions of a state in 55 files: 57 in the pack the app ships and 9 in the host. Between them they
+have 181 states, 505 fields of data and 307 asks. They name 1,119 kinds of event: 936 that others send, 50 that a
+state raises for itself and 133 that it reports to whoever started it. A kind is counted once for each definition
+that names it.
+
+| What is not data | In a state's data | In an event | In an ask's args or its answer |
+|---|---|---|---|
+| A function | 5 places, all one type | 26 kinds of the 1,119 | 1 place, the same type |
+| A `Date` | 3 places | 12 kinds | 2 answers |
+| A `Set` | none | 4 kinds | none |
+| An `Error` | 1 field | none | none |
+| A `Map`, an instance of a class, a platform object, bytes | none | none | none |
+| Typed `unknown` or `any`, so the type does not say | 128 places under 43 fields | 119 places | 85 places |
+
+Five things follow.
+
+**1. A state's data is already data.** No field of the 505 is typed as a `Map`, a `Set` or an instance of a
+class. Where a state needs a thing that is not a value, apack already keeps a name for it in the data and the thing
+beside the state: `WatcherHandle` and `RepositoryHandle` are text, and the watcher itself is in a `Map` at the top
+of the file. 9 of the 55 files keep 17 such variables: three maps of running things under an id the data holds,
+two of promises, one of abort controllers, one of tokens, a set of callbacks, a set of names that never changes,
+six counters and positions, one flag and one function. One spec,
+`snapshot-purity.spec.ts`, already refuses a `Map`, a `Set`, a function and any instance of a class, a `Date`
+included, in the data of the code feature's states. So the decision asks apack's data for what its authors chose.
+
+The five places a function may be are one type, the switch step's `Predicate`: a comparison written as data, or a
+function. Each place in source that makes one makes the data. I found them by a search for the field's name, which
+would miss one made under another name.
+
+**2. The functions are in the events a state raises for itself.** 21 of the 50, in four definitions on the
+backend: the terminal (9), the host's packs (8), the library (3) and commit (1). They are one pattern, written by
+hand four times (`dispatchStep`, `commitInStep` twice, and once in line). An `async` answer has done its work
+outside and needs a step to keep the result. So it raises an event to itself that carries a callback, and the step
+calls the callback with what it decided. That is a two-phase answer's `done`, built from an event and a closure
+because `legacy` has no `done`.
+
+There are 37 of these raises in 22 handlers and helpers: 36 through a helper, in 21, and commit's one in line.
+Of the 21, I read the seven that raise more than one and only counted the rest:
+
+| Raises | Handlers | Written declared |
+|---|---|---|
+| One step, before its work or after | 14 | `answer({ prepare, work })` or `answer({ work, done })` |
+| One step if the work gave a value, another if it failed | 4: install, replace and both updates of a pack | `answer({ work, done })`, where `done` takes the outcome |
+| A step, work, a step | 2: create a terminal, disable a pack | `answer({ prepare, work, done })` |
+| A step, work, a step, work, a step | 1: restart a terminal | Declared phases. This is the one use apack has for them today |
+
+So the decision takes the callback out of all 21 kinds of event, and by how many steps each raises, 20 of the 21
+handlers need no more than a two-phase answer has. None was rewritten to see.
+
+**3. A key press carries the page's own event.** Four of the five kinds that others send with a function in them
+are a hotkey with `preventDefault` on it, and the same four carry a `Set` of the actions allowed. They are one
+type, `HotkeyEvent` in `@apackdev/sdk/fe`, sent inside a window and never across the wire. A step cannot call back
+into the page's event under the decision. So whether to stop the key has to be known before the event is sent, or
+read from what the step gives back before the page's handler returns. That is not designed here. The fifth kind is
+the `Predicate` type again.
+
+**4. The wire has already decided, and two types have not heard.** A backend and its windows speak JSON
+(`safeJsonCodec`, in `packages/server/src/transport/link-bus.ts`). A `Date` arrives as text, a `Set` or a `Map` as
+an empty object, and a function does not arrive. A file's `modifiedAt` is typed `Date` on the backend that sends
+it, on the window's event that takes it and in the window's data that keeps it as `externalModificationTime`, and
+the same holds for the files a listing answers with. I read the encoder and did not run the app to look at one.
+A search finds nothing in a window that reads either as a date, which would be why it has not shown.
+
+**5. The types cannot say what an action gives.** The 128 places are the results, contexts and payloads of a
+flow's steps, the props of a message's blocks, and a query's result. What an action returns is kept in the brain's
+data as `unknown`, and an action may return a `Date` or bytes. If such a value is refused, that is a defect when
+the flow runs and not when it compiles. Counting these needs the values and not the types: the suites run with a
+walk over each state's data after each step.
+
+What the move costs apack, counted: 124 of its 205 `answers` handlers return a promise, in 11 files (commit 51,
+pull requests 25, the library 10, the explorer 9, the terminal 9, the host's packs 9, the database 6, and four
+more with 5 between them). `legacy`'s survey of 2026-11-28 said about 40. Each becomes a two-phase answer. The
+shortest, one line with `awaits`, is one line declared once `done` may be left out, which is a change to the
+contract's `TwoPhase` and belongs in the change that removes `awaits`. One that closes over a local between its
+halves has to hand that value to `prepared(...)`, which is the point: a value in, a value out.
+
+### 6.2. Work has one shape and several contracts
+
+A read, standing work, a write, a call and a two-phase answer are one shape: **a value taken from the state in a
+step, work that sees nothing of the state, and a step that takes what it gave.** They differ in three things only,
+and those are worth their names:
+
+| Form | What starts it | When its state is left | Who is owed |
+|---|---|---|---|
+| `loads` | The fields it reads from | Dropped, and its result with it | Nobody |
+| `run` | Entering the state | Dropped | Nobody |
+| `write` | Entering the state | It cannot be left until this settles | Nobody |
+| `calls` | A handler's `call`. The work is another state's answer to an ask | Dropped | Nobody |
+| A two-phase answer | An ask | A defect: the work is aborted and the asker told `abandoned` | The asker |
+
+So:
+
+- **Keep the names.** The paper is right that "reads, writes and standing resources have different contracts". A
+  contract folded into a flag, as `work({ cancel: 'settle' })` does in pull request 238, is a contract an author
+  can miss.
+- **Make the entry the same everywhere:** `{ args?, work, done, failed? }`, with the same defaults, the same scope
+  in `done`, and the same word for the function wherever there is one. Today that word is `work`, and pull request
+  238 would call it `run` in one more table.
+- **Drop a builder wherever inference holds without it.** `run: (run) => run({...})` exists to carry a type from
+  `args` to `work` to `done`. Where the compiler can now do that for a plain entry, the wrapper goes. Where it
+  cannot, the wrapper stays and the manual says in one line why. A shorter form that gives a worse error is not an
+  improvement, and the type tests are where that is judged.
+
+### 6.3. One form for each thing meant
+
+| An author means | Writes | Today also |
+|---|---|---|
+| This is a state | `state<Shape, Events, Asks>()({...})` | `stateIn`, and three more in pull requests 237 and 239 |
+| When this happens | `on` | |
+| When I tell myself | `internal` | |
+| When I am asked | `answers`: a step, `{ prepare, work, done }`, or `forward` | `awaits`, which goes, and the ask's name written twice |
+| As I am entered | `entered` | The log calls it `setup` |
+| As I am left | `exit` | No exemplar uses it |
+| While I am here, hold this | `holds` | `effect`, with three ways to give its cleanup |
+| While I am here, read this | `loads` | |
+| While I am here, follow this | `follows` | No exemplar uses it |
+| While I am here, run this | `run` | |
+| I may not be left until this is done | `write` | |
+| Ask another when I say | `calls`, with `call` and `cancel` | |
+| Tell me later | `arms`, with `arm` and `disarm` | |
+| Not now | `postpones` | |
+| These exist because of my data | `starts` | |
+| This must always be true | `invariants` | No exemplar uses it |
+
+What I would change, each with an exemplar converted in the same change:
+
+- **One constructor.** A net is declared once and gives the constructor, as pull request 237's `defineNet` does,
+  and `stateIn` is removed in that change. Named type options, if they are better, are what `state` takes, not a
+  second builder beside it.
+- **An answer does not write its ask's name twice.** The key-less form of pull request 238 replaces the named one.
+- **The log says what the door says.** An `entered` is logged as `entered`.
+- **One cleanup for each lifetime.** A step undoes nothing outside. A hold gives a `release`. Work has `defer`. An
+  `effect` gives its cleanup one way.
+- **`forward` stays.** It is declared, it reads as what it does, and two exemplars use it.
+- **A form no exemplar uses gets one or goes.** `follows`, `exit` and `invariants` are in apack's vocabulary today,
+  so the likely finding is three missing exemplars. `awaits` goes, by
+  [section 6.1](#61-the-configuration-is-data).
+
+### 6.4. What is held, finished
+
+Design's Open section has two questions that every real resource asks, and apack's watcher asks both:
+
+- **How a held value reaches the work that needs it.** Sketch: work names what it uses, and the runtime hands it
+  the held value when it launches it. The value stays with the runtime and never enters the configuration, which is
+  what design already says of it.
+- **How a live held thing is changed without releasing it.** Sketch: a hold may declare an `update` beside its
+  acquire and release. When what its `args` reads changes, the runtime calls `update` where there is one, and
+  releases and acquires again where there is none.
+
+Until both are answered, an author's way through is a handle in the state's data or in a table beside the module,
+which is the thing the declared hold exists to end. They are answered before apack moves, with `open-files.ts`
+rewritten on the answer.
+
+### 6.5. One application through the package
+
+The paper's own example, a workspace of documents, written as an application and kept in this repository:
+
+- documents opened and closed, an editor for each, a read that is dropped when its editor goes;
+- an edit and a save that writes a row in the step's transaction;
+- an import, which is an ask: capture the revision, download and parse outside, then in a step check the revision
+  again, write the row, change the state and answer;
+- a watcher that is held, with paths added while it runs;
+- a window that shows it through the Vue binding, joined to its backend by a transport;
+- a stop that says what was still under way.
+
+It is written against `@apackdev/state` as a program installs it, on SQLite, with nothing imported from a layer
+below the package. It is used four ways: the manual's examples are cut from it, every fault of section 5 is injected
+into it, every cost of section 7 is measured on it, and the paper's evidence is run on it.
+
+It replaces the argument about syntax with a place to look. A question such as "is a sequence of three pieces of
+work too awkward to declare" is answered by the import and the save, written both ways, side by side.
+
+It does not replace apack moving. It is small enough to finish and to publish with the paper, which apack is not.
+
+### 6.6. A ledger of forms
+
+The claims ledger works because a claim with nothing holding it is open and the check says so. The same for the
+door: a list of its forms, each naming the exemplar that uses it, checked by `npm run check`. A form with no
+exemplar fails. A form whose row says it means what another row means fails. That turns "not a reason to widen the
+door" from a sentence in `CLAUDE.md` into a step that goes red.
+
+### 6.7. A manual for someone building
+
+`README.md` teaches how the kernel was built. Nothing on `master` teaches how to use it. Owed: a manual with six
+examples cut from the workspace (a state, an answer with work, replaceable work, a write that must settle, a held
+resource, a system on a store), each compiled by the check as a program that imports the package; a page of every
+form with its contract in three lines; and the inspector and the testing kit brought across, which the README
+already promises.
+
+## 7. Milestone 3: locality
+
+Done when each row below is a claim with a measurement in the check that grows what the update does not touch and
+fails when the cost grows with it.
+
+| Today | Measured | Owed | How |
+|---|---|---|---|
+| A changed address is matched against every root ever started | 13× at 10,000 stopped roots | The depth of the address | Look the address's prefixes up, as the core's `above` does. Keep what ran apart from what runs |
+| A nested edit by draft walks all the data | 100 ms beside 100,000 objects | What the edit touched | Finish from the nodes written, up through their parents. Walk everything only where a written value holds a draft |
+| The binding replaces a state's whole snapshot | 5 needless runs in 5 | The fields the step replaced | Compare the fields of the old and new snapshot by identity, which the kernel's sharing makes exact, and write the ones that differ |
+| The host's queues shift and unshift arrays | Not measured | What is taken | Measure first |
+| A watermark scans every open ask | Not measured | The asks it lets go | Measure first |
+
+Two cautions.
+
+- **The draft walks everything for a reason:** a value reached twice, or one that holds itself, has to come out
+  right. Whether state data may hold itself is the owner's call ([section 12](#12-what-the-owner-decides)). A draft
+  that costs what it touches must agree, on values drawn from a seed, with a plain model of what a draft means.
+- **The reference and the cases stay as they are.** They are what makes it safe to change how anything here is
+  done.
+
+## 8. The dividend
+
+What follows is only possible because a step is a function, and is where this stops being a better state library.
+None of it is started before milestone 1 is done.
+
+1. **An application's tests run under every ordering.** The simulated host already does this for the kernel's own
+   protocols. The package's testing kit runs one order. Given to an author: a test names its states and its fakes
+   for what is outside, and the kit runs every order in which work can settle, timers expire and peers answer, or
+   as many as a seed draws, and hands back the order that failed as a value that runs again. A race in an
+   application is then found on a laptop, once, and kept as a case.
+2. **A session is recorded and run again.** A step is a function of the configuration, the input and the rows it
+   read. Keep the inputs, and what each handler read from the store, and any session runs again exactly. A defect
+   report is a file. `legacy` planned this as the deterministic flight recorder; here it needs no hook the kernel
+   does not already have, except a record of the reads.
+3. **The system says why.** The log already names what caused each handler, since when its work ran and what the
+   step sent. A function over that log answers the questions an author asks: why this is running, why that result
+   was dropped, what this ask is waiting for. Text first. An inspector is the same function drawn.
+4. **A system starts from its rows.** The settled writes RFC, section 11.1: the rows are the configuration, and
+   reconciling it launches again what was in flight. [Section 6.1](#61-the-configuration-is-data) decided that
+   it can, and found what it still needs: what each piece of work was given, kept in its entry.
+
+The first is the one I would build first. It is the part a person evaluating this would not have seen before, and
+it is the strongest evidence the paper could carry.
+
+## 9. The paper
+
+### What is stale
+
+- **Its evidence is another program's.** It is pinned to `69b8978`, a `legacy` commit. Its 332 passing cases, its
+  seven probes and its listings ran on `src/kernel.ts`, which `master` does not contain.
+- **Section 5.4 and section 9 describe members this kernel removed:** `setup` and `run` that act during a step,
+  `outside`, `onExit` on a step. Table 2's "lost: stop the system" is `legacy`'s behaviour, and section 2 above shows
+  `master` does not do it for a commit that throws.
+- **`README.md` says the paper names the three rules.** It does not: the words are not in it. They are this
+  implementation's, from the settled writes RFC.
+
+### What it should become
+
+- **Two layers, said apart.** *The model*: ownership, the step, the system, declared existence, lifetimes checked
+  when a delivery is taken, and failure with stated outcomes. *This implementation's profile*: a step that is a
+  function, outputs as data, a gate that lets outputs go when their commit is durable, work that sees nothing of its
+  state. A choice of the profile is argued for by what it buys, and is not the model.
+- **Its section 11.3 asks for "small executable semantics" and a test of refinement. That exists.** `reference/` is
+  the semantics, written to be read, and `conformance/` and the models are the refinement test. The paper should be
+  rebuilt on them: its operational account cites the reference, and its table of guarantees is the ledger's claims
+  with what holds each.
+- **Its example becomes its artifact.** Section 8.1's workspace is
+  [section 6.5](#65-one-application-through-the-package),
+  published with the inputs, schedules, seeds and store it was run on.
+
+### Precedents it does not cite and should
+
+I am sure of the first five from memory and have not re-read them for this document. The last could not be
+confirmed.
+
+| Precedent | What it already had |
+|---|---|
+| The Elm architecture: `update : Msg -> Model -> (Model, Cmd Msg)` and `subscriptions : Model -> Sub Msg` | A step as a function that gives a new state and a list of things to do. Standing subscriptions declared from the state and reconciled by the runtime. This is the closest relative of the three rules and is not in the paper |
+| Erlang's `gen_statem` | Postponing an event until the state changes, entry calls, an answer given later to a kept `From`. `postpones` is this, and the settled writes RFC already says so |
+| The output commit problem (Strom and Yemini 1985; the survey by Elnozahy and others, 2002) and external synchrony (Nightingale and others, "Rethink the sync", 2006) | Nothing leaves until what caused it is durable. That is the gate, and the literature has the name for it |
+| FoundationDB: `commit_unknown_result`, and its simulation testing (Zhou and others, 2021) | A commit with three outcomes as an interface. A whole system run deterministically under injected faults |
+| Durable execution: Durable Functions (Burckhardt and others, 2021), Temporal | Sequential code made restartable by replaying it against recorded results. It is the honest price of a generator, and why section 6.1 matters |
+| Syndicate's blocking expressions, which a review of this work cited for sequential authoring over events | **Not verified.** The dissertation's page was read to chapter 4 and has nothing of it there. Chapters 5 to 8 were not reached. Do not cite it until someone has read them |
+
+With Elm cited, the contribution is easier to say and stronger: **the Elm step, given a database transaction it
+takes part in, a savepoint for each handler, lifetimes checked by generation, and an output commit.** Each part has
+a precedent. The combination, with an implementation that can be run under every ordering, is the thing to claim.
+
+### Hypotheses, each with what would refute it
+
+| | Claim | Refuted by |
+|---|---|---|
+| H1 | Every guarantee of the paper's table 3 holds at the package's edge under every fault its ports can produce | One program like those in appendix A |
+| H2 | An update costs what it changes | A measurement that grows with what it does not touch |
+| H3 | Written to the same observable behaviour, the workspace needs fewer coordination duties in application code than a statechart and actor version | A classified count, reviewed by someone expert in the other library |
+| H4 | Because a step is a function, the workspace can be explored under every ordering, and that finds defects the other version has and cannot find the same way | The other version explored as fully, or no defect found |
+| H5 | A developer new to both finds and fixes a lifetime defect faster here | A counterbalanced study |
+
+H1 and H2 are engineering, are false today, and are milestones 1 and 3. H4 is the one that would make the paper
+worth reading, and it is section 8's first item.
+
+## 10. What not to build
+
+| Not built | Why | What would change that |
+|---|---|---|
+| A scoped `commit(fn)` inside work | It keeps authority across a wait, which rule 1 removed, and it is a function in the configuration | Nothing I can see. Declared phases say the same |
+| Generators, `function*` work | A suspended generator cannot be written down. Made restartable, it is durable execution: replay against recorded results, with every resumption the kernel's | Section 8's recording, built, and then a decision to build durable execution on it |
+| `take(event)` inside work | It hides a state inside a function, so `at` and the graph say nothing of what can be done now | Nothing. Waiting for an event is a state |
+| A replay after a write conflict (pull request 236) | No store apack uses can produce one | A store that aborts for a reason running again cures |
+| Parallel regions | The paper's own choice: one path, and composition for what runs side by side | A real fork and join that a coordinator state says badly |
+| Anything between systems beyond what there is: joint commits, a durable outbox | Outside the model's stated scope, and nothing waits on it | apack losing a message that mattered |
+| A new spelling of a form that exists | Section 4, rule 2 | It replaces the old one in the same change |
+
+## 11. The open pull requests, under this document
+
+| | | Under this document |
+|---|---|---|
+| 236 | Replay after a write conflict | Not now. Its subject comes back as the `aborted` outcome of [section 5.1](#51-a-commit-ends-one-of-three-ways), where `rollback` is not optional because a definite abort is the precondition |
+| 237 | `defineNet` | Yes, with `stateIn` removed in the same change |
+| 238 | One `work` key, shorthand holds, key-less answers | Key-less answers, replacing the named form. Not the `work` key: [section 6.2](#62-work-has-one-shape-and-several-contracts) |
+| 239 | `given<T>()`, `InferShape`, `state.of`, aliases | `given<T>()` and `InferShape`, with the null-prototype defect fixed. No aliases, no second builder |
+| 240 | The handoff document | Yes |
+
+## 12. What the owner decides
+
+Each with what I would choose and what it costs.
+
+1. **Is the configuration data?** **Decided, 2026-12-10: yes.** It costs `awaits`, and makes a sequence of work a
+   declaration. [Section 6.1](#61-the-configuration-is-data) has what the decision finds and what follows.
+2. **What does a failed commit do?** Close the system for both `aborted` and `unknown`, and build no replay. It
+   costs a restart where a retry might have served, and no store apack uses could have used the retry.
+3. **What may a value be?** Plain data and nothing else: nothing, a truth, a number, text, a list, and an object
+   of these. A `Map`, a `Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a
+   state's data, an event, an ask and an answer. I had said to allow the five kinds that can be written down and
+   read back as themselves. [The count](#what-apack-holds-today) changes that: apack keeps no `Map`, `Set` or
+   instance in any state's data, its wire is JSON so whatever crosses is plain already, and a `Date` can be changed
+   in place as a `Map` can. It costs apack three dates and one error in data, twelve kinds of event with a date and
+   four with a set, two answers, and one arm of one type: a time becomes a number and a set of names a list. It
+   saves building the second half of [5.3](#53-data-is-values). What the count could not settle is the 128 places
+   typed `unknown`, where what an action returns is kept: that is a count of values, not yet made.
+4. **May state data hold itself?** I would say no: a value may be reached twice, and a cycle is refused. It buys a
+   draft that costs what it touches. Saying yes keeps the walk and the 100 ms.
+5. **Is a form with no exemplar removed?** Yes, by a check. It costs writing three exemplars that are probably owed
+   anyway.
+6. **Is the workspace built before apack moves?** Yes. It delays the move by the time it takes to write. It is
+   the paper's artifact and the only application small enough to hold every fault and every cost.
+7. **Is the paper split into the model and this profile, and re-pinned?** Yes. It costs rewriting sections 5.4, 9
+   and 11, and gives up nothing the present evidence could hold anyway.
+
+## 13. Sequence and gates
+
+| | Builds | Its gate |
+|---|---|---|
+| 1 | Sections 5.1 to 5.4 | The first table of this document, as cases through the package, on SQLite and on the simulated store with every fault of 5.2 |
+| 2 | Decisions 3, 4 and 5 taken. Then 6.1 to 6.4 and 6.6 | No `awaits` at the door or in the contract. The ledger of forms passes. `open-files.ts` rewritten on 6.4. Declared phases have one exemplar, shaped as the terminal's restart is |
+| 3 | 6.5 and 6.7 | The workspace runs from the manual's examples. Someone who has not read design extends it |
+| 4 | Section 7 | Each row a claim with a measurement in the check |
+| 5 | Section 8, item 1, on the workspace | A seeded race in the workspace is found and replayed |
+| 6 | Section 9: the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
+| 7 | apack moves | As the README has it |
+
+Steps 1, 2 and 4 touch different layers and can be built by different people at once. Step 3 needs 1 and 2. Steps
+5 and 6 need 3.
+
+## 14. What was run, what was read, and what was not verified
+
+**Run**, at `5e1a62d`, Node 24.16.0, 2026-12-10:
+
+- the six programs of appendix A.1 to A.6, each through `package/index.ts`;
+- `npm run check`, 12 steps of 12 passing.
+
+**Run**, at apack `1b6afd4107`, TypeScript 5.9.3, 2026-12-10:
+
+- the two programs of appendix A.7 and A.8, over the projects of the pack the app ships, the host, the SDK, the
+  renderer and the server. Every definition is in the first two. Tests and the templates a new pack starts from
+  are left out.
+
+**Read and not run:**
+
+- `host/index.ts`, the function that takes an input: no `try` around either call of `store.committed()`;
+- `sim/index.ts`: `committed()` never throws;
+- `runtime/index.ts`: `admit` scans `begun`, and nothing removes from `begun`;
+- `package/vue.ts`: one `shallowRef` for an address; and `legacy`'s `src/mirror.ts` at `6928877`;
+- in apack, the encoder a backend and its windows speak through, the three helpers that raise a step with a
+  callback and the seven handlers that call one more than once, the switch step's `Predicate` and what makes
+  one, and `snapshot-purity.spec.ts`;
+- `contract/index.ts`: a `publish` output names addresses and no fields; `Awaits` holds `onValue`, `onFailure` and,
+  as its `input`, the awaited function; `forwarding` builds one from the contract's own functions and plain data;
+- `reference/index.ts`: the configuration's types, for the census of section 6.1; `launchAnswer` and the launch of
+  `run` and `write`, where what the work is given goes to the output and not to the entry;
+- `door/index.ts`: a step's scope is handed no `onExit`;
+- the paper, design, `core/README.md`, and on `legacy` the settled writes RFC sections 8 and 11,
+  `docs/wont-do/generators-take-and-update.md` and `docs/deferred/phases.md`;
+- the counts of [section 2](#what-the-exemplars-use), by a search for each form's key in `exemplars/*.ts`, with
+  the four zeros checked again by a search for the bare word. A form spelled another way would be missed.
+
+**Not verified:**
+
+- every precedent in section 9 but the last is from memory, and the last could not be confirmed;
+- the costs are one run each on a machine doing other work, so the figures are loose and the linear shape is not;
+- that a `Map` copied by a draft and `ReadonlyMap` in `Read` hold together in the door's types was not tried;
+- that a builder can be dropped anywhere in 6.2 was not tried;
+- the census of 6.1 is of the reference's configuration. The core's holds the same things by other structures and
+  was not read for it;
+- the count of apack is of types. A field typed plainly and given something else by a cast is not seen, and
+  nor is anything under `unknown` or `any`;
+- a `.vue` file is not in the count's program. A search finds no definition of a state in one;
+- an `answers` table that is not written out where the state is defined is not in the 205;
+- which of the 21 handlers fit a two-phase answer is from how many steps each raises, and 14 of them were
+  counted and not read. None was rewritten;
+- that a `Date` reaches a window as text is from the encoder. The app was not run to look at one;
+- that the types can refuse a field typed as a `Map` or a `Date` was not tried at the door;
+- the two sketches of 6.4 were not written against an exemplar;
+- whether the host's queues and the watermark's scan cost anything that matters.
+
+## Appendix A: the programs
+
+Each is saved in a folder beside `package/` in a checkout of `5e1a62d` and run with `node`. Types are loose where
+they do not matter to what is shown.
+
+### A.1. A commit that throws on a step nobody awaits
+
+```ts
+import { system, state } from '../package/index.ts'
+const events: string[] = []
+process.on('unhandledRejection', (e) => events.push('unhandledRejection: ' + (e as Error).message))
+let commits = 0, calls = 0, failAt = -1, dirty = false
+const store = {
+  watermark: false,
+  unit: (run: () => unknown) => { dirty = true; return run() },
+  committed: () => {
+    if (++calls === failAt) throw new Error('disk full at COMMIT')
+    if (dirty) { dirty = false; commits++ }
+    return commits
+  },
+  durable: () => commits,
+  watch: () => () => {},
+}
+const defects: string[] = []
+let closedWhy: unknown = 'not closed'
+const sys = system({ store, onDefect: (d: { message: string }) => void defects.push(d.message) } as never)
+sys.onClose?.((why: unknown) => { closedWhy = why ?? 'closed' })
+let release!: (v: number) => void
+const s = sys.start('s', state<{ data: { n: number } }, { type: 'INC' }, { GET: { answer: number } }>()({
+  data: { n: 0 },
+  on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+  answers: {
+    GET: (_a: unknown, { awaits }: any) =>
+      awaits(() => new Promise<number>((r) => { release = r }),
+        (v: number) => { events.push('then ran with ' + v); return v + 1 }),
+  } as never,
+}))
+let outcome: unknown = 'pending'
+const asked = sys.ask(s, 'GET' as never) as unknown as Promise<unknown>
+asked.then((o) => { outcome = o }, () => { outcome = 'rejected' })
+await new Promise((r) => setTimeout(r, 20))
+failAt = calls + 2 // the settling step reads the commit number first, then ends the transaction
+release(41)
+await new Promise((r) => setTimeout(r, 50))
+let next: unknown
+try { await sys.send(s, { type: 'INC' }); next = 'accepted' } catch { next = 'rejected' }
+console.log({ askOutcome: outcome, events, defects, closedWhy, nextSend: next })
+process.exit(0)
+```
+
+Gave: `askOutcome: 'pending'`, `events: ['then ran with 41', 'unhandledRejection: disk full at COMMIT']`,
+`defects: []`, `closedWhy: 'not closed'`, `nextSend: 'accepted'`.
+
+### A.2. A commit that throws on an awaited send, a `Map`, and a silent defect
+
+```ts
+import { system, state } from '../package/index.ts'
+{
+  let commits = 0, calls = 0, failAt = -1, dirty = false
+  const store = {
+    watermark: false,
+    unit: (run: () => unknown) => { dirty = true; return run() },
+    committed: () => {
+      if (++calls === failAt) throw new Error('disk full at COMMIT')
+      if (dirty) { dirty = false; commits++ }
+      return commits
+    },
+    durable: () => commits,
+    watch: () => () => {},
+  }
+  const defects: string[] = []
+  let closed = false
+  const sys = system({ store, onDefect: (d: { message: string }) => void defects.push(d.message) } as never)
+  sys.onClose?.(() => { closed = true })
+  const s = sys.start('c', state<{ data: { n: number } }, { type: 'INC' }>()({
+    data: { n: 0 },
+    on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+  }))
+  await sys.send(s, { type: 'INC' })
+  failAt = calls + 2 // a step reads the commit number first, then ends the transaction
+  let threw: unknown
+  try { await sys.send(s, { type: 'INC' }) } catch (e) { threw = (e as Error).message }
+  let third = 'accepted'
+  try { await sys.send(s, { type: 'INC' }) } catch { third = 'rejected' }
+  console.log('commit', { threw, defects, closed, third })
+}
+{
+  const sys = system({ onDefect: () => {} } as never)
+  type Shape = { data: { counts: Map<string, number>; n: number } }
+  const s = sys.start('m', state<Shape, { type: 'THROWS' } | { type: 'EDITS' }>()({
+    data: { counts: new Map([['x', 1]]), n: 0 },
+    on: {
+      THROWS: (_e, { data }) => { data.counts.set('x', 2); throw new Error('roll back') },
+      EDITS: () => ({ data: (draft) => { draft.counts.set('x', 3); draft.n = 1 } }),
+    },
+  }))
+  const before = sys.read(s) as any
+  await sys.send(s, { type: 'THROWS' })
+  console.log('map, handler threw', { snapshotTakenBefore: before.data.counts.get('x') })
+  await sys.send(s, { type: 'EDITS' })
+  console.log('map, by draft', { snapshotTakenBefore: [before.data.counts.get('x'), before.data.n] })
+}
+{
+  const sys = system()
+  const s = sys.start('d', state<{ data: {} }, { type: 'BOOM' }>()({
+    data: {},
+    on: { BOOM: () => { throw new Error('a real defect') } },
+  }))
+  let outcome = 'resolved'
+  try { await sys.send(s, { type: 'BOOM' }) } catch { outcome = 'rejected' }
+  console.log('defect, no sink', outcome)
+}
+process.exit(0)
+```
+
+Gave: `threw: 'disk full at COMMIT'`, `defects: []`, `closed: false`, `third: 'accepted'`; then
+`snapshotTakenBefore: 2`; then `snapshotTakenBefore: [3, 0]`; then `resolved`, with nothing else printed.
+
+### A.3. A component that reads one field
+
+```ts
+import { createApp, effectScope, nextTick, watchEffect } from 'vue'
+import { system, state } from '../package/index.ts'
+import { vueBinding } from '../package/vue.ts'
+const s = state<{ data: { a: number; b: number; list: number[] } }, { type: 'B' }>()({
+  data: { a: 0, b: 0, list: [1, 2, 3] },
+  on: { B: (_e, { data }) => ({ data: { b: data.b + 1 } }) },
+})
+const sys = system()
+sys.start('s', s)
+const binding = vueBinding<{ s: typeof s }>()
+const app = createApp({ render: () => null })
+binding.provide(app, sys)
+let readsA = 0, readsList = 0
+app.runWithContext(() => effectScope().run(() => {
+  const bound = binding.useState('s')
+  watchEffect(() => { void bound.state.value.data.a; readsA++ })
+  watchEffect(() => { void bound.state.value.data.list; readsList++ })
+}))
+await nextTick()
+for (let i = 0; i < 5; i++) { await sys.send(sys.at('s') as never, { type: 'B' } as never); await nextTick() }
+console.log({ readsA, readsList })
+process.exit(0)
+```
+
+Gave: `{ readsA: 6, readsList: 6 }`.
+
+### A.4. One event beside roots it does not touch
+
+```ts
+import { system, state } from '../package/index.ts'
+const counter = state<{ data: { n: number } }, { type: 'INC' }>()({
+  data: { n: 0 },
+  on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+})
+const time = async (live: number, dead: number) => {
+  const sys = system()
+  const target = sys.start('target', counter)
+  for (let i = 0; i < live; i++) sys.start(`live${i}`, counter)
+  for (let i = 0; i < dead; i++) sys.stop(sys.start(`dead${i}`, counter))
+  for (let i = 0; i < 200; i++) await sys.send(target, { type: 'INC' })
+  const t0 = process.hrtime.bigint()
+  for (let i = 0; i < 2000; i++) await sys.send(target, { type: 'INC' })
+  return (Number(process.hrtime.bigint() - t0) / 1000 / 2000).toFixed(1)
+}
+for (const [live, dead] of [[0, 0], [1000, 0], [10000, 0], [0, 1000], [0, 10000], [10000, 10000]]) {
+  console.log(live, dead, await time(live, dead), 'us per send')
+}
+process.exit(0)
+```
+
+### A.5. One nested edit beside data it does not touch
+
+```ts
+import { system, state } from '../package/index.ts'
+type Shape = { data: { big: { id: number; tags: string[] }[]; small: { inner: { n: number } }; top: number } }
+type Events = { type: 'ROOT' } | { type: 'NESTED' } | { type: 'PLAIN' }
+for (const size of [0, 1000, 10000, 100000]) {
+  const sys = system()
+  const h = sys.start('s', state<Shape, Events>()({
+    data: {
+      big: Array.from({ length: size }, (_, id) => ({ id, tags: ['a', 'b'] })),
+      small: { inner: { n: 0 } },
+      top: 0,
+    },
+    on: {
+      ROOT: () => ({ data: (d) => { d.top += 1 } }),
+      NESTED: () => ({ data: (d) => { d.small.inner.n += 1 } }),
+      PLAIN: (_e, { data }) => ({ data: { small: { inner: { n: data.small.inner.n + 1 } } } }),
+    },
+  }))
+  const run = async (type: Events['type']) => {
+    for (let i = 0; i < 50; i++) await sys.send(h, { type })
+    const t0 = process.hrtime.bigint()
+    for (let i = 0; i < 300; i++) await sys.send(h, { type })
+    return (Number(process.hrtime.bigint() - t0) / 1000 / 300).toFixed(1)
+  }
+  console.log(size, 'root', await run('ROOT'), 'nested', await run('NESTED'), 'plain', await run('PLAIN'), 'us')
+}
+process.exit(0)
+```
+
+### A.6. A function and an instance of a class, kept as data
+
+```ts
+import { system, state } from '../package/index.ts'
+const defects: string[] = []
+const sys = system({ onDefect: (d: { message: string }) => void defects.push(d.message) } as never)
+class Thing {
+  #n = 1
+  get n() { return this.#n }
+}
+type Shape = { data: { fn: (() => number) | null; thing: Thing | null } }
+const s = sys.start('s', state<Shape, { type: 'SET'; fn: () => number; thing: Thing }>()({
+  data: { fn: null, thing: null },
+  on: { SET: (e) => ({ data: { fn: e.fn, thing: e.thing } }) },
+}))
+await sys.send(s, { type: 'SET', fn: () => 42, thing: new Thing() })
+const v = sys.read(s) as any
+console.log({ fnInData: typeof v.data.fn, called: v.data.fn?.(), thing: v.data.thing?.constructor.name, defects })
+process.exit(0)
+```
+
+Gave: `{ fnInData: 'function', called: 42, thing: 'Thing', defects: [] }`.
+
+### A.7. What apack's states hold
+
+Not through the package: this reads apack with its own type checker. Each call that gives a `State` of
+`@apackdev/state` is a definition, and the types it was given are walked for what is not data.
+
+```js
+// Every state apack defines, found by the type checker, and what its data, events and asks hold that is not data.
+// Run from anywhere: node census.mjs <the monorepo> <a tsconfig, relative to it>...
+import { createRequire } from 'node:module'
+import path from 'node:path'
+const [ROOT, ...projects] = process.argv.slice(2)
+const ts = createRequire(path.join(ROOT, 'package.json'))('typescript')
+const F = ts.TypeFlags
+const BUILTIN = new Set(
+  ('Map Set WeakMap WeakSet ReadonlyMap ReadonlySet Date RegExp Promise Error ArrayBuffer SharedArrayBuffer DataView ' +
+    'Uint8Array Uint8ClampedArray Int8Array Uint16Array Int16Array Uint32Array Int32Array Float32Array Float64Array ' +
+    'BigInt64Array BigUint64Array AbortController AbortSignal URL Blob File WeakRef Buffer').split(' '),
+)
+const WRAPPERS = /^(Object|__type|Record|Readonly|Partial|Pick|Omit|Required)$/
+const PRIMITIVE =
+  F.StringLike | F.NumberLike | F.BooleanLike | F.BigIntLike | F.Null | F.Undefined | F.Void | F.Never | F.EnumLike
+const fromState = (file) => /node_modules\/@apackdev\/state\//.test(file)
+const states = []
+const sites = new Set()
+
+for (const project of projects) {
+  const host = { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (d) => { throw new Error(String(d.messageText)) } }
+  const parsed = ts.getParsedCommandLineOfConfigFile(path.join(ROOT, project), { incremental: false }, host)
+  const rootNames = parsed.fileNames.filter((file) => !file.endsWith('.vue'))
+  const program = ts.createProgram({ rootNames, options: parsed.options })
+  const checker = program.getTypeChecker()
+
+  const classify = (type, where, out, seen, depth) => {
+    if (depth > 12) return
+    const flags = type.flags
+    if (flags & F.Any) return void out.push({ where, kind: 'any' })
+    if (flags & F.Unknown) return void out.push({ where, kind: 'unknown' })
+    if (flags & PRIMITIVE) return
+    if (type.isUnionOrIntersection()) return void type.types.forEach((one) => classify(one, where, out, seen, depth))
+    if (!(flags & F.Object)) return void out.push({ where, kind: 'other', text: checker.typeToString(type) })
+    if (seen.has(type)) return
+    seen.add(type)
+    const text = checker.typeToString(type).slice(0, 90)
+    if (type.getCallSignatures().length + type.getConstructSignatures().length > 0) {
+      return void out.push({ where, kind: 'function', text })
+    }
+    const args = () => checker.getTypeArguments(type) ?? []
+    const symbol = type.getSymbol()
+    const name = symbol?.name
+    if (checker.isArrayType(type) || checker.isTupleType(type) || name === 'ReadonlyArray') {
+      return void args().forEach((arg) => classify(arg, `${where}[]`, out, seen, depth + 1))
+    }
+    if (name !== undefined && BUILTIN.has(name)) {
+      out.push({ where, kind: name.replace('Readonly', ''), text })
+      return void args().forEach((arg) => classify(arg, `${where}<>`, out, seen, depth + 1))
+    }
+    const declared = symbol?.declarations ?? []
+    if (declared.some((d) => ts.isClassDeclaration(d) || ts.isClassExpression(d))) {
+      return void out.push({ where, kind: 'class instance', text })
+    }
+    const ofPlatform = declared.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()))
+    if (ofPlatform && !WRAPPERS.test(name ?? '')) return void out.push({ where, kind: 'platform object', text })
+    for (const index of checker.getIndexInfosOfType(type)) classify(index.type, `${where}[key]`, out, seen, depth + 1)
+    for (const member of type.getProperties()) {
+      classify(checker.getTypeOfSymbol(member), `${where}.${member.name}`, out, seen, depth + 1)
+    }
+  }
+  const member = (type, name) => {
+    const symbol = type.getProperty(name)
+    return symbol === undefined ? undefined : checker.getNonNullableType(checker.getTypeOfSymbol(symbol))
+  }
+  const shapeData = (shape, at, record, depth = 0) => {
+    if (depth > 8) return
+    for (const field of member(shape, 'data')?.getProperties() ?? []) {
+      record.fields += 1
+      classify(checker.getTypeOfSymbol(field), `data${at}.${field.name}`, record.data, new Set(), 0)
+    }
+    for (const child of member(shape, 'states')?.getProperties() ?? []) {
+      record.nested += 1
+      shapeData(checker.getTypeOfSymbol(child), `${at}/${child.name}`, record, depth + 1)
+    }
+  }
+  const visit = (node, file) => {
+    ts.forEachChild(node, (child) => visit(child, file))
+    if (!ts.isCallExpression(node)) return
+    const made = checker.getResolvedSignature(node)?.declaration?.getSourceFile().fileName
+    if (made === undefined || !fromState(made)) return
+    const type = checker.getTypeAtLocation(node)
+    const symbol = type.getSymbol()
+    if (symbol?.name !== 'State' || !symbol.declarations?.some((d) => fromState(d.getSourceFile().fileName))) return
+    const line = file.getLineAndCharacterOfPosition(node.getStart()).line + 1
+    const site = `${path.relative(ROOT, file.fileName)}:${line}`
+    if (sites.has(site)) return
+    sites.add(site)
+    const [shape, events, asks] = checker.getTypeArguments(type)
+    const record = { site, fields: 0, nested: 1, data: [], events: [], eventTypes: [], asks: [], askNames: 0 }
+    shapeData(shape, '', record)
+    const kinds = [['event', events]]
+    for (const own of ['internal', 'reports']) kinds.push([`${own} event`, member(shape, own)])
+    for (const [label, union] of kinds) {
+      for (const one of union === undefined ? [] : union.isUnion() ? union.types : [union]) {
+        const named = one.getProperty('type')
+        const name = named === undefined ? '?' : checker.typeToString(checker.getTypeOfSymbol(named))
+        const found = []
+        classify(one, `${label} ${name}`, found, new Set(), 0)
+        record.events.push(...found)
+        record.eventTypes.push({ label, name, kinds: [...new Set(found.map((f) => f.kind))] })
+      }
+    }
+    for (const ask of asks?.getProperties() ?? []) {
+      record.askNames += 1
+      for (const part of ['args', 'answer', 'progress']) {
+        const type = member(checker.getTypeOfSymbol(ask), part)
+        if (type) classify(type, `ask ${ask.name}.${part}`, record.asks, new Set(), 0)
+      }
+    }
+    states.push(record)
+  }
+  for (const file of program.getSourceFiles()) {
+    const relative = path.relative(ROOT, file.fileName)
+    if (file.isDeclarationFile || /node_modules|(^|\/)tests?\/|\.spec\.ts$|templates\//.test(relative)) continue
+    visit(file, file)
+  }
+}
+
+const LOOSE = ['unknown', 'any']
+const sum = (of) => states.reduce((total, state) => total + of(state), 0)
+console.log(`definitions ${states.length}, states ${sum((s) => s.nested)}, data fields ${sum((s) => s.fields)}`)
+console.log(`definitions with no data: ${states.filter((s) => s.fields === 0).length}`)
+for (const label of ['event', 'internal event', 'reports event']) {
+  const all = states.flatMap((state) => state.eventTypes.filter((one) => one.label === label))
+  const holding = (kind) => all.filter((one) => one.kinds.includes(kind)).length
+  const held = ['function', 'Date', 'Set'].map((kind) => `${kind} ${holding(kind)}`).join(', ')
+  console.log(`${label}s: ${all.length}; holding a ${held}`)
+}
+console.log(`asks: ${sum((s) => s.askNames)}`)
+for (const part of ['data', 'events', 'asks']) {
+  const kinds = {}
+  for (const state of states) {
+    for (const kind of new Set(state[part].map((found) => found.kind))) {
+      const places = state[part].filter((found) => found.kind === kind).length
+      kinds[kind] = { places: (kinds[kind]?.places ?? 0) + places, definitions: (kinds[kind]?.definitions ?? 0) + 1 }
+    }
+  }
+  console.log(part, JSON.stringify(kinds))
+}
+for (const state of states) {
+  for (const part of ['data', 'events', 'asks']) {
+    for (const found of state[part]) {
+      if (LOOSE.includes(found.kind)) continue
+      console.log(`  ${state.site} | ${found.where} | ${found.kind} | ${found.text ?? ''}`)
+    }
+  }
+}
+```
+
+Run as `node census.mjs <apack> packages/default-setup/tsconfig.json packages/apack-host/tsconfig.json
+packages/apack-sdk/tsconfig.json packages/renderer/tsconfig.app.json packages/server/tsconfig.json`, it gave these
+nine lines and then 60 more, one for each place that is a function, a `Date`, a `Set` or an `Error`. Here and in
+A.8 a line cut to the page's width ends in three dots:
+
+```text
+definitions 66, states 181, data fields 505
+definitions with no data: 14
+events: 936; holding a function 5, Date 8, Set 4
+internal events: 50; holding a function 21, Date 0, Set 0
+reports events: 133; holding a function 0, Date 4, Set 0
+asks: 307
+data {"unknown":{"places":104,"definitions":16},"any":{"places":24,"definitions":13},"Date":{"places":3,"definition...
+events {"Date":{"places":12,"definitions":6},"unknown":{"places":102,"definitions":27},"Set":{"places":4,"definitio...
+asks {"any":{"places":20,"definitions":7},"Date":{"places":2,"definitions":2},"unknown":{"places":65,"definitions":...
+```
+
+### A.8. What apack keeps beside a state
+
+The same way, over the first two projects: what a file that defines a state keeps in a variable a handler can
+change, each raise of a step that carries a callback, and each `answers` handler that returns a promise.
+
+```js
+// What the files that define apack's states keep beside them: a variable a handler can change that is not state data.
+// Counted at module scope and in a function that makes a state. Run: node beside.mjs <the monorepo> <a tsconfig>...
+import { createRequire } from 'node:module'
+import path from 'node:path'
+const [ROOT, ...projects] = process.argv.slice(2)
+const ts = createRequire(path.join(ROOT, 'package.json'))('typescript')
+const fromState = (file) => /node_modules\/@apackdev\/state\//.test(file)
+const COLLECTION = /^(Map|Set|WeakMap|WeakSet)$/
+const found = []
+const hops = []
+const answers = []
+const seen = new Set()
+
+for (const project of projects) {
+  const host = { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (d) => { throw new Error(String(d.messageText)) } }
+  const parsed = ts.getParsedCommandLineOfConfigFile(path.join(ROOT, project), { incremental: false }, host)
+  const rootNames = parsed.fileNames.filter((file) => !file.endsWith('.vue'))
+  const program = ts.createProgram({ rootNames, options: parsed.options })
+  const checker = program.getTypeChecker()
+  const makesState = (node) => {
+    if (!ts.isCallExpression(node)) return false
+    const made = checker.getResolvedSignature(node)?.declaration?.getSourceFile().fileName
+    if (made === undefined || !fromState(made)) return false
+    const symbol = checker.getTypeAtLocation(node).getSymbol()
+    return symbol?.name === 'State' && symbol.declarations.some((d) => fromState(d.getSourceFile().fileName))
+  }
+  const inDefinition = (node) => {
+    for (let up = node.parent; up !== undefined; up = up.parent) if (makesState(up)) return true
+    return false
+  }
+  const holds = (type) => {
+    const text = checker.typeToString(type)
+    if (/=>|\(\) *=>|Function/.test(text)) return 'functions'
+    if (/Promise</.test(text)) return 'promises'
+    if (/AbortController|Timeout|Timer|Watcher|Controller|Handle\b/.test(text)) return 'handles'
+    return 'data'
+  }
+  const scopeStatements = (scope) => (ts.isSourceFile(scope) ? scope.statements : scope.body?.statements ?? [])
+  for (const file of program.getSourceFiles()) {
+    const relative = path.relative(ROOT, file.fileName)
+    if (file.isDeclarationFile || /node_modules|(^|\/)tests?\/|\.spec\.ts$|templates\//.test(relative)) continue
+    if (seen.has(relative)) continue
+    const scopes = new Set()
+    const visit = (node) => {
+      if (makesState(node)) {
+        for (let up = node.parent; up !== undefined; up = up.parent) {
+          if (ts.isSourceFile(up) || (ts.isFunctionLike(up) && up.body && ts.isBlock(up.body))) scopes.add(up)
+        }
+      }
+      if (ts.isPropertyAssignment(node) && node.name.getText() === 'answers' && inDefinition(node)) {
+        const table = node.initializer
+        for (const one of ts.isObjectLiteralExpression(table) ? table.properties : []) {
+          const returns = checker.getTypeAtLocation(one.name ?? one).getCallSignatures()[0]?.getReturnType()
+          const waits = returns !== undefined && /^Promise</.test(checker.typeToString(returns))
+          answers.push({ file: relative, waits })
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const name = node.expression.text
+        if (name === 'dispatchStep' || name === 'commitInStep') {
+          let up = node.parent
+          let owner
+          for (; up !== undefined; up = up.parent) {
+            if (ts.isFunctionLike(up)) owner = up
+            if (ts.isPropertyAssignment(up) && owner !== undefined && ts.isObjectLiteralExpression(up.parent)) break
+            if (ts.isFunctionDeclaration(up)) break
+          }
+          const label = up !== undefined && up.name ? up.name.getText() : '(anonymous)'
+          const line = owner ? file.getLineAndCharacterOfPosition(owner.pos).line : 0
+          hops.push({ file: relative, name, owner: `${label}@${line}` })
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(file)
+    if (scopes.size === 0) continue
+    seen.add(relative)
+    for (const scope of scopes) {
+      for (const statement of scopeStatements(scope)) {
+        if (!ts.isVariableStatement(statement)) continue
+        const isLet = (statement.declarationList.flags & ts.NodeFlags.Let) !== 0
+        for (const declaration of statement.declarationList.declarations) {
+          const type = checker.getTypeAtLocation(declaration.name)
+          const name = type.getSymbol()?.name ?? ''
+          const collection = COLLECTION.test(name)
+          if (!isLet && !collection) continue
+          const where = ts.isSourceFile(scope) ? 'module' : 'factory'
+          const line = file.getLineAndCharacterOfPosition(declaration.getStart()).line + 1
+          const kind = collection ? `${name} of ${holds(type)}` : `let ${holds(type)}`
+          const text = `${declaration.name.getText()}: ${checker.typeToString(type)}`
+          found.push({ site: `${relative}:${line}`, where, kind, text })
+        }
+      }
+    }
+  }
+}
+const tally = (items, key) => {
+  const counts = {}
+  for (const item of items) counts[key(item)] = (counts[key(item)] ?? 0) + 1
+  return counts
+}
+const withSome = new Set(found.map((f) => f.site.split(':')[0])).size
+console.log(`files that define a state: ${seen.size}; with something beside it: ${withSome}`)
+console.log('kept beside, by kind:', JSON.stringify(tally(found, (f) => f.kind)))
+console.log('by scope:', JSON.stringify(tally(found, (f) => f.where)))
+for (const one of found) console.log(`  ${one.site} | ${one.where} | ${one.text.slice(0, 100)}`)
+const byFile = tally(hops, (h) => `${h.file.replace(/^packages\/|src\/features\//g, '')} ${h.name}`)
+console.log(`steps raised to carry a callback: ${hops.length} calls;`, JSON.stringify(byFile))
+const perOwner = tally(hops, (h) => `${h.file} ${h.owner}`)
+console.log('calls per enclosing handler or helper:', JSON.stringify(tally(Object.values(perOwner), (n) => n)))
+for (const [owner, count] of Object.entries(perOwner)) if (count > 1) console.log(`  ${count} in ${owner}`)
+const waiting = answers.filter((one) => one.waits)
+const files = new Set(waiting.map((one) => one.file)).size
+console.log(`answers handlers: ${answers.length}; returning a promise: ${waiting.length}, in ${files} files`)
+console.log('  by file:', JSON.stringify(tally(waiting, (one) => one.file.replace(/^packages\/|src\/features\//g, ''))))
+```
+
+It gave, with the 17 variables' own lines left out:
+
+```text
+files that define a state: 55; with something beside it: 9
+kept beside, by kind: {"let data":7,"Map of handles":2,"Map of data":2,"let functions":1,"Map of promises":2,"Set o...
+by scope: {"module":14,"factory":3}
+steps raised to carry a callback: 36 calls; {"default-setup/code/be/features/terminal.ts dispatchStep":12,"default-...
+calls per enclosing handler or helper: {"1":14,"2":3,"3":3,"7":1}
+  3 in packages/default-setup/src/features/code/be/features/terminal.ts restartTerminalOnce@565
+  2 in packages/default-setup/src/features/code/be/features/terminal.ts 'terminal.CREATE_TERMINAL'@1327
+  3 in packages/apack-host/src/features/packs/be/system.ts INSTALL_PACK@566
+  3 in packages/apack-host/src/features/packs/be/system.ts REPLACE_PACK@638
+  2 in packages/apack-host/src/features/packs/be/system.ts UPDATE_APP_PACK@786
+  2 in packages/apack-host/src/features/packs/be/system.ts UPDATE_PACK@846
+  7 in packages/apack-host/src/features/packs/be/system.ts TOGGLE_PACK_ENABLED@914
+answers handlers: 205; returning a promise: 124, in 11 files
+  by file: {"default-setup/code/be/services/open-file-watcher.ts":1,"default-setup/code/be/features/github.ts":1,"d...
+```
