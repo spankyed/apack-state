@@ -128,6 +128,7 @@ export const runtimeCalls = [
   runtime(kernel)({ clock }),
   runtime(kernel)({ clock, calls }),
   packageHasCalls satisfies false,
+  system({ clock }),
   // @ts-expect-error the package's `system` options do not expose `calls`
   system({ calls }),
 ]
