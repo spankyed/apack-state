@@ -815,8 +815,8 @@ it is the strongest evidence the paper could carry.
 
 I am sure of the first five from memory and have not re-read them for this document. The last could not be
 confirmed. Remus, group commit, Aether and the two watermarks were given by pull request 243's author and match
-what I know of them; none was re-read. Each is read before the paper cites it, with P, Coyote, Jepsen, FoundationDB's simulation and
-Csmith on CompCert, which pull request 243 lists for section 8's first item.
+what I know of them; none was re-read. Each is read before the paper cites it, with P, Coyote, Jepsen,
+FoundationDB's simulation and Csmith on CompCert, which pull request 243 lists for section 8's first item.
 
 What is not this: acknowledging before the sync and accepting the loss, as PostgreSQL's
 `synchronous_commit = off` does. That is what apack's wiring does today, without having chosen it.
@@ -912,8 +912,8 @@ of one lineage. Each of 2, 4, 5, 6 and 7 is the owner's to take, and merging thi
    11, and gives up nothing the present evidence could hold anyway.
 
 8. **Open, the owner's: what leaves waits for the disk on apack's store.**
-   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it and measures the delay. If the delay is refused, the paper says the gate's guarantee does not hold
-   under apack's wiring.
+   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it and measures the delay. If the
+   delay is refused, the paper says the gate's guarantee does not hold under apack's wiring.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
