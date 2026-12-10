@@ -44,10 +44,10 @@ The owner lifted the clean room on 2026-12-07: anyone may read anything. Whoever
 | 233 | `door/draft.ts`: lazy copy-on-write drafts with canonical-node identity rewrite (`387c9ec`) | Merged |
 | 234 | `door/index.ts` and `door/draft.ts`: merge `byKind` and `naming` into single-pass `handedOn`; close `holdsProxy` nested-frozen-box canonical-identity gap with 1,000-seed fuzz (`823c698`) | Merged |
 | 235 | `@apackdev/state/vue-router`: bidirectional `useRouteSync` reconciler ported to `master` with 3-arg signature, `shallowEqual` default, single-step normalization guard and 500-seed fuzz (`5e1a62d`, supersedes legacy 175) | Merged |
-| 236 | `host/index.ts` and `door/draft.ts`: bounded `WRITE_CONFLICT` pure step replay (`step.replays-on-conflict` promoted to `HOSTED`, 90-schedule differential + SQLite WAL tests) and Fast Path 2 root self-cycle note | Open (`master`) |
-| 237 | `door/index.ts`, `package/index.ts`, `graph/types.ts`: `defineNet<N>` (`net.define`, `net.state`, `system(net, options)`) with static graph support | Open (`master`) |
+| 236 | `host/index.ts` and `door/draft.ts`: bounded `WRITE_CONFLICT` pure step replay via `Store.step` (`step.replays-on-conflict` promoted to `HOSTED`, 90-schedule differential + SQLite tests) and Fast Path 2 root self-cycle note | Open (`master`) |
+| 237 | `door/index.ts`, `package/index.ts`, `graph/types.ts`: `defineNet<N>` (`net.define`, `net.state`, `system(net, options)` for non-resolving nets) with static graph support | Open (`master`) |
 | 238 | `door/` and `graph/`: unified `work` (`cancel?: 'abort' \| 'settle'`), shorthand `holds` (`HoldScope`) and key-less two-phase `answers` | Open (stacked on 237) |
-| 239 | `door/`, `runtime/`, `package/`, `graph/`: callable typed `given<T>()`, `InferShape<T>`, named-key `state.of` / `net.stateOf` and plain aliases `Snapshot`, `Causation`, `AbortSignal` | Open (stacked on 238) |
+| 239 | `door/`, `runtime/`, `package/`, `graph/`: typed `givenOf<T>()` (keeping `given` as the contract symbol), `InferShape<T>`, named-key `state.of` / `net.stateOf` and plain aliases `Snapshot`, `Causation`, `AbortSignal` | Open (stacked on 238) |
 
 224 to 227 are the four author-facing changes the owner approved on 2026-12-08 against `master` a557f53; 224 and 226
 depart from `legacy` where the owner said so, and the rows they change say **replaced**.
@@ -65,6 +65,8 @@ earlier ones landed:
   confirmed it closed by message, not on GitHub.
 - 222's branch had d632051 pushed while `npm run check` failed lint on an unused import. c52135c removed it, and every
   later commit passed the check before it was pushed. The PR merged at f5348ee.
+- 233 merged at 387c9ec with one known leftover draft-in-frozen-container case (a frozen container holding a draft
+  inside an unfrozen object or array), which 234 closed at 823c698 with a 1,000-seed model fuzz.
 
 `master` publishes `pkg-<commit>` for each commit from 51a2439 (209), which brought the packages workflow; the merges
 from 191 to 208 have no release. `master` is at `5e1a62d` (tag `pkg-5e1a62d25fb81199e20645451036016f9822450e`) with
