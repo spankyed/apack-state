@@ -1,5 +1,6 @@
 // Every model: a small system run under every order its parts can land in, with what must hold in each.
 import { ended, ends, kept } from './asks.ts'
+import { clockAndCallsFaults, storeMemberFaults, storeStepFaults, watcherAnomalies } from './faults.ts'
 import { loss, stop, watermark } from './gate.ts'
 import type { Model } from './kit.ts'
 import { coherent, drain, follows, reentry } from './observed.ts'
@@ -66,5 +67,25 @@ export const models: readonly Model[] = [
   {
     name: 'a drain ends only when everything under its owner has settled, and nothing is launched under it meanwhile',
     run: drain,
+  },
+  // holds: host.simulated-ports-fail
+  {
+    name: 'a store step fault chosen by the schedule closes the host with one defect and leaves no uncommitted output',
+    run: storeStepFaults,
+  },
+  // holds: host.simulated-ports-fail
+  {
+    name: 'a throw from committed, durable or watch chosen by the schedule closes the host as unknown',
+    run: storeMemberFaults,
+  },
+  // holds: host.simulated-ports-fail
+  {
+    name: 'duplicate and out-of-order store watcher notifications preserve watermark order and single defects',
+    run: watcherAnomalies,
+  },
+  // holds: host.simulated-ports-fail
+  {
+    name: 'schedule-driven clock and calls faults stay contained and let the host come to rest',
+    run: clockAndCallsFaults,
   },
 ]

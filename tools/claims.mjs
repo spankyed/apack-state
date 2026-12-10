@@ -1286,6 +1286,12 @@ export const CLAIMS = [
     needs: { ...HOSTED, ...PACKAGE },
   },
   {
+    id: 'host.simulated-ports-fail',
+    says: 'The simulated store, clock and calls ports can fail at every member each port allows (`aborted`, `unknown`, throws before and after commit, throws from `committed`, `durable` and `watch`, duplicate and out-of-order watcher notifications, late and duplicate timer expiries, throwing timer cancellation, and failing work, acquire or release), with every fault chosen by the schedule so any run replays from its seed or choices, and unchanged schedules when no fault is enabled.',
+    from: 'held-at-the-edge RFC §5.2',
+    needs: { model: 3, differential: 4 },
+  },
+  {
     id: 'package.transact-wraps-step',
     says: 'Under `Options.transact`, one outer call of `transact` wraps each whole step and each handler runs in a nested call inside it, counting one commit per committed step that ran a handler. A handler that throws rolls back its own nested unit while leaving earlier handlers of the same step intact, matching the kernel’s configuration; where that nested rollback itself throws, the outer call is not committed and the step ends `unknown` rather than as a handler cleanly refused.',
     from: 'held-at-the-edge RFC §5.1',

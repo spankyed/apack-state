@@ -4,7 +4,7 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, rejects } from 'node:assert'
 import { test } from 'node:test'
-import { everyOrder } from '@apackdev/orderings'
+import { everyOrder, replay, sample } from '@apackdev/orderings'
 import { answered, define } from '../../contract/index.ts'
 import { CommitFailed, host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
@@ -2076,5 +2076,129 @@ for (const [name, kernel] of kernels) {
       equal(defects2.length, 1)
       ok(closed2[0].startsWith(`${expectedKind}: `))
     }
+  })
+
+  // holds: host.simulated-ports-fail
+  test(`${name}: schedule-driven port faults replay identically from a seed and from recorded choices`, async () => {
+    const buildScenario = (faults, log) => (schedule) => {
+      const s = sim(schedule, { watermark: true, faults })
+      const defects = []
+      const closed = []
+      const sendErrors = []
+      let h
+      const def = define({
+        data: { n: 0 },
+        on: { PUT: (_e, { data }) => (s.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
+      })
+      schedule.does(
+        'caller',
+        [
+          'boot',
+          () => {
+            h = host({
+              kernel,
+              store: s.store,
+              clock: s.clock,
+              calls: s.calls,
+              outside: { defect: (d) => void defects.push(d.message) },
+              watch: {
+                leaves: (_output, commit) => {
+                  ok(commit <= s.store.durableCount(), `commit ${commit} left above durable ${s.store.durableCount()}`)
+                },
+              },
+            })
+            h.onClose((why) => void closed.push(why))
+            h.start('s', def)
+          },
+        ],
+        [
+          'put 1',
+          () =>
+            void h.send('s', { type: 'PUT' }).catch((error) => {
+              ok(error instanceof CommitFailed, 'send rejection must be CommitFailed')
+              sendErrors.push(error.kind)
+            }),
+        ],
+        [
+          'put 2',
+          () =>
+            void h.send('s', { type: 'PUT' }).catch((error) => {
+              ok(error instanceof CommitFailed, 'send rejection must be CommitFailed')
+              sendErrors.push(error.kind)
+            }),
+        ],
+      )
+      return () => {
+        if (closed.length > 0) {
+          equal(closed.length, 1, 'host closes at most once')
+          equal(defects.length, 1, 'exactly one defect explains the store fault close')
+        } else {
+          equal(defects.length, 0, 'clean run reports no defect')
+          equal(sendErrors.length, 0, 'clean run has no send error')
+        }
+        log.push({
+          closed,
+          defects,
+          sendErrors,
+          shown: h.read('s')?.data.n ?? null,
+          commit: s.store.count(),
+        })
+      }
+    }
+
+    // 1. Same seed replays the exact same sequence for every store member fault (plus watch anomalies on step faults),
+    //    exploring both faulted runs and clean runs (reaching commit >= 2 so watch out-of-order also fires).
+    for (const [index, faults] of [
+      { store: ['aborted'], watch: 'both' },
+      { store: ['unknown'], watch: 'both' },
+      { store: ['throw-before'], watch: 'both' },
+      { store: ['throw-after'], watch: 'both' },
+      { store: ['throw-committed'], watch: 'both' },
+      { store: ['throw-durable'] },
+      { store: ['throw-watch'] },
+    ].entries()) {
+      const runA = []
+      const runB = []
+      const seed = 42 + index
+      const resA = await sample(buildScenario(faults, runA), { seed, runs: 40 })
+      const resB = await sample(buildScenario(faults, runB), { seed, runs: 40 })
+      equal(resA.failure, undefined)
+      equal(resB.failure, undefined)
+      equal(runA, runB, `identical seed replays identical outcomes for ${faults.store[0]}`)
+      ok(
+        runA.some((r) => r.closed.length > 0),
+        `${faults.store[0]}: sampled runs hit the store fault`,
+      )
+      ok(
+        runA.some((r) => r.closed.length === 0 && r.commit >= 2),
+        `${faults.store[0]}: sampled runs include clean runs reaching commit >= 2`,
+      )
+    }
+
+    // 2. A deliberate assertion failure under a schedule-driven fault replays cleanly via `replay(scenario, choices)`
+    let seenFail = false
+    const failing = (schedule) => {
+      const s = sim(schedule, { watermark: false, faults: { store: ['throw-before'] } })
+      const defects = []
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        outside: { defect: (d) => void defects.push(d.message) },
+      })
+      h.start('s', define({ data: { n: 0 }, on: { PUT: () => ({ data: { n: 1 } }) } }))
+      schedule.does('caller', ['put', () => void h.send('s', { type: 'PUT' }).catch(() => {})])
+      return () => {
+        if (h.closed()) {
+          seenFail = true
+          throw new Error(`closed with ${defects.length} defect(s)`)
+        }
+      }
+    }
+    const found = await sample(failing, { seed: 7, runs: 20 })
+    ok(seenFail && found.failure !== undefined, 'sample finds a run where the schedule fired the fault')
+    const replayed = await replay(failing, found.failure.choices)
+    ok(replayed.error instanceof Error && replayed.error.message === 'closed with 1 defect(s)', 'replay reproduces it')
   })
 }
