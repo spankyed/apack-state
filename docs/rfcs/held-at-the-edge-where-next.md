@@ -613,15 +613,18 @@ the number, and no input can name it.
   committed configuration, and nothing is kept for a run that ended.
 - **A reader is told the run beside the snapshot.** The kernel gains a reader for it, as it has `read`. It is not a
   field of `Value`: a handler does not see it, and no case that compares a snapshot changes.
-- **The binding names it, and nobody writes anything.** `Bound.send` names the run last shown at its address, and goes
-  on naming it while the component is shown nothing there. It sends by place only where it was never shown a run. That
-  is the edge of what is promised: a component that mounts while nothing is shown at its address, and sends before it
-  is shown anything, reaches whoever is there.
+- **One binding, one run, and nobody writes anything.** What `useState` gives is a view of the first run it is shown
+  at its address, for as long as the component lives. Its `send` names that run and no other, so a `send` kept in a
+  closure, by a toast's Undo, a dialog or a callback from outside, reaches the state it was made for or nothing. No
+  method does this and none has to be remembered: the thing an author already holds ends when its run does.
+- **The next run gets a new component, by `:key`.** The binding gives the key, `runKey(handle)`, which changes when
+  the run there does. A binding never changes what it shows: a detail pane that goes from one document to another is
+  another component, which is how Vue says it already. A component left showing a run that ended, while another runs
+  at its address, is a defect that names `runKey`, so forgetting is seen the first time and sends nothing anywhere.
 - **A handle names a place, as it does today** (`handle.is-an-address`), and `Handle` is not changed. `start`, `at`
-  and `child` give what they give now. A program that wants one run asks for the one shown now,
-  `system.shown(handle)`, and is given something that is not a handle: a `ShownRun`, which `send` and `ask` take and
-  nothing else does. So stopping it, reading it or binding a component to it does not compile, where a handle with a
-  run inside would have stopped or read whoever is there now and said nothing.
+  and `child` give what they give now. Naming a run is the binding's, inside the package: nothing a program imports
+  can do it. A second binding does it the same way, one view to a run. It is exported when a caller outside the
+  package needs it and not before.
 
 **What is left by place, on purpose.** A stop: its input has no run to carry and its waiters are matched by address,
 and nothing has shown a stop reaching the wrong run to be a problem. What a handler tells or raises, which is in the
@@ -636,8 +639,17 @@ before names nothing true. No restart is built, and one that is has to say what 
 document saved by another window is the same run with other data, and an event that depends on what was seen still
 carries a revision and compares it, as row 0a's import does.
 
-**What it costs.** One optional field on two inputs, one reader, and one claim. Nothing that exists changes what it
-means. It is decision 9, and the plan's row 17 builds it.
+**What it costs.** One optional field on two inputs, one reader, one function in the binding, and two claims. It
+reverses one thing: today a binding follows its address from one run to the next (`checks/package/package.test.mjs`),
+and that case is turned round. Counted in apack at `1b6afd4107`, by a search and not by running it: about 145 uses of
+`useState`, 77 by name and 68 through `child` with a fixed name, and none whose target can change while its component
+lives. Its surfaces are already mounted anew for each lifetime (`SurfacePane.vue`, keyed by `generation`). So no use
+there gains a line as far as that count shows. Not counted: whether a child is ever begun again at its address under a
+parent component that stays. It is decision 9, and the plan's row 17 builds it.
+
+**Why not a method.** A `send` fixed to the run shown now, which an author asks for where a closure will outlive the
+click, was drafted. It is something to remember, and forgetting it sends an event to the wrong state and says nothing.
+A lifetime cannot be forgotten that way.
 
 **Read for this, and not run:** `Running.run`, `takeEvent` and `takeAsk` in `core/index.ts`; the handles and `named`
 in `runtime/index.ts`; `package/vue.ts`; and by a second reader `reference/index.ts`, the host's queue and
@@ -1234,11 +1246,11 @@ agents of one lineage.
    sync, about three milliseconds on the one machine read, and a write with no output nothing. The figure is confirmed
    by a reading on apack's own store when its adapter is written. That reading is where the decision may be looked at
    again, and the bounds are options, so a worse figure changes a number first.
-9. **A click reaches the state it was shown, or nothing.** An event and an ask may name a run of an address, the
-   binding names the one it was shown, and a handle still names a place. [Section
-   5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing) has the rule. It costs one optional field on two
-   inputs, one reader and one claim, and changes the meaning of nothing that exists. Taken 2026-12-10, after the other
-   eight.
+9. **A click reaches the state it was shown, or nothing.** An event and an ask may name a run of an address. A binding
+   shows one run for its life and names it, the next run gets a new component by `:key`, and a handle still names a
+   place. [Section 5.7](#57-a-click-reaches-the-state-it-was-shown-or-nothing) has the rule. It costs one optional
+   field on two inputs, one reader, one function in the binding, and a binding that no longer follows its address to
+   the next run. Taken 2026-12-10, after the other eight.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
