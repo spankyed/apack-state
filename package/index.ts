@@ -1,6 +1,6 @@
 // What a program imports: the door it writes states through, and the system that runs them.
 import { core } from '../core/index.ts'
-import type { Net, NetArgsDeclared } from '../door/index.ts'
+import { isDefinedNet, isResolvingNet, type DefinedNet, type Net, type NetArgsDeclared } from '../door/index.ts'
 import { runtime, type Clock, type Options as RuntimeOptions, type System } from '../runtime/index.ts'
 
 export {
@@ -20,6 +20,7 @@ export {
 } from '../contract/index.ts'
 export {
   answered,
+  defineNet,
   prepared,
   state,
   stateIn,
@@ -35,6 +36,7 @@ export {
   type Asks,
   type AsksOf,
   type CallShape,
+  type DefinedNet,
   type Draft,
   type Dropped,
   type Each,
@@ -139,13 +141,23 @@ export type Options = Omit<RuntimeOptions, 'clock'> & { readonly clock?: Clock }
 const made = runtime(core)
 
 /**
- * Makes a system: the states a program starts, on the store, the clock and the views it is given. Held to a net `N`,
- * its peers are the ones `N` declares. A net that declares arguments of `undefined` or `void` alone is refused where it
- * is named, with the fix: the refusal is what `this` must be, since the net is named by the type argument alone, its
- * options may be left out, and a bound on `N` that named it would be one `N` is circular in.
+ * Makes a system: the states a program starts, on the store, the clock and the views it is given. Pass a net from
+ * `defineNet` directly (`system(net, options)`) so `N` is inferred with no `this` constraint, or pass `<N>` explicitly
+ * (`system<N>(options)`). A net that declares arguments of `undefined` or `void` alone is refused with the fix.
  */
-export const system: <N extends Net = never>(this: NetArgsDeclared<N>, options?: Options) => System<N> = <
-  N extends Net = never,
->(
-  options: Options = {},
-): System<N> => made<N>({ ...options, clock: options.clock ?? realClock })
+export const system: {
+  <N extends Net>(net: DefinedNet<N, false>, options?: Options): System<N>
+  <N extends Net = never>(this: NetArgsDeclared<N>, options?: Options): System<N>
+} = <N extends Net = never>(first?: DefinedNet<N, false> | Options, second?: Options): System<N> => {
+  if (isDefinedNet(first)) {
+    if (isResolvingNet(first)) {
+      throw new TypeError(
+        'system(net) cannot take a net with a custom resolve: start its states on a host system under resolved names',
+      )
+    }
+    const options: Options = second ?? {}
+    return made<N>({ ...options, clock: options.clock ?? realClock })
+  }
+  const options: Options = (first as Options | undefined) ?? {}
+  return made<N>({ ...options, clock: options.clock ?? realClock })
+}

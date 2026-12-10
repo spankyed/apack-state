@@ -269,4 +269,92 @@ export const second = state<{ data: { m: number } }>()({ data: { m: 2 } })
       deepStrictEqual(said, derived)
     },
   ],
+  // holds: graph.definitions-found
+  [
+    'definitions made with defineNet (net.define, net.state, cross-file import, destructuring) are found with peer edges intact',
+    () => {
+      const NET_FILE = {
+        'net.ts': `import { defineNet } from '${door}'
+export type AppNet = {
+  here: {
+    editor: { events: { type: 'SAVE' }; asks: { PING: { answer: string } } }
+    log: { events: { type: 'LINE' } }
+  }
+  peers: {
+    git: { events: { type: 'SYNC' } }
+  }
+  views: {}
+}
+export const appNet = defineNet<AppNet>({ peers: { git: true } })
+`,
+      }
+      const SOURCE = `
+import { appNet } from './net.ts'
+const { state: inApp, define: defineInApp } = appNet
+export const editor = appNet.define('editor')<{ states: { idle: {}; done: {} }; initial: 'idle' }>()({
+  initial: 'idle',
+  on: {
+    SAVE: (_event, { tell }) => {
+      tell('log', { type: 'LINE' })
+      tell('git', { type: 'SYNC' })
+      return { at: 'done' as const }
+    },
+  },
+  answers: { PING: () => 'ok' },
+  states: { idle: {}, done: {} },
+})
+export const helper = appNet.state<{}, { type: 'GO' }>()({
+  on: {
+    GO: (_event, { tell }) => {
+      tell('git', { type: 'SYNC' })
+    },
+  },
+})
+export const destructuredState = inApp<{}, { type: 'GO' }>()({
+  on: {
+    GO: (_event, { tell }) => {
+      tell('git', { type: 'SYNC' })
+    },
+  },
+})
+export const destructuredDefine = defineInApp('log')<{}>()({
+  on: {
+    LINE: (_event, { tell }) => {
+      tell('git', { type: 'SYNC' })
+    },
+  },
+})
+`
+      written(SOURCE, NET_FILE, (file) => {
+        const found = findStateDefinitions([file], { tsconfig }).get(file)!
+        strictEqual(found.length, 4)
+        const graphs = analyseGraphs([file], { tsconfig }).get(file)!
+        strictEqual(graphs.length, 4)
+        for (const graph of graphs) {
+          ok(graph.complete, `expected complete graph for ${graph.title}`)
+        }
+        const editorGraph = graphs[0]!
+        ok(
+          editorGraph.edges.some(
+            (e) => e.kind === 'tell' && e.targetKind === 'system' && e.target === 'log' && e.name === 'LINE',
+          ),
+          'editor tells local state log',
+        )
+        ok(
+          editorGraph.edges.some(
+            (e) => e.kind === 'tell' && e.targetKind === 'peer' && e.target === 'git' && e.name === 'SYNC',
+          ),
+          'editor tells peer git as a peer edge',
+        )
+        for (const graph of graphs.slice(1)) {
+          ok(
+            graph.edges.some(
+              (e) => e.kind === 'tell' && e.targetKind === 'peer' && e.target === 'git' && e.name === 'SYNC',
+            ),
+            `expected peer edge to git in ${graph.title}`,
+          )
+        }
+      })
+    },
+  ],
 ])
