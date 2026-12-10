@@ -538,9 +538,9 @@ row 9: `useRouteSync`, its cases, its type tests, the export and the smoke test'
 
 **Must stay true.**
 
-- It no longer assumes a send is kept before it returns. It waits on the promise `Bound.send` gives, or refuses a
-  host that commits later, and the choice is stated where an author reads it.
-- A send whose commit fails (row 1) leaves the route and the state agreeing, or says that they do not.
+- It no longer assumes a send is kept before it returns. It waits on the promise `Bound.send` gives, so a host
+  that commits later works.
+- A send whose commit fails (row 1) puts the route back to what the state says.
 - How a change made by the route is told is re-proved against a binding that tracks fields. Today it is the
   snapshot's identity.
 - The state's definition stays free of the router, and the package still has no `vue-router` peer.
@@ -549,12 +549,9 @@ row 9: `useRouteSync`, its cases, its type tests, the export and the smoke test'
 9's binding to suit the router.
 
 **Verify.** The cases of pull request 246 pass, with each one that had to change listed and why. A new case for a
-commit that fails, and one for a host that commits later. One real use of it, as an exemplar or a case that names
-the application.
-
-**Unsure.** Which application uses it first. Nothing imports it today; `apack-community` depends on `vue-router`
-and not on this package. A case in this row shows what `bound.state.value !== beforeValue` sees once fields
-are tracked apart.
+commit that fails, and one for a host that commits later. A case shows what `bound.state.value !== beforeValue`
+sees once fields are tracked apart. Its use is shown by an exemplar, `exemplars/routed.ts`, a list and a detail
+view whose route follows the state. No application is needed for this row.
 
 ## 15. The gate is checked on a store that syncs later
 
