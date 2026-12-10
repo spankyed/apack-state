@@ -602,9 +602,15 @@ number; send the hard count down the loss path.
 
 **Unsure.** The numbers for the two bounds and for the steps in a long turn, and what exactly a caller sees past each.
 What the renamed shortcut is called. Whether the worker under `waitDurable` starts a sync and folds waits together:
-its author reports it, and it was not read for this plan. Which thread blocks when a write runs a checkpoint while a
-sync hangs (asked of elmdb twice, not yet answered), and whether elmdb can refuse that write: ask elmdb before the
-bounds are written, because such a step does not return and no bound reaches it.
+its author reports it, and it was not read for this plan. Which journal bound elmdb sets, and how
+often a step would reach it: see the limit below.
+
+**A limit to state, not to fix.** hardwood runs a checkpoint, which syncs, inside the write that takes its journal
+past a bound, on the calling thread (`Db::committed_by_this_thread`, `crates/hardwood/src/lib.rs` in
+`spankyed/hardwood`). elmdb's `transact` is synchronous, so that is the JavaScript thread. With a sync hung, such
+a step does not return and no timer runs, so neither time bound fires. Write the bounds now and state this beside
+them as what they do not cover. Do not add a watchdog thread or a worker to reach it: the write cannot be refused
+today, and whether it should be is a request for hardwood.
 
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
 on. Letting a step that touched no store leave early, and starting a load early, wait for that reading, each as a

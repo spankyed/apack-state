@@ -405,12 +405,16 @@ What elmdb's version 3 gives, read on its branch `feat/elmdb-v3` (`crates/elmdb-
 together share one at the highest sequence asked for, and that the engine syncs only when asked. That was not
 read here.
 
-Two things reported by hardwood's author, and not read here:
+Two things from hardwood's author. The lines cited were found in `spankyed/hardwood` on `master`, and the test
+was not run here:
 
 - **The adapter keeps the highest number it has reported.** After a recovery, and until the first commit of the
   new session is durable, the engine's read that does not sync answers `not_yet` for a commit it called durable
   before. That commit is on disk the whole time: the author names the claims `commit.durable-prefix` and
-  `durable.answered-by-its-epoch` and a test of the exact sequence in `crates/kernel/tests/epochs.rs`. A wait
+  `durable.answered-by-its-epoch` and a test of the exact sequence in `crates/kernel/tests/epochs.rs`. The rule
+  it rests on is in `crates/kernel/src/commit.rs`: "A number of another epoch is never compared with the durable
+  number." A sequence is `(epoch << 32) | place` (`crates/format/src/seq.rs`), and elmdb refuses an epoch of
+  2^21 or more sooner than hand JavaScript a rounded number. A wait
   syncs, so it never answers `not_yet`, and the rule matters only where the read that does not sync is used. A
   recovery can still lose commits after the last durable one, and that comes back as `lost`.
 - **A wait may later answer how far the store is durable**, proposed for elmdb and not built. It would save the
@@ -420,10 +424,14 @@ What gates the second of the two steps:
 
 - **apack is not on elmdb's version 3.** The release it installs has `durable()` with no sequence number and no
   `waitDurable`. The step waits on that move, which nothing has scheduled.
-- **A write can block inside the store while a sync hangs.** hardwood runs a checkpoint inside the write that
-  takes its journal past a bound, and a checkpoint syncs. So a hang can show as a step that does not return,
-  which no rule of the gate reaches. Which thread that blocks in elmdb's version 3, and whether such a write can
-  be refused, is elmdb's to answer.
+- **A limit of the bounds: a write can block the thread that runs the timers.** hardwood has no threads. A
+  commit that takes the journal past a bound runs a checkpoint in that same write, on the calling thread, after
+  the commit is made (`Db::committed_by_this_thread`, `crates/hardwood/src/lib.rs`), and a checkpoint syncs.
+  elmdb's `transact` is synchronous, so in apack that thread is JavaScript's. With a sync hung, such a step does
+  not return, and a blocked thread runs no timer: neither time bound fires. The bounds do not cover this and
+  say so. A checkpoint that is refused does not block: the write answers with its commit. The write cannot be
+  refused today. Which bound elmdb sets, and how often a step would reach it, is elmdb's to say, and changes how
+  often this happens and not whether.
 - **What a sync costs on apack's store.** hardwood's sync on macOS is the full one (`F_FULLFSYNC`). A reading
   elsewhere gave a median near three milliseconds, so that is what an idle step with an output waits. It is one
   machine and not apack's store. The step takes its own reading there, the worst cases with the median.
@@ -1044,7 +1052,8 @@ number, and an event that carried a `Set` carries a list.
 - every precedent in section 9 but the last is from memory, and the last could not be confirmed;
 - 5.5 was read and not run: no crash was injected, apack's wiring on `legacy` was read in `bus/app.ts` and by a
   search for the frontier's names, version 3's calls were read in its type definitions and its worker was not,
-  and the sync timing is a reading taken elsewhere;
+  hardwood's lines were found where its author cited them and none of its tests was run, and the sync timing is
+  a reading taken elsewhere;
 - the costs are one run each on a machine doing other work, so the figures are loose and the linear shape is not;
 - that a builder can be dropped anywhere in 6.2 was not tried;
 - the census of 6.1 is of the reference's configuration. The core's holds the same things by other structures and
