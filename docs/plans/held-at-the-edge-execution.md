@@ -770,6 +770,18 @@ defect naming the bound, and past the hard one the gate closes.
   again if a held step with an output is past it. On `lost` the gate closes through the loss path, at the
   highest number the gate has been told. That number is kept, as the floor: it is not discarded.
 - A step that read the store depends on the number it read at. No step leaves ahead of the watermark in this row.
+- **A `defect` and a `trace` leave as the step is committed, not as it is durable** (RFC 5.6). The host acts on
+  them when the step is given to the gate, and the gate's `go` no longer carries them. Every other output waits
+  as before. A case: with the sync held, a handler that throws is reported at once, and its step's answer is not.
+- **An input from a reader that is behind** (RFC 5.6). With the sync held, a step removes an owner; a reader still
+  shows it. An event sent to it ends with a trace and no defect, and `send` resolves. An ask of it ends `unavailable`.
+  Then the same address is started again, still unpublished, and an event addressed to the old owner is not taken by
+  the new one. An event to an address that never was stays a defect. If the kernel cannot tell the two apart today,
+  that is the finding this case is for: stop and report it before changing the kernel.
+- **Closing does not wait on the gate** (RFC 5.6). With steps held that carry a launch, a release and an abort,
+  the gate is closed as a stop and as a loss: every ask ends, the work's signal is aborted, each hold's
+  `release` is called once, and `stop` settles. A `write` that never settles holds `stop` open, as today: that
+  is stated and not bounded here, and whether it is bounded is row 11's question beside `release`.
 - **The time bound.** Soft: a sync that has not answered in a set time. Hard: a second, much longer time. A sync
   that answers after the soft time is an ordinary success.
 - **The count bound.** Soft and hard: a number of held steps. Work that settles and timers that expire still
@@ -824,6 +836,13 @@ defect naming the bound, and past the hard one the gate closes.
   the rule is held in the store. In this repository that store is `sim/`'s: where its tail went, the next
   step ends `lost` and writes nothing, and so no number of the later epoch is told.
 - Leaving `transact` meaning "volatile" without the word appearing where the caller writes it.
+
+**One case of the three together, on row 0a's feature and SQLite.** An import is running and a hold is acquired.
+A save commits and its sync is held. The owner is stopped, or left and started again at the same address. The
+import's work then settles. Then the sync answers one of three ways: `durable`, `lost`, or a rejection. For
+each, the case reads all of these at once: the snapshot a reader has, the rows, what each ask ended as, whether
+the old result was taken, and whether the hold was released once. No assertion in it is new; that they hold
+together is what it shows.
 
 **Verify.** Row 15's crash check passes with the gate on, for a store with a watermark and for one durable on return,
 and the claim is recorded held for those two. Row 15's firing case stays: it now runs on a store that says it is
@@ -924,6 +943,10 @@ is recovered. hardwood's half was read: its `reader` recovers a poisoned session
 (`crates/hardwood/src/lib.rs`). That elmdb's unit opens through it before the callback is elmdb's author's
 statement. Settle it with a case on the adapter: fail a sync, then assert that `lastCommit()` at the top of the
 next step's callback is of a later epoch.
+
+**Assumed of the store.** A step that ended `unknown` is finished: its commit will not land later. elmdb's
+`transactWithReceipt` returns or throws within the call, and nothing was read that would let a commit land after
+a throw; that was not tested. The adapter's pull request says how it knows.
 
 **Not verified for this plan.** That a wait starts a sync and folds waits made together into one: elmdb's author
 reports it. Which journal bound elmdb sets, and how often a step would reach it.
