@@ -123,19 +123,27 @@ declare const console:
     }
   | undefined
 
+/** Reports a fault when no sink is given or when a sink itself throws: what was called, then the error. */
+const reportFault = (error: unknown, what: string): void => {
+  if (typeof console === 'undefined') return
+  try {
+    console?.warn?.(what, error)
+  } catch {
+    // What reports a fault has thrown too, and there is nobody left to tell
+  }
+}
+
 /** Reports a defect when no sink is given: message, ref where present, and error with its stack where present. */
 const reportDefect = (defect: Defect): void => {
   if (typeof console === 'undefined') return
   const args: unknown[] = [defect.message]
   if (defect.ref !== undefined) args.push(defect.ref)
   if (defect.error !== undefined) args.push(defect.error)
-  console?.error?.(...args)
-}
-
-/** Reports a fault when no sink is given or when a sink itself throws: what was called, then the error. */
-const reportFault = (error: unknown, what: string): void => {
-  if (typeof console === 'undefined') return
-  console?.warn?.(what, error)
+  try {
+    console?.error?.(...args)
+  } catch (thrown) {
+    reportFault(thrown, 'console.error')
+  }
 }
 
 /** The longest a timer waits in one go: a longer wait is run in parts, since a longer one would run at once. */

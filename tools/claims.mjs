@@ -1281,7 +1281,7 @@ export const CLAIMS = [
   },
   {
     id: 'package.called-unbound',
-    says: 'Every function a program gives the system or the testing kit is called unbound and typed `this: void`, so one that declares a `this` does not compile: what a step is run inside and the frame, a peer that is a function, what is told the system closed, what a wait asks of a state, how a run makes its events, what it is set up with and what holds after each step, and what a window gives a frame. What a run has sent is handed over read. A port is an object, and its members are called as its methods, by `peer` and `attach` alike, on either kernel: a port written as a class is a port to both.',
+    says: 'Every function a program gives the system or the testing kit is called unbound and typed `this: void`, so one that declares a `this` does not compile: what a step is run inside and the frame, a peer that is a function, what is told the system closed, what a wait asks of a state, how a run makes its events, what it is set up with, what holds after each step, what defects `defectGuard` and `fromEvents` expect, and what a window gives a frame. What a run has sent is handed over read. A port is an object, and its members are called as its methods, by `peer` and `attach` alike, on either kernel: a port written as a class is a port to both.',
     from: 'the door’s rule for what a definition gives, held of what a program gives the system',
     needs: { ...PACKAGE, ...PACKAGE_TYPES, real: 5 },
   },
@@ -1323,9 +1323,9 @@ export const CLAIMS = [
   },
   {
     id: 'package.defects-are-loud',
-    says: 'A system made through the package with no `onDefect` reports each defect with one `console.error` call carrying its message, its ref where it has one and its error where it has one, and with no `onFault` reports each fault with one `console.warn` call carrying what was called and the error; a given `onDefect` or `onFault` is the only thing called, and a sink that throws is itself reported. `send` settles when the step has left and does not reject because a handler threw. `defectGuard({ expects })` and `fromEvents({ expects })` ignore defects `expects` returns true for and fail on any other.',
+    says: 'A system made through the package with no `onDefect` reports each defect with one `console.error` call carrying its message, its ref where it has one and its error where it has one, and with no `onFault` reports each fault with one `console.warn` call carrying what was called and the error; a given `onDefect` or `onFault` is the only thing called, and a sink that throws is itself reported. `send` settles when the step has left and does not reject because a handler threw. `defectGuard({ expects })` and `fromEvents({ expects })` ignore defects `expects` returns `true` for and fail on any other.',
     from: 'held-at-the-edge RFC §5.4',
-    needs: { ...PACKAGE, ...PACKAGE_TYPES },
+    needs: PACKAGE,
   },
 
   // ---- Decided as the direction, and not yet as part of the first build ----

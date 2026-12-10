@@ -268,7 +268,7 @@ export const noCommitHook = [
   system({ afterTransact() {} }),
 ]
 
-// holds: package.defects-are-loud
+// holds: package.called-unbound
 export const loudDefects = [
   defectGuard(),
   defectGuard({ expects: (defect) => defect.message.includes('expected') }),

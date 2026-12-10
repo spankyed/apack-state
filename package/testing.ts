@@ -168,7 +168,7 @@ export const defectGuard = (options?: DefectGuardOptions): DefectGuard => {
     onDefect: (defect) => void defects.push(defect),
     defects,
     check: () => {
-      const unexpected = expects === undefined ? defects : defects.filter((defect) => !expects(defect))
+      const unexpected = expects === undefined ? defects : defects.filter((defect) => expects(defect) !== true)
       if (unexpected.length === 0) return
       throw new Error(`${unexpected.length} defect(s): ${unexpected.map((defect) => defect.message).join('; ')}`)
     },

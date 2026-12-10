@@ -1496,10 +1496,45 @@ test('defectGuard({ expects }) and fromEvents({ expects }) ignore expected defec
   equal(guard.defects.length, 1)
   guard.check()
 
-  // unexpected defect still fails check() naming only the unexpected one
+  // unexpected defect still fails check() naming only the unexpected one (and never the expected one)
   await sys.send(h, { type: 'SURPRISE' })
   equal(guard.defects.length, 2)
-  throws(() => guard.check(), /1 defect\(s\):.*surprise-boom/)
+  throws(
+    () => guard.check(),
+    (error) => {
+      ok(error instanceof Error)
+      ok(error.message.startsWith('1 defect(s):'), `expected 1 defect count, got: ${error.message}`)
+      ok(error.message.includes('surprise-boom'), `expected surprise-boom, got: ${error.message}`)
+      ok(!error.message.includes('expected-boom'), `must not name expected-boom, got: ${error.message}`)
+      return true
+    },
+  )
+
+  // Both defectGuard and fromEvents require `expects` to return strict `true` (truthy non-boolean does not silence)
+  const truthyGuard = defectGuard({ expects: () => 'yes' })
+  const truthySys = system({ clock: manualClock(), onDefect: truthyGuard.onDefect })
+  t.after(() => truthySys.close())
+  const th = truthySys.start('t', mixed)
+  await truthySys.send(th, { type: 'EXPECTED' })
+  throws(() => truthyGuard.check(), /1 defect\(s\):.*expected-boom/)
+  await rejects(
+    fromEvents({
+      state: state()({
+        on: {
+          EXPECTED: () => {
+            throw new Error('expected-boom')
+          },
+        },
+      }),
+      events: { EXPECTED: () => ({ type: 'EXPECTED' }) },
+      always: () => {},
+      expects: () => 'yes',
+      steps: 1,
+      runs: 1,
+      seed: 1,
+    }),
+    /expected-boom/,
+  )
 
   // fromEvents with expects: passes when all defects are expected
   await fromEvents({
@@ -1559,4 +1594,94 @@ test('defectGuard({ expects }) and fromEvents({ expects }) ignore expected defec
     }),
     /bad predicate/,
   )
+})
+
+// holds: package.defects-are-loud
+test('throwing or absent console methods never break send or throw out of default sinks', async (t) => {
+  const errBoom = new Error('console.error forbidden')
+  const warnBoom = new Error('console.warn forbidden')
+  const breaking = state()({
+    on: {
+      BOOM: () => {
+        throw new Error('handler broke')
+      },
+    },
+  })
+
+  // 1. Throwing console.error: send still settles and console.warn reports ('console.error', errBoom)
+  {
+    const warns = []
+    const origError = console.error
+    const origWarn = console.warn
+    console.error = () => {
+      throw errBoom
+    }
+    console.warn = (...args) => void warns.push(args)
+    try {
+      const sys = system({ clock: manualClock() })
+      try {
+        await sys.send(sys.at('never'), { type: 'PING' })
+        equal(warns, [['console.error', errBoom]])
+      } finally {
+        sys.close()
+      }
+    } finally {
+      console.error = origError
+      console.warn = origWarn
+    }
+  }
+
+  // 2. Throwing console.warn (both after throwing console.error and after throwing custom onDefect): send settles
+  {
+    const origError = console.error
+    const origWarn = console.warn
+    console.error = () => {
+      throw errBoom
+    }
+    console.warn = () => {
+      throw warnBoom
+    }
+    try {
+      const sys1 = system({ clock: manualClock() })
+      const sys2 = system({
+        clock: manualClock(),
+        onDefect: () => {
+          throw new Error('sink threw')
+        },
+      })
+      try {
+        await sys1.send(sys1.at('never'), { type: 'PING' })
+        await sys2.send(sys2.at('never'), { type: 'PING' })
+      } finally {
+        sys1.close()
+        sys2.close()
+      }
+    } finally {
+      console.error = origError
+      console.warn = origWarn
+    }
+  }
+
+  // 3. Absent globalThis.console (deleted) and empty console object ({}): all defect/fault paths settle cleanly
+  const desc = Object.getOwnPropertyDescriptor(globalThis, 'console')
+  t.after(() => {
+    if (desc !== undefined) Object.defineProperty(globalThis, 'console', desc)
+  })
+  for (const mode of ['deleted', 'empty']) {
+    if (mode === 'deleted') delete globalThis.console
+    else Object.defineProperty(globalThis, 'console', { value: {}, writable: true, configurable: true })
+    const sys = system({ clock: manualClock() })
+    try {
+      const h = sys.start('h', breaking)
+      const c = sys.start('c', counter)
+      sys.subscribe(() => {
+        throw new Error('sub fail')
+      })
+      await sys.send(h, { type: 'BOOM' })
+      await sys.send(sys.at('never'), { type: 'PING' })
+      await sys.send(c, { type: 'INC' })
+    } finally {
+      sys.close()
+    }
+  }
 })
