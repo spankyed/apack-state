@@ -731,6 +731,21 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   await bVraw.send({ type: 'SAVE', snapshot: readonly(bVraw.state.value.data) })
   equal(bVraw.state.value.data.saved, expectedVrawData, 'readonly(data) unwraps even when data owns a __v_raw field')
 
+  const expectedNullProtoData = sys.read(h).data
+  const nullProtoBox = Object.create(null)
+  nullProtoBox.d = bound.state.value.data
+  await bound.send({ type: 'SAVE', snapshot: nullProtoBox })
+  equal(
+    Object.getPrototypeOf(bound.state.value.data.saved),
+    null,
+    'null-prototype container holding a mirror proxy preserves null prototype',
+  )
+  equal(
+    bound.state.value.data.saved.d,
+    expectedNullProtoData,
+    'mirror proxy inside null-prototype container is unwrapped',
+  )
+
   const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
   cycPlain.snapshot.self = cycPlain.snapshot
   await bound.send(cycPlain)
@@ -787,6 +802,20 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   equal(getterCalled, 0, 'array element getter beside a mirror proxy is never invoked by unwrap')
   equal(defects.length, 3, 'kernel still refuses array element getter beside a mirror proxy')
   ok(defects[2].includes('reads 1 through a getter'), `defect names array index 1 (got ${defects[2]})`)
+
+  let ownRawGetterCalls = 0
+  const ownRawGetterObj = Object.defineProperty({ tag: 1 }, '__v_raw', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      ownRawGetterCalls += 1
+      return bound.state.value.data
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: ownRawGetterObj })
+  equal(ownRawGetterCalls, 0, 'own __v_raw getter is never invoked by unwrap')
+  equal(defects.length, 4, 'kernel still refuses object with own __v_raw getter')
+  ok(defects[3].includes('reads __v_raw through a getter'), `defect names getter __v_raw (got ${defects[3]})`)
   defects.length = 0
 
   // Key order matches kernel (`Reflect.ownKeys`): array indices smallest-first, re-armed keys moved to end
