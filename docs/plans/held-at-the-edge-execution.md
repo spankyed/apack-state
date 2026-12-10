@@ -54,7 +54,7 @@ Stop, and report the question with what was found, when:
 | 5 | An answer is declared once | 0 | `contract/`, `reference/`, `core/`, `conformance/`, `door/`, `type-tests/`, `exemplars/` |
 | 6 | `awaits` and `onExit` go | 1, 5 | every layer |
 | 7 | `effect` goes into `holds`, one constructor | 5 | `door/`, `graph/`, `contract/`, `reference/`, `core/`, `conformance/`, `type-tests/`, `exemplars/`, `docs/` |
-| 8 | The ledger of forms | 6, 7 | `tools/`, `exemplars/` |
+| 8 | The ledger of forms | 6, 7 | `tools/`, `exemplars/`, and every layer a removed form is in |
 | 9 | The binding, a field at a time | 1 | `package/` |
 | 10 | A cost follows what is touched | 4 | `runtime/`, `door/`, `checks/` |
 | 11 | What is held, finished: design only | 8 | `docs/` |
@@ -120,7 +120,8 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 
 - A throw from any member of the store is `unknown`. The host trusts no member not to throw.
 - `aborted` and `unknown` both close the system: every open ask ends `unconfirmed`, exactly one defect names the
-  step and the store's reason, `onClose` says which kind, and no input is taken afterwards. They stay two kinds in
+  step and the store's reason, `onClose` is told a reason that begins `aborted: ` or `unknown: `, and no input is
+  taken afterwards. They stay two kinds in
   the type.
 - An awaited `send` rejects with an error whose `kind` is `'aborted'` or `'unknown'` and whose `cause` is the
   store's reason. It is one exported class, so a caller can test for it.
@@ -144,8 +145,10 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 - The function in `host/index.ts` that takes turns has a `finally` and no `catch`. Fixing only the awaited path
   leaves A.1 hanging. Write A.1 as a case first.
 - Do not close the system by throwing out of the turn. Close it the way `close` does in `host/index.ts`: the
-  gate's `stop` input (`into({ kind: 'stop', durable: store.durable(), why })`), then `shut('unconfirmed', ...)`.
-  The host raises the one defect, because `stop` raises none.
+  gate's `stop` input, then `shut('unconfirmed', ...)`. The host raises the one defect, because `stop` raises none.
+- Give that `stop` the number the host was last told is durable, which it already keeps, and not a fresh
+  `store.durable()`. The store has just failed, so its read may throw. A number below what has left turns the
+  `stop` into a loss (`core/gate.ts`), with a second defect and asks ended `lost`.
 - Do not use the gate's `lost` input for a failed commit. Its defect says "the store lost what was committed",
   which is false after `aborted` and unknown after `unknown`. `lost` is for a store that says it lost.
 - The kernel calls the unit once per handler today, and a handler that throws is a refusal or a defect, not a
@@ -156,7 +159,8 @@ chosen by a schedule (row 2): here the simulated store is told by the case how o
 **Verify.**
 
 - A.1 and A.2's commit rows are cases under `checks/package/`, through `package/index.ts`, on SQLite and on the
-  simulated store, for each of: awaited `send`, `ask`, work settling, a timer. Each ends as the table in 5.1 says.
+  simulated store, for each of: awaited `send`, `ask`, a `start`, work settling, a timer, a view and a peer. Each ends
+  as the table in 5.1 says.
 - A.10 gives `begin, begin, EV, commit, begin, INNER, commit, commit`: one outer pair around the step, and a
   nested pair around each handler. Today it gives two pairs side by side.
 - Pull request 243's cases 1.1 to 1.3 pass on both kernels. Read them in 243: RFC section 13 makes them part of
@@ -200,7 +204,8 @@ RFC 5.4. Appendix A.2 (the silent row). Small, and independent of everything els
 
 **Scope.** `package/`'s `system` reports a defect to the console when given no `onDefect`. The testing kit's
 `fromEvents` fails a test on any defect today. It gains an option, `expects`, a function given each defect that returns
-true for one the test expects. `defectGuard` is removed: `expects` is the one way. A sink that throws is itself
+true for one the test expects. `defectGuard`, which a test uses on a system it builds itself, takes the same option:
+`defectGuard({ expects })`, and its `check` throws only for a defect not expected. A sink that throws is itself
 reported. `onFault` gets the same default: the package prints a fault when given no sink for one.
 
 **Must stay true.**
@@ -215,9 +220,9 @@ or `host/`, which the layer table forbids.
 **Verify.** A.2's silent row prints. A test in the kit with an unexpected defect fails, and with an expected one
 passes. A sink that throws produces a report. `npm run package:smoke` passes.
 
-**What is printed.** One `console.error` call for a defect, with, in this order: the defect's kind, the path of
-the state it was in, the event or ask that was being handled, and the error with its stack. A fault prints the
-same way through `console.warn`.
+**What is printed.** One `console.error` call for a defect, with what a `Defect` carries (`runtime/index.ts`), in
+this order: its `message`, its `ref` where it has one, and its `error` with the stack where it has one. A fault is
+one `console.warn` call: what was being called, then the error. The `Defect` type is not widened.
 
 ## 4. Values are plain
 
@@ -296,10 +301,11 @@ the builder and say in one line why.
 
 RFC 6.1, decision 1. The largest row. Read 6.1 whole before starting, including its census table.
 
-**Scope.** `awaits` leaves the contract, both kernels, the door, the graph analyser, `conformance/`
-(`awaits.ts`) and the type tests. `onExit` leaves the contract. `forward` stays, kept as data: where to, the ask's
-name and its args. What a piece of work was given goes into its entry in the configuration, in the same pass that
-removes the entry's `awaits`.
+**Scope.** `awaits` leaves the contract, both kernels, the door, the graph analyser, `conformance/` (`awaits.ts`) and
+the type tests. `onExit` leaves the contract, and with it its cases in `conformance/` (`step.ts`, `kept.ts`,
+`unbound.ts`, `exits.ts`, `handlers.ts`) and `type-tests/` (`scope.ts`, `forms.ts`). `forward` stays, kept as data:
+where to, the ask's name and its args. What a piece of work was given goes into its entry in the configuration, in the
+same pass that removes the entry's `awaits`.
 
 **Must stay true.**
 
@@ -325,7 +331,7 @@ removes the entry's `awaits`.
   `awaits`: write it again declared, and keep what it shows.
 - The walk for functions in a configuration is a case, and a mutant that stores a closure in an entry fails it.
 - The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
-- One apack file is written in the declared form (see Unsure) and no real use in it is longer than today.
+- One apack file is written in the declared form (see Decided) and no real use in it is longer than today.
 
 **Decided.**
 
@@ -345,7 +351,8 @@ RFC 6.3, decision 5, and what is kept of pull requests 237 and 239.
 `graph/analyse.ts`, and their cases under `checks/graph/`). `flow-runs.ts`, the one exemplar that uses it, becomes a
 hold. A net is declared once and gives the constructor (`defineNet`), and `stateIn` is removed. `given<T>()` and
 `InferShape` are kept from 239, with its null-prototype defect fixed. The log says `entered` where the door says
-`entered`: its kind is `'setup'` today in `contract/`, both kernels and `conformance/log.ts`.
+`entered`: its kind is `'setup'` today in `contract/` and both kernels, and is asserted in `conformance/path.ts` and
+read in `checks/graph/inspect-graph.test.mts`.
 
 **Not in scope.** `state.of`, the aliases of 239, a second builder. A hold's `update` or `use` (row 11).
 
@@ -359,7 +366,8 @@ what `acquire` is given.
 Type tests for `defineNet` cover a wrong peer name and a wrong ask.
 
 **Decided.** Pull request 238's hold with a function entry is taken: it is the short form `effect` becomes, as the
-RFC's table for 238 says. It is the same hold with `release` left out, not a second form.
+RFC's table for 238 says. It is the same hold, not a second form: the contract's `Hold` still requires `release`, and
+the door gives it one that calls what `acquire` returned. That is where `flow-runs.ts`'s cleanup runs.
 
 ## 8. The ledger of forms
 
@@ -385,11 +393,12 @@ door's definition type on a copy: the check fails.
 
 **Decided.**
 
-- **`run` and a `load` with no `from` share a cell and both stay.** Their rows say how they differ: a `run`
-  reports to its state's handlers as it goes and when it is done, and fills no field; a load fills the field it
-  is named for and reports to no handler.
-- **`exit` and `invariants` get exemplars**, each transcribing a real use in apack at `1b6afd4107` and naming it.
-  A form with no real use there is removed in this row, which is what the check is for.
+- **`run` and a `load` with no `from` share a cell and both stay.** Their rows say how they differ, as the contract
+  has it (`Run`, `Loads`): a `run` is launched once, when its state is entered, and may leave out its `done`; a load
+  is launched again when what it is given changes, when a handler reloads it, and on its interval where it has one.
+- **`follows`, `exit` and `invariants` get exemplars**, each transcribing a real use in apack at `1b6afd4107` and
+  naming it. A form with no real use there is removed in this row, from every layer it is in, which is what the
+  check is for.
 
 ## 9. The binding, a field at a time
 
@@ -435,9 +444,11 @@ is not cleaned up when a root stops. Changing the draft before the model of it e
 100 and 100,000 untouched objects. A program that starts a child beside many others covers `both`, which A.4
 does not reach.
 
+**Decided.** The check bounds noise by comparing a ratio and never a time with a fixed number: at the two sizes
+Verify names for each program, the cost at the larger is less than three times the cost at the smaller.
+
 **Unsure.** The host's queues and the watermark's scan were not measured. Measure them and report; change them only if
-the measurement says so. The check bounds noise by comparing a ratio: the cost at two sizes, one ten times the other,
-must differ by less than a set factor. It never compares a time with a fixed number.
+the measurement says so.
 
 ## 11. What is held, finished: design only
 
@@ -522,8 +533,9 @@ fakes for what is outside, and is run under every ordering, or under as many as 
 
 - That `@apackdev/orderings` drives a system built by the runtime as it drives the bare host. It was read in
   `sim/`, `models/world.ts` and the library's types, and not run. Prove it with the first case before the rest.
-- The shape of what a test hands `explore`. The design note states it, and the note is reviewed before code.
-- Equivalent orderings are not folded in this row. `reduced` is `false` in every result, and says so.
+
+**Decided.** The design note states the shape of what a test hands `explore`, and is reviewed before code.
+Equivalent orderings are not folded in this row: `reduced` is `false` in every result.
 
 ## 14. The router binding
 
@@ -547,8 +559,9 @@ row 9: `useRouteSync`, its cases, its type tests, the export and the smoke test'
 
 **Verify.** The cases of pull request 246 pass, with each one that had to change listed and why. A new case for a
 commit that fails, and one for a host that commits later. A case shows what `bound.state.value !== beforeValue`
-sees once fields are tracked apart. Its use is shown by an exemplar, `exemplars/routed.ts`, a list and a detail
-view whose route follows the state. No application is needed for this row.
+sees once fields are tracked apart. Its use is shown by those cases, which mount a component under a
+router. `exemplars/` sees only the contract, the door and `conformance/`, so there is no exemplar of it. No
+application is needed for this row.
 
 ## 15. The gate is checked on a store that syncs later
 
@@ -566,9 +579,9 @@ repository. This package depends on no engine, so nothing here runs elmdb.
   what it wrote is kept only once a sync has run. That is apack's wiring today, simulated.
 - A check that runs a host on that store with a crash between a commit and its sync, and between two handlers of
   one step.
-- The cases a store must pass, shipped in `package/testing.ts`. They take a store and a way to crash it. Here
-  they run on `sim/`'s store and on `checks/real/sqlite-store.mjs`. One case: what a store calls durable never
-  goes back.
+- The cases a store must pass, shipped in `package/testing.ts`. They take a store and, for the cases that need one, a
+  way to crash it. Here they all run on `sim/`'s store, and the ones that need no crash run on
+  `checks/real/sqlite-store.mjs` too. One case: what a store calls durable never goes back.
 
 **Not in scope.** Turning the gate on (row 16). Any change to apack. A store over elmdb: apack runs the kit's
 cases on its own adapter when it moves.
@@ -607,7 +620,7 @@ defect naming the bound, and past the hard one the gate closes.
 **Scope.**
 
 - The store's port says what the store is: it has a watermark, it is durable when it returns, or it is volatile.
-  The testing kit ships a volatile store in one line.
+  A volatile one is written `system({ volatile: transact })`.
 - A store with a watermark keeps telling the host as it does today, through the watcher in `host/index.ts`:
   `durable(upTo)` and `lost(durable, why)`. It gains one member, which the host calls to ask that a commit be
   made durable.
@@ -642,7 +655,7 @@ defect naming the bound, and past the hard one the gate closes.
 - A store that loses its tail at a recovery and numbers the next commit in a new epoch lets nothing of the lost
   step leave, and the gate hears `lost`. This is a case in the kit, added here.
 - Under any schedule of syncs, the outputs are the sequence a store durable on return gives.
-- No test or exemplar that uses the `transact` shortcut today is longer after this change.
+- No test or exemplar that uses the `transact` shortcut today gains a line by this change.
 
 **Pitfalls.**
 
@@ -675,11 +688,12 @@ watermark across an epoch on the number, in `sim/`'s store, which the kit's case
   | Time since a sync was asked for | 1,000 ms | 30,000 ms |
   | Held steps | 1,024 | 16,384 |
 
-  A long turn asks for a sync after 64 steps. Past a soft bound an ask from outside ends `unavailable`, and a
-  `send` from outside rejects, each naming the bound. The values are the owner's to change once row 16's
-  readings exist.
-- **The shortcut is `volatile(transact)`.** `system({ transact })` no longer compiles, and its error names
-  `volatile`. The kit's one-line store is the same function.
+  A long turn asks for a sync after 64 steps. Past a soft bound an ask from outside ends `unavailable`,
+  naming the bound. A `send` is still taken, and counts towards the hard count. The values are the owner's to
+  change once the reading on apack's store exists.
+- **The option is renamed: `system({ volatile: transact })`.** Row 1 keeps `transact`, and this row renames it in
+  `runtime/` and `package/`, with every test and exemplar. `system({ transact })` no longer compiles. Nothing new
+  is exported, and a store with a watermark is still given as `store`.
 - **The epoch rule is the store's**, held by the kit's case. The host's port is given no epoch.
 
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
