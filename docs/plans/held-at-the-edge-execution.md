@@ -228,11 +228,15 @@ one `console.warn` call: what was being called, then the error. The `Defect` typ
 
 RFC 5.3, decisions 3 and 4. Appendix A.6, A.11, and A.2 (the `Map` row).
 
-**Scope.** A value kept by the kernel is plain data: nothing, a truth, a number, text, a list, and an object of
-these. A `Map`, a `Set`, a `Date`, bytes, an `Error`, a function, an instance of a class and a cycle are refused,
-in a state's data, an event, an ask's args and an answer. The types refuse where a type says, and a defect that
-names the path refuses where it does not. The host makes what work threw plain, `{ name, message, stack? }`,
-before the kernel keeps it.
+**Scope.** A value kept by the kernel is plain data: nothing, a truth, a number, text, a list, and an object of these.
+A `Map`, a `Set`, a `Date`, bytes, an `Error`, a function, an instance of a class and a cycle are refused, in a
+state's data, an event, an ask's args and an answer. The types refuse where a type says, and a defect that names the
+path refuses where it does not. The host makes whatever work threw plain before the kernel keeps it: an `Error`
+becomes `{ name, message, stack? }` with its `code` where that is text or a number and its `cause` made plain the same
+way, a plain value with no cycle is kept, and anything else becomes `{ name: 'Thrown', message }`. `door/read.ts`
+stops leaving a set, a map, a date, a pattern, a promise and an error alone (`Kept`), the assertions in
+`type-tests/read.ts` that `data.byName.set(...)` and `data.when.setTime(0)` compile turn round, and a list inside an
+object is typed read-only (`Inside`).
 
 **Not in scope.** `ReadonlyMap`, a draft that copies a `Map`, an `opaque()` wrapper: none is built. The draft's
 cost (row 10). Anything in apack: the rule is on for this package here, and for apack only later, once the three
@@ -242,7 +246,8 @@ items of RFC 5.3 are done (decision 3, taken in two stages).
 
 - The pass that freezes is the pass that refuses. There is no second walk, and a value already frozen by the
   kernel is not walked again. The costs in `core/README.md` still hold.
-- A value reached twice is allowed and stays shared. Only a value that holds itself is refused.
+- A value reached twice is allowed, as a value: the two places hold the same frozen object. Only a value that
+  holds itself is refused. What an edit through one place does is row 10's.
 - A refused value means the step is not kept: same outcome as a handler that throws.
 - The reference and `core/` refuse the same values with the same path. A conformance case holds it for both.
 - A piece of work that throws an `Error` is still an ordinary failed outcome, never a defect.
@@ -301,6 +306,9 @@ the builder and say in one line why.
 
 RFC 6.1, decision 1. The largest row. Read 6.1 whole before starting, including its census table.
 
+**Also in scope.** A two-phase answer's `done` is handed what `prepare` gave, as `scope.input`, from the entry
+this row adds it to. A type test shows it typed as `prepare`'s result.
+
 **Scope.** `awaits` leaves the contract, both kernels, the door, the graph analyser, `conformance/` (`awaits.ts`) and
 the type tests. `onExit` leaves the contract, and with it its cases in `conformance/` (`step.ts`, `kept.ts`,
 `unbound.ts`, `exits.ts`, `handlers.ts`) and `type-tests/` (`scope.ts`, `forms.ts`). `forward` stays, kept as data:
@@ -349,8 +357,9 @@ RFC 6.3, decision 5, and what is kept of pull requests 237 and 239.
 
 **Scope.** `effect` is removed, from the door and from the analyser that reads it (`graph/tables.ts`,
 `graph/analyse.ts`, and their cases under `checks/graph/`). `flow-runs.ts`, the one exemplar that uses it, becomes a
-hold. A net is declared once and gives the constructor (`defineNet`), and `stateIn` is removed. `given<T>()` and
-`InferShape` are kept from 239, with its null-prototype defect fixed. The log says `entered` where the door says
+hold. A net is declared once and gives the constructor (`defineNet`), and `stateIn` is removed. `givenOf<T>()` and
+`InferShape` are kept from 239 at its head `49f27af`, where `givenOf` gives the contract's own symbol. Do not bring
+back its earlier draft's second marker or the pass that normalised it. The log says `entered` where the door says
 `entered`: its kind is `'setup'` today in `contract/` and both kernels, and is asserted in `conformance/path.ts` and
 read in `checks/graph/inspect-graph.test.mts`.
 
@@ -433,8 +442,13 @@ listed; a nested edit by draft costs what it touched.
 
 - Each measurement grows what the update does not touch and holds the update fixed, and fails on the shape of the
   growth, not on a time. It counts operations or compares two sizes on the same run.
+- **An edit through one place of a value reached twice changes that place alone** (decision 4). Today's draft
+  changes both (`door/draft.ts`, "preserving shared references"). This row changes that, with the case that
+  asserted the old meaning turned round and the claim reworded. Without it, finishing from the paths written is
+  wrong: `{ a: { ref: shared }, b: { ref: shared } }` with `draft.a.ref.n = 1` leaves `b.ref` as it was, which
+  is now what is meant.
 - The draft agrees with a plain model of what a draft means, on values drawn from a seed, including a value
-  reached twice.
+  reached twice. The model is a deep copy, the edit, and a freeze: it shares nothing.
 - The reference is not changed for speed.
 
 **Pitfalls.** A check that compares against a recorded duration: it will fail on a busy machine. An index that
@@ -457,7 +471,9 @@ RFC 6.4.
 **Scope.** A design note under `docs/`, holding `exemplars/open-files.ts` written against it as a block of code in the
 note. The exemplar on the tree is not changed, because it must compile. No code in the layers. It answers: how
 `update` is ordered and cancelled, what `use` gives and when it rejects, when `release` runs while something still
-borrows the value, and what each looks like in the configuration (the value itself never is).
+borrows the value, how a borrow says when it ends (`use(name, (held) => ...)` against a bare `await use(name)`), what
+happens to a borrower blocked on a call that only `release` unblocks, and what each looks like in the configuration
+(the value itself never is).
 
 **Why design only.** The semantics in 6.4 are pull request 242's and nothing holds them yet. The RFC lists them
 as not written against an exemplar. Implementing them before they are reviewed would be guessing.
@@ -653,7 +669,8 @@ defect naming the bound, and past the hard one the gate closes.
   number; N steps arriving during one sync, at most 2; a write with no output, 0 until an output, quiescence or
   `stop`.
 - A store that loses its tail at a recovery and numbers the next commit in a new epoch lets nothing of the lost
-  step leave, and the gate hears `lost`. This is a case in the kit, added here.
+  step leave, and the gate hears `lost`. It also runs no step after the loss: the store tells `lost` before a step
+  that would be written on top of the lost one. This is a case in the kit, added here.
 - Under any schedule of syncs, the outputs are the sequence a store durable on return gives.
 - No test or exemplar that uses the `transact` shortcut today gains a line by this change.
 
@@ -723,10 +740,15 @@ place.
   it in the installed type definitions before writing against it. On `feat/elmdb-v3` it is `Promise<'durable' |
   'lost'>`, and it is to become `{ state: 'durable', durableSeq }` or `{ state: 'lost' }`. When it carries
   `durableSeq`, take that number: it is of the asked sequence's epoch.
-- **The watermark never crosses an epoch on a number alone.** A sequence is `epoch * 2**32 + place`. The adapter
-  keeps the last sequence it committed. When a commit returns one of a later epoch (`Math.floor(seq / 2**32)`
-  differs), it waits on the last sequence of the earlier epoch before it reports any watermark of the later one.
-  `durable`: all it committed in that epoch is durable. `lost`: the gate hears `lost`.
+- **No step is written on top of one that may be lost.** A sequence is `epoch * 2**32 + place`
+  (`Math.floor(seq / 2**32)` is the epoch). The adapter keeps the last sequence it committed and the highest it
+  has told durable. At the start of a step, inside the transaction and before a handler runs, it reads the
+  engine's epoch. Where that is later than its last commit's and that commit was not told durable, it writes
+  nothing, ends the step `aborted`, and tells `lost`. Looking only when the commit comes back is too late: the
+  step has run on a configuration that holds what the lost step did. Where the last commit was told durable, the
+  step goes on, and the watermark is then told only numbers of the new epoch.
+- How the epoch is read inside a transaction was not read in version 3's types. If there is no such read, ask
+  elmdb for one before writing this.
 - The adapter keeps the highest number it has reported. Where it uses the read that does not sync
   (`admin.durable`), a `not_yet` for a number at or below that is not a loss. hardwood's author reports that the
   commit is on disk, and names `crates/kernel/tests/epochs.rs` in `spankyed/hardwood`. Read that test first. A

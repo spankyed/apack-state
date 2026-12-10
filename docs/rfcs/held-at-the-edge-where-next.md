@@ -301,17 +301,26 @@ what "held at ring 0" means.
 ### 5.3. Data is values
 
 The promise an author hears is: a snapshot never changes, and a handler that fails leaves nothing. It should be true
-of every line that compiles without a cast. A value is plain data and nothing else
-([decision 3](#12-what-was-decided)), and a value may be reached twice and may not hold itself (decision 4).
+of every line that compiles without a cast. A value is plain data and nothing else ([decision
+3](#12-what-was-decided)), and a value may be reached twice, as the same value and not as one cell, and may not hold
+itself (decision 4).
 
 - **A `Map`, a `Set`, a `Date`, bytes, an `Error`, a function, an instance of a class and a cycle are refused** in
   a state's data, an event, an ask and an answer, as a getter is today: by the types where the type says, and as a
   defect that names the path where it does not. The step is not kept. The pass that freezes is the pass that
   refuses.
-- **`Read` and the draft stay as they are.** There is no map to make read-only and none to copy.
+- **The draft stays as it is, and `Read` loses what it leaves alone.** `door/read.ts` leaves a set, a map, a
+  date, a pattern, a promise and an error as they were declared (`Kept`), and `type-tests/read.ts` asserts that
+  `data.byName.set(...)` and `data.when.setTime(0)` compile. Those kinds go from `Kept` and those assertions
+  turn round. One hole is left and named: a list inside an object is typed writable (`Inside`), so
+  `data.nested.items.push(1)` compiles and throws when it runs. It is closed in the same change, so that the
+  promise above is true of every line that compiles.
 - **The host makes what work threw plain before the kernel keeps it.** A work failure carries the thrown value
-  (`WorkFailure.error`, `contract/index.ts`), and the walk found an `Error` there. It becomes
-  `{ name, message, stack? }`. Without this every piece of work that throws is refused.
+  (`WorkFailure.error`, `contract/index.ts`), and the walk found an `Error` there. Every
+  thrown value is made plain, not only an `Error`. An `Error` becomes `{ name, message, stack? }` with its `code`
+  where that is text or a number, and its `cause` made plain the same way. A plain value with no cycle is kept.
+  Anything else becomes `{ name: 'Thrown', message }`, the message being the value as text. Without this every
+  piece of work that throws is refused, and apack's `done` handlers that read `code` would lose it.
 - **The draft that changes a `Map` and publishes nothing**
   ([appendix A.11](#a11-a-draft-that-changes-a-map-and-publishes-nothing)) is kept as the case that proves the refusal.
 
@@ -379,9 +388,12 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   process that lives through it: a sync fails, and the next write recovers the session first. Steps commit at
   places 11 and 12 of epoch 1, the recovery keeps 11 and loses 12, and the next step is the first of epoch 2 and
   is durable. A watermark raised to it on the number alone releases the step that was lost, because the gate
-  compares the two as numbers (`step.commit > durable`, `core/gate.ts`). So when a commit comes back in a later
-  epoch, the adapter first waits on the last sequence it committed in the earlier one. `durable` means all it
-  committed there is durable. `lost` closes the gate. The watermark never crosses an epoch on a number alone.
+  compares the two as numbers (`step.commit > durable`, `core/gate.ts`). The watermark never crosses an epoch
+  on a number alone. And waiting until that next commit comes back is too late: the step ran on a configuration in
+  memory that still holds what the lost step did, and has written rows that follow from it. So the adapter looks
+  before a step writes. At the start of a step it reads the engine's epoch. Where that is later than the epoch of
+  its last commit, and that commit was not yet told durable, it writes nothing, ends the step `aborted`, and
+  tells `lost`. Where the last commit was told durable, nothing was at risk and the step goes on.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The first
   tier refuses new asks from outside, and a `send` is still taken and counts towards the second. The second closes the
   gate.
@@ -518,7 +530,9 @@ And one thing that is missing, not extra: **what a piece of work was given is no
 for `run` and `write`, the entry of work in flight holds the ask's args or nothing, and the value the work was
 launched with is only in the `launch` output. A read keeps its args and a call keeps what it was called with. So
 "reconciling launches again what was in flight" has nothing to launch three of the five kinds with. It costs one
-field, and it goes in with the change that removes `awaits`.
+field, and it goes in with the change that removes `awaits`. A two-phase answer's `done` is handed it as
+`scope.input`, as a call's is: what `prepare` gave is then there when the work fails, and need not be carried
+through the work's result.
 
 #### What becomes of `awaits`
 
@@ -725,6 +739,9 @@ Design's Open section has two questions that every real resource asks, and apack
 - A handler of a step is handed no `use`, so undoing a step never means undoing a call on a handle.
 - When the state is left, the work's signal aborts, and `release` runs once what borrowed the value has let go. A
   borrower that does not let go is a defect.
+- Two things the design has to settle, found by a review. A bare `await use(name)` does not say when the borrow
+  ends, short of the work settling, where `use(name, (held) => ...)` does. And a borrower blocked on a call that
+  only `release` unblocks, as a read on a handle that closing ends, waits for ever if `release` waits for it.
 
 Neither is built in the first three steps of section 13. They are written against `open-files.ts` first, and they are
 answered before apack moves. Until then an author's way through is a handle in a table beside the module, which is
@@ -814,8 +831,9 @@ tests, for each pull request, and a bound on the declaration is tried before `Ar
 
 Two cautions.
 
-- **The draft walks everything for a reason:** a value reached twice has to come out right. A cycle is refused
-  ([decision 4](#12-what-was-decided)), so the draft finishes from the paths it wrote. It must agree, on values
+- **The draft walks everything for a reason:** today a value reached twice is one cell, and an edit through one
+  place has to show in the other. [Decision 4](#12-what-was-decided) refuses a cycle and makes that edit change
+  one place alone, so the draft finishes from the paths it wrote. It must agree, on values
   drawn from a seed, with a plain model of what a draft means, and it follows the pull request that makes values
   plain.
 - **The reference and the cases stay as they are.** They are what makes it safe to change how anything here is
@@ -950,7 +968,7 @@ worth reading, and it is section 8's first item.
 | 236 | Replay after a write conflict | Not now. Its subject comes back as the `aborted` outcome of [section 5.1](#51-a-commit-ends-one-of-three-ways), where `rollback` is not optional because a definite abort is the precondition |
 | 237 | `defineNet` | Yes, with `stateIn` removed in the same change |
 | 238 | One `work` key, shorthand holds, key-less answers | Key-less answers, replacing the named form, and the hold with a function entry that `effect` becomes. Not the `work` key: [section 6.2](#62-work-has-one-shape-and-several-contracts) |
-| 239 | `given<T>()`, `InferShape`, `state.of`, aliases | `given<T>()` and `InferShape`, with the null-prototype defect fixed. No aliases, no second builder |
+| 239 | `givenOf<T>()`, `InferShape`, `state.of`, aliases | `givenOf<T>()` and `InferShape`, as at its head `49f27af`: `givenOf` gives the contract's own symbol, so there is no second marker to normalise and the null-prototype defect of its earlier draft is gone. No aliases, no second builder |
 | 240 | The handoff document | Closed. It describes 236 to 239 as the stack being built, and this document cuts them to replacements. The execution plan is the handoff |
 
 Two that are merged, which reviews of this document asked about:
@@ -982,8 +1000,13 @@ agents of one lineage.
    the second step of section 13, which costs apack nothing while it installs `legacy`. It is on for apack only once
    the three items of [section 5.3](#53-data-is-values) are done and each date and set that changes is shown to
    make no use of it worse. That second stage is where the decision may be looked at again, with the evidence.
-4. **State data may not hold itself.** A value may be reached twice, and a cycle is refused. It buys a draft that
-   costs what it touches.
+4. **State data may not hold itself, and a value reached twice is a value, not a cell.** A cycle is refused. An
+   object may sit in two places, and an edit through one of them changes that place alone. That is what the
+   data is after it has crossed the wire or been read back from rows, where nothing is shared, so it is the only
+   meaning that survives a restart. It changes what the draft does today, which is to change both places
+   (`door/draft.ts`). Refusing a cycle alone would not do: what is left is a graph with shared nodes, and a
+   draft that finishes from the paths it wrote would leave the other place stale. Together they buy a draft
+   that costs what it touches.
 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
    `follows`, `exit` and `invariants` are owed.
 6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
