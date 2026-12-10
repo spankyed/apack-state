@@ -506,69 +506,80 @@ that reading, each as a claim with a model first.
 
 ### 5.6. The contract in one place
 
-Sections 5.1 to 5.5 say each of these where it arises. An outside review asked for them side by side, and
-writing them so found four things that were said nowhere. What is in the tables was read in the source and in
-existing cases, and not run for this section.
+Sections 5.1 to 5.5 say each of these where it arises. An outside review asked for them side by side. What is in
+the tables was read in the source and in existing cases, and checked by a second reader against the source. It
+was not run for this section.
 
 **A step passes four points, and they are not one.** It is *evaluated*: the kernel gives a new configuration
 and a list of outputs. It is *committed*: the store has taken its rows. It is *durable*: the store says the
 commit will survive. It is *published*: its outputs have left, a snapshot among them. The next step is
 evaluated on the configuration of the last one committed. A reader sees the configuration of the last one
-published. On a store with a watermark the two differ for as long as a sync takes.
+published. On a store with a watermark the two differ for as long as a sync takes. On a store with none,
+nothing is held and nothing is said to be durable.
 
-**How a step fails, five ways.**
+**How a step ends other than well, seven ways.**
 
 | | What is kept | What the caller learns | The system | Still owed |
 |---|---|---|---|---|
 | A handler refuses or throws | That handler's changes are undone. The rest of the step stands | An ask ends as the refusal, or `failed`. A throw is a defect. A `send` resolves | Goes on | Nothing |
-| The commit ends `aborted` | Nothing of the step. The rows are the last step's | `send` rejects with `kind: 'aborted'`. Open asks end `unconfirmed` | Closed | What it held outside is released and its work aborted |
-| The commit ends `unknown` | Not known. The commit is finished: it will not land later. Whether it landed has to be read from the rows | `send` rejects with `kind: 'unknown'`. Open asks end `unconfirmed` | Closed | The same |
-| The store says `lost` | What it had told durable. Committed steps above that are gone | Asks of the lost steps end `lost`. One defect says rows were lost | Closed | The same |
+| The step reaches its budget | What it did up to there. What was still queued is dropped | One defect. The step is `halted`. A `send` resolves | Goes on | Reconciling may be unfinished, and a later step goes on with it |
+| The commit ends `aborted` | Nothing of the step. The rows are the last step's | Its `send` rejects with `kind: 'aborted'`. Every open ask ends `unconfirmed` | Closed | What it held outside is released and its work aborted |
+| The commit ends `unknown` | Not known. The commit is finished: it will not land later. Whether it landed has to be read from the rows | Its `send` rejects with `kind: 'unknown'`. Every open ask ends `unconfirmed` | Closed | The same |
+| The step committed, and the gate closed as a stop before it was durable | The rows, if the store kept them. Its outputs never leave | Its `send` resolves. Its asks end `unconfirmed` | Closed | The same |
+| The store says `lost` | What it had told durable. Committed steps above that are gone | Every open ask ends `lost`, one whose own step left long before among them. A `send` whose step was held resolves, and one whose own step ended `lost` rejects with `kind: 'lost'`. One defect says rows were lost | Closed | The same |
 | Something outside fails after the step was published | Everything. The step is not undone | Nothing through the step. A sink or a peer that throws is told to `onFault` | Goes on | Nothing |
 
 `unconfirmed` does not say the operation did not happen, after `unknown` or after a stop. It says nobody
 confirmed it. A caller that must know reads the rows.
 
-**What each signal a program can await establishes.**
+**What each signal a program can await establishes.** Less than it looks, in two places.
 
 | | When it settles | What that establishes | What it does not |
 |---|---|---|---|
-| `start` returns | At once | The handle exists, and `taken` says whether the store took the step | That the state is entered for a reader, or durable |
-| `send` resolves | Its step is published | The step was committed and durable, and what it sent has left | That a handler did what was meant. An event has no outcome, and a handler that threw still lets it resolve |
-| `ask` resolves | Its answer is published, or it was ended | The outcome, as a value: the answer, a refusal, or one of `failed`, `abandoned`, `unconfirmed`, `unavailable`, `lost` | Past a success, nothing more than the answer says |
-| `stop`, and a drain | Nothing it left is still owed | Its work has settled or was dropped and has settled, and every `release` it owed has settled | That what was released is gone outside. A `release` that resolved says only that it resolved |
+| `start` returns | At once | A handle, which names a place | That anything was started there, kept, or durable. A start the kernel refused returns a handle too |
+| `send` resolves | Its step left the gate or was dropped by it; or the step changed nothing; or the system was closed, then or already; or the address never was | The input was dealt with and nothing more will come of it. It rejects only where its own step's commit failed | That the step was kept or is durable, or that a handler did what was meant. An event has no outcome. A caller that needs one asks |
+| `ask` resolves | Its answer is published, or it was ended | The outcome, as a value: the answer, a refusal, or one of `failed`, `abandoned`, `unavailable`, `gone`, `unconfirmed`, `lost`. A success was durable before it left, on a store with a watermark | Past a success, nothing more than the answer says |
+| `stop`, and a drain, on an open system | Nothing it left is still owed | Its work has settled, or was dropped and has settled, and each `release` it owed has settled | That what was released is gone outside. A `release` that resolved says only that it resolved |
+| `stop`, and a drain, as the system closes or once it has | At once | Nothing | That releases have settled: they have only been started. `settled()` is what waits for them |
 | A `release` | The function returned, or its promise settled | It was called, once | That the resource was closed |
 
-**Found by writing it down, and decided here.**
+**Found by writing it down.**
 
-- **A diagnostic does not wait for the disk.** The gate holds every output of a step until the step is durable,
-  a `defect` and a `trace` among them (`core/gate.ts`, `host/index.ts`). So during a slow sync a defect is silent
-  exactly when its author needs it. A defect and a trace leave as the step is committed. They are about the
-  program, not about its data, and one about a step that is later lost has misled nobody. Everything else waits:
-  a snapshot, an answer, a launch, a message to a peer, a timer, an abort, a release.
-- **Settling and cleanup do not depend on the gate being open.** When the gate closes, by a stop or a loss,
-  the steps it held are dropped and their launches, releases and aborts never leave. What the system held
-  outside is then let go by the host's own closing, not by those outputs: every ask ends, work is aborted, each
-  hold is released. That is a case today on SQLite (`checks/real/system.test.mjs`). It is named here so that
-  no later change makes cleanup wait on a gate that will never open.
-- **An input from a reader that is behind is not a defect.** A reader sees the last step published. The owner
-  it shows may have left in a step committed and not yet durable. An event sent to it then is the ordinary
-  race of a click against a close. It ends with a trace and no defect, and an ask of it ends `unavailable`. It
-  is never taken by a later owner at the same address. An event to an address that never was stays a defect,
-  as today: telling the two apart is what the plan's row 16 has to show the kernel can do.
+- **`send` resolving says less than section 5.4 let a reader think.** "It settles when the step has left" is
+  true and is one of five ways it settles. Nothing in the package tells an event's sender that its step was
+  kept. That is the design, an event has no outcome, and the manual's first paragraph has to say it in these
+  words. The import of row 0a asks for that reason.
+- **A diagnostic waits for the disk too.** The gate holds every output of a step until the step is durable, a
+  `defect` and a `trace` among them, and the claims say so: "nothing of a step leaves". So during a slow sync a
+  handler's defect is silent. That is kept. Letting diagnostics go early would mean rewording the gate's two
+  claims and the prefix check for a sync that takes about 3 ms when it works. When it does not work, the soft
+  bound is what speaks: asks from outside end `unavailable`, naming the bound.
+- **Closing does not wait on the gate.** When the gate closes, by a stop or a loss, the steps it held are
+  dropped and their launches, releases and aborts never leave. What the system held outside is let go by the
+  host's own closing, not by those outputs: every ask ends, work is aborted, each hold's `release` is started.
+  The code does this on both paths. The case on SQLite (`checks/real/system.test.mjs`) covers a close with a
+  held answer, and the plan's row 16 adds a loss and a held launch, release and abort.
+- **An input from a reader that is behind already ends well, with one limit.** A reader sees the last step
+  published. The owner it shows may have left in a step committed and not yet durable. An event sent to it is
+  the ordinary race of a click against a close. The runtime tells an address that never was, which it reports
+  as a defect, from one whose state has left, which it passes on, and it decides on the committed
+  configuration. The kernel then gives an `ignored` trace and no defect, and an ask ends `unavailable`. The
+  limit: a handle names a place and not an incarnation, by design. Where the place has been started again, an
+  event addressed to it is handled by whoever is there now. An application for which that is wrong carries a
+  revision in the event and compares it, as row 0a's import does.
 - **`unknown` is finished.** A store that ends a step `unknown` has stopped trying. The rows either have the
   step or never will. A store whose commit could still land after it answered would break this, and is not a
-  store this package can run on: it is an assumption on the adapter, stated in the plan.
+  store this package can run on: it is an assumption on every store, stated in the plan.
 
-**What makes a step the same step twice.** A step is a function of four things: the configuration, the input,
-the time it is given as `now`, and the definitions. Identifiers come from counters in the configuration. The
-kernel reads no clock and no random number, and the linter holds its layers to that (`tools/layers.mjs`,
-`pure`). Two things are assumed and not enforced. A handler is the application's, and nothing here stops it
-reading a clock, a random number or a variable outside its state. And a handler may read the database inside
-the step's unit, which is an observation the input does not carry: run again against other rows, the step is
-another step. Work is outside all of this by design. It does I/O, and only its outcome, as an input, is part of
+**What makes a step the same step twice.** A step is a function of two things: the configuration and the
+input. The input carries the time, as `now`. The definitions arrive in a `start` input and live in the
+configuration. Identifiers come from counters in the configuration. The kernel reads no clock and no random
+number, and the linter holds its layers to that (`tools/layers.mjs`, `pure`). One thing is assumed and not
+enforced: a handler is the application's, and nothing here stops it reading a clock, a random number, or
+whatever it closed over. The package hands a handler no database, so rows a handler reads are among what it
+closed over. Work is outside all of this by design. It does I/O, and only its outcome, as an input, is part of
 a step. Exploring every order ([section 8](#8-the-dividend)) is sound to the extent the handlers explored keep
-to the first assumption, and it controls the second by running on the simulated store.
+to that assumption, and where they read rows, to the extent those rows are the simulated store's.
 
 ## 6. Milestone 2: one way
 
@@ -615,7 +626,7 @@ rewrite added `then`, which is one. The real rule was never that an event must n
 read without running it.** `then` keeps the first two parts and weakens the third.
 
 The other choice was that the configuration may hold functions: `awaits` stays, and a chain of them is the cheap
-way to write a sequence. It was the easier week, and it closes the part of this project nobody else has.
+way to write a sequence. It was the easier week, and it closes the part of this project that is its own.
 
 #### What the decision finds
 
@@ -920,8 +931,9 @@ already promises.
 
 Done when each row below is a claim with a measurement in the check that grows what the update does not touch and
 fails when the cost grows with it. Some cost cannot be avoided and is not claimed away: the size of the input, the
-paths and containers changed, the readers and subscribers of what changed, the rows written, and what is held or
-launched by the step. The claim is about the rest: a state that stopped, a root that is unrelated, data kept and not
+paths and containers changed, the readers of what changed, the rows written, and what is held or
+launched by the step. Every subscriber is called on every step that changed anything, today, and no row below
+owes otherwise. The claim is about the rest: a state that stopped, a root that is unrelated, data kept and not
 touched.
 
 | Today | Measured | Owed | How |
@@ -958,7 +970,7 @@ Two cautions.
 
 ## 8. The dividend
 
-What follows is only possible because a step is a function, and is where this stops being a better state library.
+What follows is cheap because a step is a function, and is where this stops being a better state library.
 None of it is started before the first step of milestone 1, the store running the step, is merged.
 
 1. **An application's tests run under every ordering.** The simulated host already does this for the kernel's own
@@ -1059,7 +1071,7 @@ a precedent. The combination, with an implementation that can be run under every
 | | Claim | Refuted by |
 |---|---|---|
 | H1 | Every guarantee of the paper's table 3 holds at the package's edge under every fault its ports can produce | One program like those in appendix A |
-| H2 | An update costs what it changes | A measurement that grows with what it does not touch |
+| H2 | An update costs what it changes and who depends on it, and nothing for what it does not touch | A measurement that grows with what it does not touch |
 | H3 | Written to the same observable behaviour, the workspace needs fewer coordination duties in application code than a statechart and actor version | A classified count, reviewed by someone expert in the other library |
 | H4 | Because a step is a function, the workspace can be explored under every ordering with no control of a scheduler, and that finds defects the other version has. A tool such as Coyote may find them too, with that control: the comparison is of what each needs, not of what is possible | The other version explored as fully, or no defect found |
 | H5 | A developer new to both finds and fixes a lifetime defect faster here | A counterbalanced study |
@@ -1230,6 +1242,8 @@ which already hold an acquire that lands after its state was left.
 
 **Not verified:**
 
+- that P and Coyote explore by controlling the scheduler under a program, which is said in the summary and in
+  H4 from what is generally reported of them: neither was read;
 - elmdb's `holds` option is agreed and not built, and that elmdb opens a unit only after a failed session is
   recovered is its author's statement;
 - every precedent in section 9 but the last is from memory, and the last could not be confirmed;
