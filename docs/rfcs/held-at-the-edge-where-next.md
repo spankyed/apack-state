@@ -614,10 +614,14 @@ the number, and no input can name it.
 - **A reader is told the run beside the snapshot.** The kernel gains a reader for it, as it has `read`. It is not a
   field of `Value`: a handler does not see it, and no case that compares a snapshot changes.
 - **The binding names it, and nobody writes anything.** `Bound.send` names the run last shown at its address, and goes
-  on naming it while the component is shown nothing there. It sends by place only where it was never shown a run.
-- **A handle names a place, as it does today** (`handle.is-an-address`). `start`, `at` and `child` are not changed. A
-  program that wants one run asks for the one shown now, `system.shown(handle)`, and is given a handle that carries
-  the run, which `send` and `ask` then name.
+  on naming it while the component is shown nothing there. It sends by place only where it was never shown a run. That
+  is the edge of what is promised: a component that mounts while nothing is shown at its address, and sends before it
+  is shown anything, reaches whoever is there.
+- **A handle names a place, as it does today** (`handle.is-an-address`), and `Handle` is not changed. `start`, `at`
+  and `child` give what they give now. A program that wants one run asks for the one shown now,
+  `system.shown(handle)`, and is given something that is not a handle: a `ShownRun`, which `send` and `ask` take and
+  nothing else does. So stopping it, reading it or binding a component to it does not compile, where a handle with a
+  run inside would have stopped or read whoever is there now and said nothing.
 
 **What is left by place, on purpose.** A stop: its input has no run to carry and its waiters are matched by address,
 and nothing has shown a stop reaching the wrong run to be a problem. What a handler tells or raises, which is in the
