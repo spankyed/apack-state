@@ -618,10 +618,9 @@ the number, and no input can name it.
   is the edge of what is promised: a component that mounts while nothing is shown at its address, and sends before it
   is shown anything, reaches whoever is there.
 - **A handle names a place, as it does today** (`handle.is-an-address`), and `Handle` is not changed. `start`, `at`
-  and `child` give what they give now. A program that wants one run asks for the one shown now,
-  `system.shown(handle)`, and is given something that is not a handle: a `ShownRun`, which `send` and `ask` take and
-  nothing else does. So stopping it, reading it or binding a component to it does not compile, where a handle with a
-  run inside would have stopped or read whoever is there now and said nothing.
+  and `child` give what they give now. Naming a run is the binding's, inside the package: nothing a program imports
+  can do it, and `System` is not changed. It is exported when a caller outside the package needs it, and not before:
+  apack has none.
 
 **What is left by place, on purpose.** A stop: its input has no run to carry and its waiters are matched by address,
 and nothing has shown a stop reaching the wrong run to be a problem. What a handler tells or raises, which is in the
@@ -634,7 +633,18 @@ before names nothing true. No restart is built, and one that is has to say what 
 
 **What it does not do.** A run answers "is this the one I was looking at". It does not answer "is it as I saw it". A
 document saved by another window is the same run with other data, and an event that depends on what was seen still
-carries a revision and compares it, as row 0a's import does.
+carries a revision and compares it, as row 0a's import does. That is also the answer for a `send` kept in a closure,
+by a toast's Undo or a dialog: it names the run shown when it is called, not when it was made, and what it mostly
+races is another edit of the same run, which no run number tells apart. An action that must reach what it was made for
+carries what it was made for.
+
+**A binding goes on following its address.** Binding one run for a component's life, with the next run given a new
+component by `:key`, was drafted and turned down on a count of apack at `1b6afd4107`: about 150 uses of `useState`,
+some 70 of them a child of a fixed name, and none whose key moves. A child there is begun again under a panel that
+stays, when a repository, a sign-in or the chat shown changes, and one panel binds as many as seven states
+(`PullRequestPanel.vue`). A component cannot key itself, so each such panel would become a shell and an inner
+component, and would lose what it held on every restart of a child. That makes a real use harder to read, which stops
+it.
 
 **What it costs.** One optional field on two inputs, one reader, and one claim. Nothing that exists changes what it
 means. It is decision 9, and the plan's row 17 builds it.

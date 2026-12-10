@@ -902,13 +902,12 @@ the order is the rule's: the claim, the failing case, `reference/`, then `core/`
   what a peer sends, and what work, a timer or a hold gives are not changed.
 - `Kernel` gains `run(config, address)`, the run of what runs there or `undefined`. `Value` is not changed. The host
   gives it beside `read`, from the configuration a reader is shown.
-- `Handle` is not changed, and `start`, `startFor`, `at` and `child` give what they give today. A new type,
-  `ShownRun<E, A>`, is an address and a run, carrying the events and asks its handle did. `system.shown(handle)` gives
-  one for the run a reader is shown there now, or `undefined` where it is shown nothing. `system.send` and
-  `system.ask` take a `Handle` or a `ShownRun`. Nothing else takes a `ShownRun`: `stop`, `read`, `child`, `drain` and
-  the binding's `useState` refuse it, and a type test holds each.
-- `system.send` and `system.ask` pass a `ShownRun`'s run. The defect for an address no state was ever started at is
-  decided as it is today, by `named`, whether or not a run is named.
+- `Handle` and `System` are not changed, and `start`, `startFor`, `at` and `child` give what they give today. Nothing
+  `package/index.ts` exports can name a run. `package/index.ts` gives `System` as `runtime/` types it, so the run a
+  reader is shown at an address, and a send and an ask that name one, are not members of `System`: `runtime/index.ts`
+  exports them as functions of a system, which `package/vue.ts` imports and `package/index.ts` does not pass on.
+- The defect for an address no state was ever started at is decided as it is today, by `named`, whether or not a run
+  is named.
 - The binding keeps, for each address it reads, the run beside the snapshot, taken at the same moment, in the one box.
   `Bound.send` takes the address and the run from that one box, so that a component whose source moved to another
   address never sends a new address with an old run. It names the run last shown at its address, and goes on naming it
@@ -936,8 +935,7 @@ reworded, and `handle.is-an-address` stays true and held.
 - Through the binding, for a keyed child: it is removed and that is published, it is added again and that is held, and
   the click reaches nothing. This is the case a binding that forgets the run when shown nothing fails.
 - A component never shown a run at its address sends by place.
-- `system.shown` gives `undefined` where nothing is shown, and a `ShownRun` that reaches only that run where one is. A
-  `ShownRun` built by hand for an address nothing was ever started at is the defect it is today.
+- A type test: nothing `package/index.ts` exports takes or gives a run, and `System` has the members it had.
 - A source that moves from one address to another, in the binding: the next send names the new address's run.
 - An event whose `run` is `NaN`, a negative number or text reaches nothing, in both kernels alike.
 - A handle from `start` and one from `at` reach whoever is there, before and after a stop and a start.
