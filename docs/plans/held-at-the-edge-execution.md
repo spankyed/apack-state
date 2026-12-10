@@ -62,7 +62,7 @@ Stop, and report the question with what was found, when:
 | 13 | `explore`, for one system | 2, 6, 12 | `tools/`, a new `explore/`, `package.json` |
 | 14 | The router binding | 9, and 1 to 8 merged | `package/`, `checks/`, `type-tests/` |
 | 15 | The gate is checked on a store that syncs later | 1 | `sim/`, `models/`, `checks/`, `tools/`, `package/testing.ts` |
-| 16 | The host asks for the sync, and a store says what it is | 15 | `host/`, `runtime/`, `sim/`, `models/`, `checks/`, `package/`, `exemplars/`, `type-tests/` |
+| 16 | The host asks for the sync, and a store says what it is | 15 | `host/`, `runtime/`, `sim/`, `models/`, `checks/`, `package/`, `type-tests/` |
 
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
@@ -234,9 +234,13 @@ state's data, an event, an ask's args and an answer. The types refuse where a ty
 path refuses where it does not. The host makes whatever work threw plain before the kernel keeps it: an `Error`
 becomes `{ name, message, stack? }` with its `code` where that is text or a number and its `cause` made plain the same
 way, a plain value with no cycle is kept, and anything else becomes `{ name: 'Thrown', message }`. `door/read.ts`
-stops leaving a set, a map, a date, a pattern, a promise and an error alone (`Kept`), the assertions in
-`type-tests/read.ts` that `data.byName.set(...)` and `data.when.setTime(0)` compile turn round, and a list inside an
-object is typed read-only (`Inside`).
+stops leaving a set, a map, a date, a pattern, a promise and an error alone (`Kept`), and the assertions in
+`type-tests/read.ts` that `data.byName.set(...)` and `data.when.setTime(0)` compile are removed, since no such value
+can be there. Removing a kind from `Kept` does not make the compiler refuse a field typed `Map`, because its methods
+stay callable: see Unsure for the type-level refusal. `Inside` is not changed: a list inside an object stays typed
+writable and throws when it is pushed to, because typing it read-only would refuse the value wherever its declared
+type is asked for (`door/read.ts` says so, and `type-tests/read.ts` `FURTHER_IN` and `takes(owned.open, ...)` hold
+it).
 
 **Not in scope.** `ReadonlyMap`, a draft that copies a `Map`, an `opaque()` wrapper: none is built. The draft's
 cost (row 10). Anything in apack: the rule is on for this package here, and for apack only later, once the three
@@ -267,8 +271,10 @@ items of RFC 5.3 are done (decision 3, taken in two stages).
 - A.6 and A.11 are refused with a defect naming the path. A.2's `Map` row cannot be written.
 - A type test for each refused kind beside one that compiles, with the error read once by removing the mark.
 - A conformance case for each refused kind and for a cycle, and one showing a shared value is kept.
-- The work-error case: a work that throws `new Error('x')` gives a failed outcome whose error is plain.
-- Mutants tried: skip the refusal for nested values; treat a cycle as shared; drop the error normalisation.
+- The work-error cases, each a failed outcome whose error is plain: `new Error('x')`; an error with a `code` that
+  is text, kept; one with a `cause`, made plain the same way; a thrown instance of a class, which becomes
+  `{ name: 'Thrown', message }`; a thrown plain object, kept as it is.
+- Mutants tried: skip the refusal for nested values; treat a cycle as shared; drop the error normalisation; drop `code`.
 
 **Unsure.**
 
@@ -306,14 +312,15 @@ the builder and say in one line why.
 
 RFC 6.1, decision 1. The largest row. Read 6.1 whole before starting, including its census table.
 
-**Also in scope.** A two-phase answer's `done` is handed what `prepare` gave, as `scope.input`, from the entry
-this row adds it to. A type test shows it typed as `prepare`'s result.
-
 **Scope.** `awaits` leaves the contract, both kernels, the door, the graph analyser, `conformance/` (`awaits.ts`) and
 the type tests. `onExit` leaves the contract, and with it its cases in `conformance/` (`step.ts`, `kept.ts`,
 `unbound.ts`, `exits.ts`, `handlers.ts`) and `type-tests/` (`scope.ts`, `forms.ts`). `forward` stays, kept as data:
 where to, the ask's name and its args. What a piece of work was given goes into its entry in the configuration, in the
 same pass that removes the entry's `awaits`.
+
+**Also in scope.** A two-phase answer's `done` is handed what its work was given, as `scope.input`, from the entry
+this row adds it to: what `prepare` gave, or the ask's args where there is no `prepare`. A type test shows it typed
+as `prepare`'s result.
 
 **Must stay true.**
 
@@ -442,13 +449,16 @@ listed; a nested edit by draft costs what it touched.
 
 - Each measurement grows what the update does not touch and holds the update fixed, and fails on the shape of the
   growth, not on a time. It counts operations or compares two sizes on the same run.
-- **An edit through one place of a value reached twice changes that place alone** (decision 4). Today's draft
-  changes both (`door/draft.ts`, "preserving shared references"). This row changes that, with the case that
-  asserted the old meaning turned round and the claim reworded. Without it, finishing from the paths written is
-  wrong: `{ a: { ref: shared }, b: { ref: shared } }` with `draft.a.ref.n = 1` leaves `b.ref` as it was, which
-  is now what is meant.
+- **An edit through one place of a value reached twice changes that place alone** (decision 4). Today's draft changes
+  both (`door/draft.ts`, "preserving shared references"). This row changes that, with the cases that assert the old
+  meaning turned round and the claim reworded. They are in `checks/door/forms.test.mjs`: "what holds a value that
+  changed is changed with it", the cases on shared and cyclic identity, and the fuzz against the canonical oracle over
+  shared and cyclic graphs, whose cyclic half goes with decision 4. Without it, finishing from the paths written is
+  wrong: `{ a: { ref: shared }, b: { ref: shared } }` with `draft.a.ref.n = 1` leaves `b.ref` as it was, which is now
+  what is meant.
 - The draft agrees with a plain model of what a draft means, on values drawn from a seed, including a value
-  reached twice. The model is a deep copy, the edit, and a freeze: it shares nothing.
+  reached twice. The model is a deep copy, the edit, and a freeze, and the two agree by value. That
+  what was not touched is the same object as before is a separate assertion, the claim `door.draft-edits`.
 - The reference is not changed for speed.
 
 **Pitfalls.** A check that compares against a recorded duration: it will fail on a busy machine. An index that
@@ -459,7 +469,8 @@ is not cleaned up when a root stops. Changing the draft before the model of it e
 does not reach.
 
 **Decided.** The check bounds noise by comparing a ratio and never a time with a fixed number: at the two sizes
-Verify names for each program, the cost at the larger is less than three times the cost at the smaller.
+Verify names for A.4 and A.5, and at 100 and 10,000 other children for the program that covers `both`, the cost at
+the larger is less than three times the cost at the smaller.
 
 **Unsure.** The host's queues and the watermark's scan were not measured. Measure them and report; change them only if
 the measurement says so.
@@ -635,8 +646,10 @@ defect naming the bound, and past the hard one the gate closes.
 
 **Scope.**
 
-- The store's port says what the store is: it has a watermark, it is durable when it returns, or it is volatile.
-  A volatile one is written `system({ volatile: transact })`.
+- A store says what it is, one of three. The port's `watermark` (`host/index.ts`) stays: `true` is a store with a
+  watermark, `false` is one that is durable when it returns. The third, volatile, is the runtime's built-in
+  store and nothing else, written `system({ volatile: transact })`. A `system()` given neither a `store` nor
+  `volatile` keeps nothing outside memory, as today, and is volatile.
 - A store with a watermark keeps telling the host as it does today, through the watcher in `host/index.ts`:
   `durable(upTo)` and `lost(durable, why)`. It gains one member, which the host calls to ask that a commit be
   made durable.
@@ -668,9 +681,12 @@ defect naming the bound, and past the hard one the gate closes.
 - How many syncs, asserted: a step that only reads, 0; k writing steps in one turn, 1, for k up to the set
   number; N steps arriving during one sync, at most 2; a write with no output, 0 until an output, quiescence or
   `stop`.
-- A store that loses its tail at a recovery and numbers the next commit in a new epoch lets nothing of the lost
-  step leave, and the gate hears `lost`. It also runs no step after the loss: the store tells `lost` before a step
-  that would be written on top of the lost one. This is a case in the kit, added here.
+- A store that loses its tail at a recovery and numbers the next commit in a new epoch writes no step on top of
+  the lost one, lets nothing of the lost step leave, and leaves the system closed. This is a case in the kit,
+  added here, and it asserts those three things and no more, so that a store which knows of the loss and one
+  which only suspects it both pass.
+- `sim/`'s store knows: it tells `lost` before the step that would be written on top, so the gate closes as a
+  loss and asks end `lost`. A case of this row's own asserts that.
 - Under any schedule of syncs, the outputs are the sequence a store durable on return gives.
 - No test or exemplar that uses the `transact` shortcut today gains a line by this change.
 
@@ -684,8 +700,8 @@ defect naming the bound, and past the hard one the gate closes.
   busy machine or a slow disk.
 - Telling `durable` with a number of a later epoch before the earlier epoch is settled. The gate compares a
   commit with the watermark as two numbers (`step.commit > durable`, `core/gate.ts`) and is not changed here, so
-  the rule is held in the store. In this repository that store is `sim/`'s: it settles the earlier epoch, and
-  tells `lost` if its tail went, before it tells any number of the later one.
+  the rule is held in the store. In this repository that store is `sim/`'s: where its tail went, it tells
+  `lost` before the next step writes, and so before any number of the later epoch.
 - Leaving `transact` meaning "volatile" without the word appearing where the caller writes it.
 
 **Verify.** Row 15's crash check passes with the gate on, for a store with a watermark and for one durable on return,
@@ -709,8 +725,8 @@ watermark across an epoch on the number, in `sim/`'s store, which the kit's case
   naming the bound. A `send` is still taken, and counts towards the hard count. The values are the owner's to
   change once the reading on apack's store exists.
 - **The option is renamed: `system({ volatile: transact })`.** Row 1 keeps `transact`, and this row renames it in
-  `runtime/` and `package/`, with every test and exemplar. `system({ transact })` no longer compiles. Nothing new
-  is exported, and a store with a watermark is still given as `store`.
+  `runtime/` and `package/`, with every test that names it. No exemplar does. `system({ transact })` no longer
+  compiles. Nothing new is exported, and a store with a watermark is still given as `store`.
 - **The epoch rule is the store's**, held by the kit's case. The host's port is given no epoch.
 
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
@@ -747,17 +763,21 @@ place.
 - **Today, on `feat/elmdb-v3`: compare epochs.** Inside the callback `lastCommit()` gives the sequence the unit
   reads at (`last_commit`, `crates/elmdb/src/db.rs`), and opening the unit has already recovered a failed
   session. The epoch of a sequence is `Math.floor(seq / 2**32)`. Where it differs from the epoch of the adapter's
-  last commit, and that commit was not told durable, throw: nothing is written, the step ends `aborted`, and
-  the system closes (row 1). Then call `waitDurable` on that commit and tell `lost` only on `lost`. An epoch
-  that changed means a recovery happened, not that the commit went. Do not call `lastCommit()` outside a
+  last commit, and that commit was not told durable, throw: nothing is written, the throw makes the step end
+  `unknown` (row 1), and the system closes with open asks ended `unconfirmed`. Tell no `lost` afterwards: the
+  gate is closed and makes nothing of it (`afterClosing`, `core/gate.ts`). An epoch that changed means a
+  recovery happened, not that the commit went, so `unknown` is the honest end. Do not call `lastCommit()` outside a
   transaction for this: there it does not recover a failed session first.
 - **Once elmdb ships it: `holds`.** `transactWithReceipt(fn, { holds: seq })`, with the adapter's last commit. The
   engine checks under its writer lock, before the callback, that the history holds that commit, and throws a
-  typed error where it does not. On that error tell `lost`. This refuses only a step whose base is really gone,
+  typed error where it does not. On that error tell `lost` first, while the gate is open, and then let the
+  step end `unknown`: the gate closes as a loss, asks end `lost`, and the host finds the system already closed.
+  This refuses only a step whose base is really gone,
   so a recovery that kept the commit closes nothing, and the adapter no longer reads a sequence's layout. Read
   the error's name in the installed types. The option is refused on a nested call, so it goes on the outer one.
-- **The step is not run again.** elmdb's author suggests running it again when the wait says `durable`. Decision 2
-  builds no replay, so the system closes and a restart reads the rows. `holds` removes the case.
+- **The step is not run again.** elmdb's author suggests waiting on the commit and running the step again where
+  it was kept. Decision 2 builds no replay, so the system closes and a restart reads the rows. `holds` removes
+  the case.
 - The adapter keeps the highest number it has reported. Where it uses the read that does not sync
   (`admin.durable`), a `not_yet` for a number at or below that is not a loss. hardwood's author reports that the
   commit is on disk, and names `crates/kernel/tests/epochs.rs` in `spankyed/hardwood`. Read that test first. A

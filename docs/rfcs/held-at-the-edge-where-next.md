@@ -309,12 +309,17 @@ itself (decision 4).
   a state's data, an event, an ask and an answer, as a getter is today: by the types where the type says, and as a
   defect that names the path where it does not. The step is not kept. The pass that freezes is the pass that
   refuses.
-- **The draft stays as it is, and `Read` loses what it leaves alone.** `door/read.ts` leaves a set, a map, a
-  date, a pattern, a promise and an error as they were declared (`Kept`), and `type-tests/read.ts` asserts that
-  `data.byName.set(...)` and `data.when.setTime(0)` compile. Those kinds go from `Kept` and those assertions
-  turn round. One hole is left and named: a list inside an object is typed writable (`Inside`), so
-  `data.nested.items.push(1)` compiles and throws when it runs. It is closed in the same change, so that the
-  promise above is true of every line that compiles.
+- **The draft stays as it is in this step, and `Read` loses what it leaves alone.** The draft changes in
+  [section 7](#7-milestone-3-locality), with decision 4. `door/read.ts` leaves a set, a map, a date, a pattern, a
+  promise and an error as they were declared (`Kept`), and `type-tests/read.ts` asserts that
+  `data.byName.set(...)` and `data.when.setTime(0)` compile. Those kinds go from `Kept`, and those assertions go
+  with them, since no such value can be there. Taking a kind out of `Kept` does not by itself make the compiler
+  refuse a field typed `Map`: its methods stay callable. Whether the types can refuse it with an error worth
+  reading is tried, and where they cannot the defect at the step is the refusal.
+- **One hole is named and left.** A list inside an object is typed writable (`Inside`), so
+  `data.nested.items.push(1)` compiles and throws when it runs. The source says why: typed read-only, the value
+  would be refused wherever its declared type is asked for, which makes real uses worse. So the promise above is
+  true of every line that compiles but that one, and the manual says so.
 - **The host makes what work threw plain before the kernel keeps it.** A work failure carries the thrown value
   (`WorkFailure.error`, `contract/index.ts`), and the walk found an `Error` there. Every
   thrown value is made plain, not only an `Error`. An `Error` becomes `{ name, message, stack? }` with its `code`
@@ -392,12 +397,14 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   on a number alone. And waiting until that next commit comes back is too late: the step ran on a configuration in
   memory that still holds what the lost step did, and has written rows that follow from it. So the adapter looks
   before a step writes. At the start of a step it reads the sequence the step reads at. Where that is of a later epoch
-  than its last commit, and that commit was not yet told durable, it writes nothing and the step ends `aborted`,
-  which closes the system ([5.1](#51-a-commit-ends-one-of-three-ways)). It then waits on that commit and tells
-  `lost` only if the wait says so: a recovery usually keeps the commit. Where the last commit was told durable,
-  nothing was at risk and the step goes on. elmdb's author has agreed an option that makes this exact, `holds`:
-  the engine refuses a step whose history does not hold the commit named, and no other. With it a recovery that
-  kept the commit closes nothing.
+  than its last commit, and that commit was not yet told durable, it writes nothing and the step ends `unknown`,
+  which closes the system ([5.1](#51-a-commit-ends-one-of-three-ways)): open asks end `unconfirmed`, and a
+  restart reads the rows. `unknown` is the honest word, since a recovery usually keeps the commit and the adapter
+  cannot yet tell. It tells no `lost` afterwards: the gate is closed by then and would not hear it. Where the
+  last commit was told durable, nothing was at risk and the step goes on. elmdb's author has agreed an option
+  that makes this exact, `holds`: the engine refuses a step whose history does not hold the commit named, and no
+  other. Then the adapter knows, and tells `lost` before the step ends, so the gate closes as a loss. With it a
+  recovery that kept the commit closes nothing.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The first
   tier refuses new asks from outside, and a `send` is still taken and counts towards the second. The second closes the
   gate.
@@ -422,8 +429,8 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **The checks run on the store apack uses.** The cases a store must pass ship in the testing kit, and apack runs
   them on its own elmdb adapter, with a crash between a commit and its sync, and one between two handlers of a
   step. Two of the cases: what a store calls durable never goes back; and a store that loses its tail at a
-  recovery and numbers the next commit in a new epoch lets nothing of the lost step leave, and the gate hears of
-  the loss.
+  recovery and numbers the next commit in a new epoch writes no step on top of the lost one, lets nothing of the
+  lost step leave, and leaves the system closed.
 - **One check for the host, prefix equivalence:** for every schedule of syncs and every crash point, with the
   store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact
   prefix of what a store durable on return gives.
@@ -747,9 +754,9 @@ Design's Open section has two questions that every real resource asks, and apack
   ends, short of the work settling, where `use(name, (held) => ...)` does. And a borrower blocked on a call that
   only `release` unblocks, as a read on a handle that closing ends, waits for ever if `release` waits for it.
 
-Neither is built in the first three steps of section 13. They are written against `open-files.ts` first, and they are
-answered before apack moves. Until then an author's way through is a handle in a table beside the module, which is
-the thing the declared hold exists to end.
+Neither `update` nor `use` is built in the first three steps of section 13. They are written against `open-files.ts`
+first, and they are answered before apack moves. Until then an author's way through is a handle in a table beside the
+module, which is the thing the declared hold exists to end.
 
 ### 6.5. One application through the package
 
@@ -988,7 +995,8 @@ Two that are merged, which reviews of this document asked about:
 ## 12. What was decided
 
 All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the four RFCs (pull requests 241 to
-244) converged on the same day. That agreement is not a review by anyone independent: the four were written by
+244) converged on the same day, and decision 4 was widened after a later review found that refusing a cycle was
+not enough. That agreement is not a review by anyone independent: the four were written by
 agents of one lineage.
 
 1. **The configuration is data.** It costs `awaits`, and makes a sequence of work a declaration.
@@ -1095,10 +1103,20 @@ that held a `Date` holds a number, and an event that carried a `Set` carries a l
 - in apack, that `validate-graphs.ts` and `validate-machine-handlers.ts` import `@apackdev/state/graph`;
 - `runtime/index.ts`: its options have no `calls` and none is passed to the host; `package/index.ts`: its options
   are the runtime's less `clock`; `tools/layers.mjs`: `package` does not see `sim`;
-- `@apackdev/orderings`' types: what a run gives back, and `sample`, `replay` and `everyOrder`.
+- `@apackdev/orderings`' types: what a run gives back, and `sample`, `replay` and `everyOrder`;
+- `door/read.ts`: `Kept` and `Inside`, and the comment on why a list further in is left writable;
+  `type-tests/read.ts`: the assertions that a map and a date can be changed;
+- `door/draft.ts`: an edit through one place of a value reached twice changes both;
+- `core/gate.ts`: `stop` raises no defect, a `stop` below what has left becomes a loss, and a closed gate makes
+  nothing of a `lost` at or above what has left; `host/index.ts`: what `close` does;
+- pull request 239 at its head `49f27af`: `givenOf` gives the contract's symbol;
+- on elmdb's `feat/elmdb-v3`: `last_commit` gives the reading sequence inside a unit; in `spankyed/hardwood`:
+  `reader` recovers a poisoned session first.
 
 **Not verified:**
 
+- elmdb's `holds` option is agreed and not built, and that elmdb opens a unit only after a failed session is
+  recovered is its author's statement;
 - every precedent in section 9 but the last is from memory, and the last could not be confirmed;
 - 5.5 was read and not run: no crash was injected, apack's wiring on `legacy` was read in `bus/app.ts` and by a
   search for the frontier's names, version 3's calls were read in its type definitions and its worker was not,
