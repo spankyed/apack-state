@@ -22,9 +22,13 @@ Section numbers below are the RFC's. "Appendix A.n" is a program printed in it.
   the case fail. Say in the pull request which mutant was tried. Never mutate the checkout itself.
 - **No backward compatibility.** Nothing is published. A removed form is removed everywhere in the same change:
   contract, reference, core, door, graph, models, conformance, type tests, exemplars, documents.
-- **No real use gets worse.** No change makes an exemplar longer or harder to read. This holds for every row, not
-  only a change of spelling: where a value changes kind, as a `Date` to a number in row 4, show the use before
-  and after in the pull request. If one is worse, stop and report it as a finding.
+- **No real use gets worse.** No change makes a real use harder to read: that is an unconditional stop, with no
+  exception. A use may get longer only when the added lines state a transaction or lifetime boundary that was
+  implicit before, and the added lines preserve required behaviour, reduce unnecessary coordination, and make
+  remaining obligations easier to see. When a use gets longer, the pull request shows the use before and after and
+  names the boundary in one line; if the boundary cannot be named, it is not the exception: stop and report it as a
+  finding. This holds for every row, not only a change of spelling: where a value changes kind, as a `Date` to a
+  number in row 4, show the use before and after in the pull request.
 - **Passing means `npm run check` passes**, all of it, on the branch. `node tools/docs-check.mjs` run by itself
   prints nothing and checks nothing.
 - **Never weaken a case, a deadline or a claim to get a pass.** A case that now seems wrong is a finding.
@@ -144,7 +148,7 @@ router. Anything in a layer: this row changes no layer's source.
 
 **The rule it adds to every later row.** It is on the tree, so `npm run check` fails until it compiles and
 passes. A row that changes a form it uses rewrites it in the same pull request and shows `feature.ts` before and
-after in the description, under "no real use gets worse". If it got longer or harder to read, stop and report.
+after in the description, under "no real use gets worse" above: if it breaks that rule, stop and report.
 
 **Verify.** The four cases pass on both kernels. Mutants tried: write the row before the revision is compared;
 let a late completion through; answer before the store says durable. Each fails a case.
@@ -405,10 +409,10 @@ as `prepare`'s result.
   `awaits`: write it again declared, and keep what it shows.
 - The walk for functions in a configuration is a case, and a mutant that stores a closure in an entry fails it.
 - The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
-- One apack file is written in the declared form (see Decided) and no real use in it is longer than today.
+- One apack file is written in the declared form (see Decided) and held to "no real use gets worse" above.
 - The two handlers Decided names are written in the forms this row leaves, each shown beside apack's in the pull
-  request. If either is longer or harder to read than apack's, stop and report it as a finding and do not merge
-  the row: `awaits` is then still on `master`, and the owner has the evidence.
+  request. If either breaks "no real use gets worse" above, stop and report it as a finding and do not merge the
+  row: `awaits` is then still on `master`, and the owner has the evidence.
 
 **Decided.**
 

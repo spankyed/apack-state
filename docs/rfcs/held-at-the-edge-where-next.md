@@ -1071,10 +1071,13 @@ not built: it suspends a function between two commits, which the configuration c
 ## 13. Sequence and gates
 
 The first three go in this order, and the execution plan cuts them into eight pull requests. **One gate is on every
-step: no real use gets worse.** An exemplar, or an apack file written against the change, is no longer and no harder
-to read than before, and where one is, the step stops and reports it. The plan adds one feature before step 1, an
-import on SQLite through the public package and the Vue binding, that every step after it keeps passing: it is the one
-place the package, a real store and the binding meet before the workspace of step 9. Step 2 is where a real use is
+step: no real use gets worse.** No change makes an exemplar or an apack file harder to read: that is an unconditional
+stop, with no exception. A use may get longer only when the added lines state a transaction or lifetime boundary that
+was implicit before, and the added lines preserve required behaviour, reduce unnecessary coordination, and make
+remaining obligations easier to see; the pull request then shows the use before and after and names the boundary in
+one line, and if the boundary cannot be named, the step stops and reports it. The plan adds one feature before step 1,
+an import on SQLite through the public package and the Vue binding, that every step after it keeps passing: it is the
+one place the package, a real store and the binding meet before the workspace of step 9. Step 2 is where a real use is
 most at risk of getting worse: a field that held a `Date` holds a number, and an event that carried a `Set` carries a
 list.
 
@@ -1082,7 +1085,7 @@ list.
 |---|---|---|
 | 1 | **The store runs the step.** [5.1](#51-a-commit-ends-one-of-three-ways) and [5.2](#52-the-simulated-store-fails-every-way-a-store-can): `Store.step` gives `committed`, `aborted` or `unknown`, a throw is `unknown`, both close the system through the gate's `stop` input with one defect from the host, and one outer call of `transact` holds a step, with a call nested inside it for each handler | Appendix A.1, A.2's commit rows and A.10, and pull request 243's 1.1 to 1.3, through the package, on both kernels, on SQLite and on the simulated store failing at every member |
 | 2 | **Values are plain and defects are loud.** [5.3](#53-data-is-values) and [5.4](#54-a-defect-is-loud) | Every row of this document's first table passes but the last three, which are steps 4 and 5's. A.6 and A.11 are refused, naming the path. A piece of work that throws is not refused. Before the refusal is on for apack: the three items of 5.3 |
-| 3 | **One way to answer.** [6.1](#61-the-configuration-is-data), [6.3](#63-one-form-for-each-thing-meant) and [6.6](#66-a-ledger-of-forms): `awaits`, `onExit` and `effect` go, `done` becomes optional, `forward` is kept as data, what work was given goes into its entry in the same pass over `reference/` and the models that removes `WorkEntry.awaits`, and pull requests 237 to 239 are cut to replacements | The ledger of forms is a step of `npm run check`. One apack file with `async` answers is rewritten declared, and no real use in it is longer than before |
+| 3 | **One way to answer.** [6.1](#61-the-configuration-is-data), [6.3](#63-one-form-for-each-thing-meant) and [6.6](#66-a-ledger-of-forms): `awaits`, `onExit` and `effect` go, `done` becomes optional, `forward` is kept as data, what work was given goes into its entry in the same pass over `reference/` and the models that removes `WorkEntry.awaits`, and pull requests 237 to 239 are cut to replacements | The ledger of forms is a step of `npm run check`. One apack file with `async` answers is rewritten declared, held to "no real use gets worse" above |
 | 4 | The binding a field at a time, with `Bound.send`. It touches `package/` alone and goes once step 1's first pull request is in, whose failed commit `Bound.send` passes on | Appendix A.3 gives no needless run |
 | 5 | The rest of [section 7](#7-milestone-3-locality), the draft after 2 | Each row a claim with a measurement in the check |
 | 6 | [6.4](#64-what-is-held-finished) | `open-files.ts` rewritten on it |
