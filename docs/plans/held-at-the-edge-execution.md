@@ -506,7 +506,9 @@ RFC 5.5, first half. Small, and it is the part that stops this kind of gap from 
 back to R, every output that left came from a commit at or below R, and the outputs are an exact prefix of what a
 store durable on return gives. A check that injects a crash between a commit and its sync, and between two
 handlers of one step. The cases a store must pass, shipped in the testing kit so that apack can run them on its
-own elmdb adapter. One of the cases: what a store calls durable never goes back.
+own elmdb adapter. Two of the cases: what a store calls durable never goes back; and a store that loses its tail
+at a recovery and numbers the next commit in a new epoch lets nothing of the lost step leave, and the gate hears
+`lost`.
 
 **Not in scope.** Turning the gate on (row 16). Any change to apack.
 
@@ -556,14 +558,22 @@ volatile store in one line.
 - One `waitDurable(seq)` in flight. On `durable` the watermark rises to the `seq` asked for, and the adapter waits
   again if `lastCommit()` has moved past it. On `lost` or a rejection the gate closes through the loss path, at the
   highest number the adapter has told the gate.
-- The adapter keeps the highest number it has reported. Where it uses the read that does not sync
-  (`admin.durable`), a `not_yet` for a number at or below that is not a loss.
+- **The watermark never crosses an epoch on a number alone.** A version 3 sequence is `epoch * 2**32 + place`. The
+  adapter keeps the last sequence it committed. When a commit returns one of a later epoch
+  (`Math.floor(seq / 2**32)` differs), it calls `waitDurable` on the last sequence of the earlier epoch before
+  it reports any watermark of the later one. `durable`: all it committed in that epoch is durable. `lost`: the
+  gate hears `lost`, at the highest number it was told. The host compares `commit > durable` as numbers
+  (`host/index.ts`), so the adapter is where this is held.
+- The adapter keeps the highest number it has reported. It never keeps it over a `lost` or a rejection. Where it uses
+  the read that does not sync (`admin.durable`), a `not_yet` for a number at or below that is not a loss.
 - A step that read the store depends on the sequence it read at (`readSeq`). No step leaves ahead of the
   watermark in this row.
 - Two bounds, a sync's time and a count of held steps, each a claim with a number and what a caller sees. Past
   the first tier new asks from outside are refused. A sync past its time raises its own defect and **does not**
-  close the gate, and one that returns late is an ordinary success. The gate closes on `lost`, on a rejection,
-  and at the hard count, which is about memory.
+  close the gate, and one that returns late is an ordinary success.
+- The gate closes as a loss on `lost` or a rejection. It closes as a `stop`, with what is held dropped as
+  `unconfirmed` and open asks ended, at the hard count and at a second, much longer time. Work that settles and
+  timers that expire still commit steps during a stall, which is why the count is needed.
 - `stop` does not wait on a sync that hangs: what is durable leaves and the rest is dropped, as now.
 - How many syncs, asserted: a step that only reads, 0; k writing steps in one turn, 1, for k up to the set
   number; N steps arriving during one sync, at most 2; a write with no output, 0 until an output, quiescence or
@@ -587,13 +597,14 @@ volatile store in one line.
 **Verify.** Row 15's crash check passes. The prefix check passes on the simulated store under every schedule. The
 sync counts hold. A reading of idle and loaded delay is in the pull request, with its conditions. Mutants tried:
 raise the watermark to the commit at resolve time; ask for a sync on a step with nothing to send; drop a bound;
-close the gate on a sync past its time; make `stop` wait for a sync.
+close the gate on a sync past its time; make `stop` wait for a sync; raise the watermark across an epoch on the
+number; send the hard count down the loss path.
 
-**Unsure.** The numbers for the two bounds and for the steps in a long turn, and what exactly a caller sees past
-each. What the renamed shortcut is called. Whether the worker under `waitDurable` starts a sync and folds waits
-together: its author reports it, and it was not read for this plan. Which thread blocks when a write runs a
-checkpoint while a sync hangs, and whether elmdb can refuse that write: ask elmdb before the bounds are written,
-because such a step does not return and no bound reaches it.
+**Unsure.** The numbers for the two bounds and for the steps in a long turn, and what exactly a caller sees past each.
+What the renamed shortcut is called. Whether the worker under `waitDurable` starts a sync and folds waits together:
+its author reports it, and it was not read for this plan. Which thread blocks when a write runs a checkpoint while a
+sync hangs (asked of elmdb twice, not yet answered), and whether elmdb can refuse that write: ask elmdb before the
+bounds are written, because such a step does not return and no bound reaches it.
 
 **After this row, not in it.** A reading that splits out the time an output waited for a sync it did not depend
 on. Letting a step that touched no store leave early, and starting a load early, wait for that reading, each as a

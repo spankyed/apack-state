@@ -365,13 +365,23 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   moved past it. That costs one more round when later commits rode the same sync, and nothing else. On `lost`, or
   a rejection, the gate closes as a loss at the highest number the adapter has told it: what was answered durable
   stays durable, so that number is a safe floor, and at worst a step that was kept is dropped.
+- **A durable number is comparable only within one epoch.** A sequence of elmdb's version 3 is an epoch and a
+  place in it, and a recovery begins a new epoch. A recovery may lose commits that were not durable, in a
+  process that lives through it: a sync fails, and the next write recovers the session first. Steps commit at
+  places 11 and 12 of epoch 1, the recovery keeps 11 and loses 12, and the next step is the first of epoch 2 and
+  is durable. A watermark raised to it on the number alone releases the step that was lost, and the host
+  compares the two as numbers today (`commit > durable`, `host/index.ts`). So when a commit comes back in a later
+  epoch, the adapter first waits on the last sequence it committed in the earlier one. `durable` means all it
+  committed there is durable. `lost` closes the gate. The watermark never crosses an epoch on a number alone.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The
   first tier refuses new asks from outside. The second closes the gate.
 - **A sync past its time is not a loss.** It refuses new asks and raises its own defect, and a sync that returns
-  after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The gate
-  closes when the store answers `lost`, when it rejects, and at the hard count, which is about memory and not
-  correctness. The existing loss path says rows were lost and halts, and on a busy machine or a slow disk that
-  would be false.
+  after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The
+  existing loss path says rows were lost and halts, and on a busy machine or a slow disk that would be false.
+- **What closes the gate.** As a loss: the store answers `lost`, or rejects. As a stop, with what is held dropped
+  as unconfirmed and every open ask ended: the hard count, and a second, much longer time. The count is needed
+  because work that settles and timers that expire still commit steps while nothing leaves. The long time is
+  needed because an ask taken before the stall would otherwise never end. Neither says rows were lost.
 - **`stop` does not wait on a sync that hangs.** What is durable leaves and the rest is dropped, as now.
 - **How many syncs, as assertions**: a step that only reads, none; k writing steps in one turn, one, for k up to
   the set number; N steps that arrive during one sync, at most two; a write with no output, none until an
@@ -382,7 +392,9 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   so no test or exemplar gets longer.
 - **The checks run on the store apack uses.** The cases a store must pass ship in the testing kit, and apack runs
   them on its own elmdb adapter, with a crash between a commit and its sync, and one between two handlers of a
-  step. One of the cases: what a store calls durable never goes back.
+  step. Two of the cases: what a store calls durable never goes back; and a store that loses its tail at a
+  recovery and numbers the next commit in a new epoch lets nothing of the lost step leave, and the gate hears of
+  the loss.
 - **One check for the host, prefix equivalence:** for every schedule of syncs and every crash point, with the
   store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact
   prefix of what a store durable on return gives.
@@ -402,7 +414,7 @@ Two things reported by hardwood's author, and not read here:
   syncs, so it never answers `not_yet`, and the rule matters only where the read that does not sync is used. A
   recovery can still lose commits after the last durable one, and that comes back as `lost`.
 - **A wait may later answer how far the store is durable**, proposed for elmdb and not built. It would save the
-  extra round, and is taken when it ships.
+  extra round, and is taken when it ships. The number it gives must be of the epoch of the sequence asked for.
 
 What gates the second of the two steps:
 
