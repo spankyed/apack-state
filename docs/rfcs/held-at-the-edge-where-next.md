@@ -530,6 +530,13 @@ So the forms that answer with work are not two spellings of one thing:
 | Survives the configuration being written down | Yes | No |
 | Exemplars that use it | 3 | 0 |
 
+**What the last row but one buys, and what it does not.** A declared answer makes the configuration something that
+can be written down and shown. It does not by that make a system start again from one. For that, a name has to
+mean the same function in the build that reads the configuration as in the build that wrote it, and a declared
+function must close over nothing that changes and is not in the configuration. Neither is specified here: no
+rule for a definition's identity, none for versions, and no row builds a restart. Declared answers are what a
+restart needs first, and no more is claimed.
+
 `legacy` declined a scoped `commit(fn)` because it is "a change to a state that no event names", and then the
 rewrite added `then`, which is one. The real rule was never that an event must name a change. It is this:
 **every change to a state is made in a step, the step's log names what caused it, and what the step may do can be
@@ -568,6 +575,12 @@ through the work's result.
 | A handler that chooses between two pieces of work | One `work` that is given which, as a value from `prepare` |
 | `then` that returns another `awaits`: a sequence | Declared phases (`docs/deferred/phases.md` on `legacy`), built when the workspace's import or save needs them and not before |
 | `forward(to)` | Stays. Its work and what follows are the contract's own, the same for every forward, and what it is given is data: where to, the ask's name and its args. Its entry says it is a forward and no longer carries an `Awaits` of functions |
+
+**One row of that table takes something away.** The others spell the same thing another way. A sequence, work
+then a step then more work inside one ask, cannot be written once `awaits` is gone, until declared phases are
+built. What is left for it is states, each with its own work. That is a narrower package for a while, chosen
+because the configuration is then data, and it is judged on real handlers in the plan's row 6 and not on this
+table.
 
 #### What apack holds today
 
@@ -623,7 +636,9 @@ Of the 21, I read the seven that raise more than one and only counted the rest:
 | A step, work, a step, work, a step | 1: restart a terminal | States. It is not a line: see below |
 
 So the decision takes the callback out of all 21 kinds of event, and by how many steps each raises, 20 of the 21
-handlers need no more than a two-phase answer has. None was rewritten to see.
+handlers need no more than a two-phase answer has. None was rewritten to see, so this is a count and not yet a
+showing. The plan's row 6 writes two of them, an install of a pack and the restart of a terminal, in the forms
+that remain, before `awaits` is deleted.
 
 The restart is not a use for declared phases, which an earlier version of this section said it was.
 `docs/deferred/phases.md` on `legacy` read the same file at the same commit, site by site, and is right: the second

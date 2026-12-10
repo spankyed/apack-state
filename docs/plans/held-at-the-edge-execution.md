@@ -392,6 +392,7 @@ as `prepare`'s result.
 - Deleting cases to make the suite pass. Each removed `// holds:` mark reopens a claim; the claim is then either
   re-held or removed from `tools/claims.mjs` with the reason in the pull request.
 - A sequence of two pieces of work. Declared phases are not built. If an exemplar needs one, stop and report.
+  The restart of a terminal is not one: it is written as states (see Decided).
 
 **Verify.**
 
@@ -400,6 +401,9 @@ as `prepare`'s result.
 - The walk for functions in a configuration is a case, and a mutant that stores a closure in an entry fails it.
 - The differential check and every model pass. `npm run gate` shows no claim newly open without a reason.
 - One apack file is written in the declared form (see Decided) and no real use in it is longer than today.
+- **Before `awaits` is deleted**, the two handlers Decided names are written in the forms that remain, each shown
+  before and after in the pull request. If either is longer or harder to read than apack's, stop and report it
+  as a finding, with `awaits` still on the tree: the decision can then be looked at again on evidence.
 
 **Decided.**
 
@@ -407,6 +411,14 @@ as `prepare`'s result.
   `exemplars/library.ts` transcribes `packages/default-setup/src/features/library/be/system.ts` at apack's
   `1b6afd4107`, which has ten `async` answers and the callback helper, and names that source and commit in its
   first comment.
+- **Two more handlers are transcribed, the ones the RFC's census could only count**, both at apack's
+  `1b6afd4107`, each naming its source and commit in its first comment:
+  - `INSTALL_PACK` of `packages/apack-host/src/features/packs/be/system.ts`, which takes one step if its work
+    gave a value and another if it failed. It becomes `answer({ work, done })` in `exemplars/pack-install.ts`.
+  - `terminal.RESTART_TERMINAL` of `packages/default-setup/src/features/code/be/features/terminal.ts`, the one
+    handler that is a step, work, a step, work, a step. It becomes states, with `restarting` one of them, in
+    `exemplars/terminal-restart.ts`. It is not written as a sequence, and declared phases are not built for it.
+  Each keeps what its handler does and leaves out what is apack's alone, as `exemplars/library.ts` does.
 - **`forward`'s entry is `{ to, ask, args }`**: the address forwarded to, the ask's name, and its args.
 
 **Not read.** Whether anything in `sim/` depends on `onExit`. Search before removing it.
