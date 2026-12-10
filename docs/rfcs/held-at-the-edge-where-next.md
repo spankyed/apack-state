@@ -624,12 +624,18 @@ So the forms that answer with work are not two spellings of one thing:
 | Survives the configuration being written down | Yes | No |
 | Exemplars that use it | 3 | 0 |
 
-**What the last row but one buys, and what it does not.** A declared answer makes the configuration something that
-can be written down and shown. It does not by that make a system start again from one. For that, a name has to
-mean the same function in the build that reads the configuration as in the build that wrote it, and a declared
-function must close over nothing that changes and is not in the configuration. Neither is specified here: no
-rule for a definition's identity, none for versions, and no row builds a restart. Declared answers are what a
-restart needs first, and no more is claimed.
+**What the last row but one buys, and what it does not.** A declared answer makes the configuration something that can
+be written down and shown. It does not by that make a system start again from one. For that, a name has to mean the
+same function in the build that reads the configuration as in the build that wrote it, and a declared function must
+close over nothing that changes and is not in the configuration. Neither is specified here: no rule for a definition's
+identity, none for versions, and no row builds a restart. Declared answers are what a restart needs first, and no more
+is claimed. A restart needs a second thing nobody has designed: a rule for work that may already have run outside. The
+configuration can say an operation is pending, with its name and what it was given. It cannot say whether the world
+already has its effect, where the process died after the effect and before the step that records it. Launching it
+again is safe only where the operation is idempotent, or carries an identity the other side refuses twice, or is first
+reconciled against what is outside. FoundationDB's guide says the same of a transaction whose outcome is unknown.
+Until that rule exists, what this builds is a configuration that can be written down and read back, and that is all
+the paper may claim of it.
 
 `legacy` declined a scoped `commit(fn)` because it is "a change to a state that no event names", and then the
 rewrite added `then`, which is one. The real rule was never that an event must name a change. It is this:
@@ -938,6 +944,12 @@ resource, a system on a store), each compiled by the check as a program that imp
 form with its contract in three lines; and the inspector and the testing kit brought across, which the README
 already promises.
 
+It also says what belongs in one system, which nothing says today. States share a system because they have to change
+together: one step, one commit, one snapshot. They pay for it together too. A handler that is slow holds up every
+state in the system, a step that does not stop halts for all of them, and a commit the store fails closes all of them.
+So the rule is the need and not the application: what must be seen to change at once goes in one system, and what
+merely ships in the same program may be two, joined by a peer.
+
 ## 7. Milestone 3: locality
 
 Done when each row below is a claim with a measurement in the check that grows what the update does not touch and
@@ -1071,7 +1083,8 @@ What is not this: acknowledging before the sync and accepting the loss, as Postg
 | Group commit (DeWitt and others, 1984), and Aether's flush pipelining (Johnson and others, 2010) | One sync for many commits. In Aether a transaction finishes without waiting and only its reply is held until the log is flushed past it |
 | Raft's commit index, Kafka's high watermark | One rising number that readers are held behind |
 | Durable execution: Durable Functions (Burckhardt and others, 2021), Temporal | Sequential code made restartable by replaying it against recorded results. It is the honest price of a generator, and why section 6.1 matters |
-| Syndicate's blocking expressions, which a review of this work cited for sequential authoring over events | **Not verified.** The dissertation's page was read to chapter 4 and has nothing of it there. Chapters 5 to 8 were not reached. Do not cite it until someone has read them |
+| Defunctionalization (Reynolds 1972; Danvy and Nielsen, "Defunctionalization at work", 2001) | A function kept for later, replaced by a name and the data it closed over, with known code that reads the name. That is what section 6.1 does to an answer's phases, by hand and for one form. It is a relation to that work and not an instance of the general transformation. Given by a review; neither paper was read |
+| Syndicate's blocking expressions, which a review of this work cited for sequential authoring over events | **Not verified.** The dissertation's page was read to chapter 4 and has nothing of it there. A later review places it in section 6.5, as `react/suspend`: a handler's continuation captured and held as a nested facet, with the world free to change meanwhile. That was not read here. If it is so, sequential syntax and explicit lifetimes are not at odds, and declared phases are a choice for a configuration that can be read, not a finding that continuations are unsound. Do not cite it until someone has read it |
 
 With Elm cited, the contribution is easier to say and stronger: **the Elm step, given a database transaction it
 takes part in, a savepoint for each handler, lifetimes checked by generation, and an output commit.** Each part has
@@ -1086,6 +1099,13 @@ a precedent. The combination, with an implementation that can be run under every
 | H3 | Written to the same observable behaviour, the workspace needs fewer coordination duties in application code than a statechart and actor version | A classified count, reviewed by someone expert in the other library |
 | H4 | Because a step is a function, the workspace can be explored under every ordering with no control of a scheduler, and that finds defects the other version has. A tool such as Coyote may find them too, with that control: the comparison is of what each needs, not of what is possible | The other version explored as fully, or no defect found |
 | H5 | A developer new to both finds and fixes a lifetime defect faster here | A counterbalanced study |
+
+**Two limits the paper's section on guarantees states, with the guarantees.** A step that reaches its budget is
+published with what it had done, which may be part of what its states meant: reconciling can be unfinished and what
+was queued is dropped. It is atomic and it is not complete. And a result loses its authority when its owner leaves,
+for work, a timer and a hold, and not for an event from outside: a handle names a place, so an event sent to a state
+that has been closed and started again is handled by the one there now ([section 5.6](#56-the-contract-in-one-place)).
+Closing that would put an incarnation in a handle, which is a change to the contract and a decision nobody has taken.
 
 H1 and H2 are engineering, are false today, and are milestones 1 and 3. H4 is the one that would make the paper
 worth reading, and it is section 8's first item.
@@ -1145,10 +1165,12 @@ agents of one lineage.
    That second stage is where the decision may be looked at again, with the evidence.
 4. **State data may not hold itself, and a value reached twice is a value, not a cell.** A cycle is refused. An object
    may sit in two places, and an edit through one of them changes that place alone. That is what the data is after it
-   has crossed the wire or been read back from rows, where nothing is shared, so it is the only meaning that survives
-   a restart. It changes what the draft does today, which is to change both places (`door/draft.ts`). Refusing a cycle
-   alone would not do: what is left is a graph with shared nodes, and a draft that finishes from the paths it wrote
-   would leave the other place stale. Together they buy a draft that costs what it touches.
+   has crossed the wire or been read back from rows, where nothing is shared, so it is the meaning that survives a
+   restart with nothing added. A graph can be written down with its sharing and its cycles kept, by naming each node;
+   that was not chosen, since every read would then rebuild identity that JavaScript gives and rows do not. It changes
+   what the draft does today, which is to change both places (`door/draft.ts`). Refusing a cycle alone would not do:
+   what is left is a graph with shared nodes, and a draft that finishes from the paths it wrote would leave the other
+   place stale. Together they buy a draft that costs what it touches.
 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
    `follows`, `exit` and `invariants` are owed.
 6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
@@ -1261,6 +1283,8 @@ which already hold an acquire that lands after its state was left; and for the b
 
 **Not verified:**
 
+- the defunctionalization papers and section 6.5 of the Syndicate dissertation, both given by a review of this
+  document and neither read;
 - that P and Coyote explore by controlling the scheduler under a program, which is said in the summary and in
   H4 from what is generally reported of them: neither was read;
 - elmdb's `holds` option is agreed and not built, and that elmdb opens a unit only after a failed session is
