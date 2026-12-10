@@ -4,7 +4,7 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, rejects } from 'node:assert'
 import { test } from 'node:test'
-import { everyOrder } from '@apackdev/orderings'
+import { everyOrder, replay, sample } from '@apackdev/orderings'
 import { answered, define } from '../../contract/index.ts'
 import { CommitFailed, host } from '../../host/index.ts'
 import { core } from '../../core/index.ts'
@@ -2076,5 +2076,102 @@ for (const [name, kernel] of kernels) {
       equal(defects2.length, 1)
       ok(closed2[0].startsWith(`${expectedKind}: `))
     }
+  })
+
+  // holds: host.simulated-ports-fail
+  test(`${name}: schedule-driven port faults replay identically from a seed and from recorded choices`, async () => {
+    const buildScenario = (faults, log) => (schedule) => {
+      const s = sim(schedule, { watermark: true, faults })
+      const defects = []
+      const closed = []
+      const sendErrors = []
+      const ends = []
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        outside: { defect: (d) => void defects.push(d.message) },
+        watch: { ended: (to, outcome) => void ends.push([to, outcome.ok ? 'ok' : outcome.failure.kind]) },
+      })
+      h.onClose((why) => void closed.push(why))
+      h.start(
+        's',
+        define({
+          data: { n: 0 },
+          on: { PUT: (_e, { data }) => (s.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
+          answers: {
+            SAVE: {
+              work: () => 'v',
+              done: (outcome, { data }) => (
+                s.store.put('saved', outcome.ok ? 1 : 0),
+                answered('saved', { data: { n: data.n + 1 } })
+              ),
+            },
+          },
+        }),
+      )
+      schedule.does(
+        'caller',
+        [
+          'put',
+          () =>
+            void h.send('s', { type: 'PUT' }).catch((error) => {
+              sendErrors.push(error instanceof CommitFailed ? error.kind : String(error))
+            }),
+        ],
+        ['ask', () => void h.ask('s', 'SAVE', undefined, { from: 'a1' })],
+      )
+      return () => {
+        log.push({
+          closed,
+          defects,
+          sendErrors,
+          ends,
+          shown: h.read('s')?.data.n ?? null,
+          commit: s.store.count(),
+        })
+      }
+    }
+
+    // 1. Same seed replays the exact same sequence of faulted runs
+    const runA = []
+    const runB = []
+    const faults = { store: ['aborted', 'throw-before', 'throw-after', 'throw-committed'], watch: 'both' }
+    const resA = await sample(buildScenario(faults, runA), { seed: 42, runs: 25 })
+    const resB = await sample(buildScenario(faults, runB), { seed: 42, runs: 25 })
+    equal(resA.failure, undefined)
+    equal(resB.failure, undefined)
+    equal(runA, runB, 'identical seed replays identical fault outcomes')
+    ok(
+      runA.some((r) => r.closed.length > 0),
+      'sampled runs actually hit store faults',
+    )
+
+    // 2. A deliberate assertion failure under a schedule-driven fault replays cleanly via `replay(scenario, choices)`
+    let seenFail = false
+    const failing = (schedule) => {
+      const s = sim(schedule, { watermark: false, faults: { store: ['throw-before'] } })
+      const defects = []
+      const h = host({
+        kernel,
+        store: s.store,
+        clock: s.clock,
+        calls: s.calls,
+        outside: { defect: (d) => void defects.push(d.message) },
+      })
+      h.start('s', define({ data: { n: 0 }, on: { PUT: () => ({ data: { n: 1 } }) } }))
+      schedule.does('caller', ['put', () => void h.send('s', { type: 'PUT' }).catch(() => {})])
+      return () => {
+        if (h.closed()) {
+          seenFail = true
+          throw new Error(`closed with ${defects.length} defect(s)`)
+        }
+      }
+    }
+    const found = await sample(failing, { seed: 7, runs: 20 })
+    ok(seenFail && found.failure !== undefined, 'sample finds a run where the schedule fired the fault')
+    const replayed = await replay(failing, found.failure.choices)
+    ok(replayed.error instanceof Error && replayed.error.message === 'closed with 1 defect(s)', 'replay reproduces it')
   })
 }

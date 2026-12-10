@@ -14,8 +14,8 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 |---|---|---|---|
 | 1 | The contract and the reference | 106 | 106 |
 | 2 | Exemplars and the typed door | 64 | 64 |
-| 3 | Models | 24 | 24 |
-| 4 | The kernel and the simulated host | 114 | 114 |
+| 3 | Models | 25 | 25 |
+| 4 | The kernel and the simulated host | 115 | 115 |
 | 5 | The runtime | 43 | 43 |
 | 6 | apack moves | 16 | 16 |
 
@@ -265,6 +265,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `host.progress-once-a-frame` | Given a frame, one is asked for at a time, and what each piece of work reports before it comes is one input, its updates in the order reported, taken when the frame comes; what settles hands over what it reported first, and what is aborted reports nothing more, what it had reported for the frame included. A frame that cannot be asked for is a fault, and what was reported is handed over at once. Without a frame, each update is an input of its own. | parity with legacy, docs/design.md, The runtime | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
 | `host.send-settles-when-its-step-left` | What is sent settles once the step it began has left, so what is read then is what that step left or later; once it is taken where it begins no step; and once the system has closed, taken or not. | parity with legacy, docs/design.md, The runtime | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs`<br>package, by stage 5: `checks/package/package.test.mjs` |
 | `host.store-runs-step` | The store runs each whole step through one `step` operation that gives back `committed` with its number, `aborted`, or `unknown`, while `committed()` only reads. A throw from any member of the store is `unknown`. Both `aborted` and `unknown` leave the configuration as it was before the step with none of its outputs leaving, report one defect naming the step and reason, close the system through the gate’s `stop` input at the last known durable number so every open ask ends `unconfirmed` and `onClose` begins with `aborted: ` or `unknown: `, take no input afterwards, reject an awaited `send` with `CommitFailed` carrying `kind` and `cause`, notify a failed `start`’s `taken` callback with `false` while still returning its handle, and produce no unhandled rejection for unawaited steps. | held-at-the-edge RFC §5.1 | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs`<br>package, by stage 5: `checks/package/store-step.test.mjs` |
+| `host.simulated-ports-fail` | The simulated store, clock and calls ports can fail at every member each port allows (`aborted`, `unknown`, throws before and after commit, throws from `committed`, `durable` and `watch`, duplicate and out-of-order watcher notifications, late and duplicate timer expiries, throwing timer cancellation, and failing work, acquire or release), with every fault chosen by the schedule so any run replays from its seed or choices, and unchanged schedules when no fault is enabled. | held-at-the-edge RFC §5.2 | model, by stage 3: `models/index.ts`<br>differential, by stage 4: `checks/differential/host.test.mjs` |
 
 ## The log
 
