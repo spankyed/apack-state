@@ -10,7 +10,13 @@ import { every, type Model } from './kit.ts'
 import type { World } from './world.ts'
 
 /** A small state that writes on an event (and arms a timer) and runs two-phase work on an ask. */
-const writer = (w: World, options?: { readonly armTimer?: boolean }): Def =>
+const writer = (
+  w: World,
+  options?: {
+    readonly armTimer?: boolean
+    readonly onHandler?: (step: 'PUT' | 'SAVE_PREPARE' | 'SAVE_DONE' | 'TICK') => void
+  },
+): Def =>
   define({
     data: { n: 0, saved: 0, ticked: 0 },
     ...(options?.armTimer === true
@@ -19,6 +25,7 @@ const writer = (w: World, options?: { readonly armTimer?: boolean }): Def =>
             tick: {
               after: 10,
               expired: ({ data }) => {
+                options.onHandler?.('TICK')
                 const ticked = (data['ticked'] as number) + 1
                 w.put('ticked', ticked)
                 return { data: { ticked } }
@@ -29,6 +36,7 @@ const writer = (w: World, options?: { readonly armTimer?: boolean }): Def =>
       : {}),
     on: {
       PUT: (_event, { data, arm }) => {
+        options?.onHandler?.('PUT')
         const n = (data['n'] as number) + 1
         w.put('n', n)
         if (options?.armTimer === true) arm('tick')
@@ -38,9 +46,13 @@ const writer = (w: World, options?: { readonly armTimer?: boolean }): Def =>
     answers: {
       GET: (_args, { data }) => data['n'],
       SAVE: {
-        prepare: () => prepared('payload'),
+        prepare: () => {
+          options?.onHandler?.('SAVE_PREPARE')
+          return prepared('payload')
+        },
         work: (input) => `${String(input)}:ok`,
         done: (_outcome, { data }) => {
+          options?.onHandler?.('SAVE_DONE')
           const saved = (data['saved'] as number) + 1
           w.put('saved', saved)
           return answered(saved, { data: { saved } })
@@ -63,11 +75,19 @@ const runStepFault = async (kernel: Kernel, kind: StoreStepFault): Promise<numbe
     { watermark: false, catchSendRejections: true, faults: { store: [kind] } },
     (w, schedule) => {
       const startedOutcomes: boolean[] = []
+      const ran = new Set<'PUT' | 'SAVE_PREPARE' | 'SAVE_DONE' | 'TICK'>()
       schedule.does(
         'caller',
         [
           'starts',
-          () => w.start('s', writer(w, { armTimer: true }), undefined, undefined, (s) => void startedOutcomes.push(s)),
+          () =>
+            w.start(
+              's',
+              writer(w, { armTimer: true, onHandler: (step) => void ran.add(step) }),
+              undefined,
+              undefined,
+              (s) => void startedOutcomes.push(s),
+            ),
         ],
         ['puts', () => w.event('s', 'PUT')],
         ['asks', () => w.ask('s', 'SAVE', 'asker')],
@@ -143,6 +163,16 @@ const runStepFault = async (kernel: Kernel, kind: StoreStepFault): Promise<numbe
             shownTicked === undefined || shownTicked === 0 ? undefined : shownTicked,
             'row ticked matches published state',
           )
+          // `throw-before` throws before `run(unit)` executes the step's handler; `aborted` runs then rolls back.
+          if (kind === 'throw-before') {
+            if (defect.startsWith('step event commit ')) ok(!ran.has('PUT'), 'throw-before threw before PUT ran')
+            else if (defect.startsWith('step ask commit '))
+              ok(!ran.has('SAVE_PREPARE'), 'throw-before threw before SAVE prepare ran')
+            else if (defect.startsWith('step settled commit '))
+              ok(!ran.has('SAVE_DONE'), 'throw-before threw before SAVE done ran')
+            else if (defect.startsWith('step expired commit '))
+              ok(!ran.has('TICK'), 'throw-before threw before TICK ran')
+          }
         } else if (kind === 'throw-after') {
           // For `throw-after`, a writing step committed its row and advanced `commit` even though `step()` threw.
           if (defect.startsWith('step event commit ')) {

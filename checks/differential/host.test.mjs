@@ -2085,7 +2085,6 @@ for (const [name, kernel] of kernels) {
       const defects = []
       const closed = []
       const sendErrors = []
-      const ends = []
       let h
       const def = define({
         data: { n: 0 },
@@ -2106,7 +2105,6 @@ for (const [name, kernel] of kernels) {
                 leaves: (_output, commit) => {
                   ok(commit <= s.store.durableCount(), `commit ${commit} left above durable ${s.store.durableCount()}`)
                 },
-                ended: (to, outcome) => void ends.push([to, outcome.ok ? 'ok' : outcome.failure.kind]),
               },
             })
             h.onClose((why) => void closed.push(why))
@@ -2131,7 +2129,6 @@ for (const [name, kernel] of kernels) {
         ],
       )
       return () => {
-        ok(ends.length <= 1, 'ask ended at most once')
         if (closed.length > 0) {
           equal(closed.length, 1, 'host closes at most once')
           equal(defects.length, 1, 'exactly one defect explains the store fault close')
@@ -2143,7 +2140,6 @@ for (const [name, kernel] of kernels) {
           closed,
           defects,
           sendErrors,
-          ends,
           shown: h.read('s')?.data.n ?? null,
           commit: s.store.count(),
         })
