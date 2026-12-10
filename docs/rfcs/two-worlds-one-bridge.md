@@ -1,6 +1,8 @@
 # Two Worlds, One Bridge: SSP v0.2 and the Pit-of-Success Platform
 
 Request for comments. Written 2026-12-10 against `master` at `5e1a62d` (through PR #235) and open PRs #236–#240.
+Side-by-side before/after TypeScript examples and execution walkthroughs live in
+[two-worlds-one-bridge-examples.md](./two-worlds-one-bridge-examples.md).
 Evidence labels match [the SSP paper](../paper/state-system-programming.md): **Defined** (required by the core model
 or stated contract), **Demonstrated** (reproduced in executable code), **Hypothesized** (awaiting empirical
 evaluation), and **Proposed** (new design introduced by this RFC).
