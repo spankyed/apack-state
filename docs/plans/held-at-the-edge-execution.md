@@ -52,9 +52,12 @@ Stop, and report the question with what was found, when:
 | 9 | The binding, a field at a time | 1 | `package/` |
 | 10 | A cost follows what is touched | 4 | `runtime/`, `door/`, `checks/` |
 | 11 | What is held, finished: design only | 8 | `docs/` |
+| 12 | The runtime takes `calls` | 1 | `runtime/`, `package/` |
+| 13 | `explore`, for one system | 2, 6, 12 | `tools/`, a new `explore/`, `package.json` |
 
-1, 3, 5 and 9 touch different layers and can be written at once. Not in this plan: the workspace, the manual,
-section 8, the paper, and apack's move. Each needs a plan of its own once 1 to 8 are merged.
+1, 3, 5 and 9 touch different layers and can be written at once. 12 and 13 land before apack moves. Not in this
+plan: the workspace, the manual, the rest of section 8, the paper, and apack's move. Each needs a plan of its own
+once 1 to 8 are merged.
 
 ## 0. Housekeeping
 
@@ -385,3 +388,73 @@ as not written against an exemplar. Implementing them before they are reviewed w
 
 **Verify.** The note states each rule as a claim that a case could hold, and names the case. The owner reviews
 it before any implementation is planned.
+
+## 12. The runtime takes `calls`
+
+RFC 8, item 1 (its first bullet). Small and mechanical.
+
+**Scope.** `runtime/`'s options gain the host's optional `calls` port and pass it to `host()`. `package/index.ts`
+leaves it out of its own options, as it leaves out `clock`'s requirement today.
+
+**Must stay true.** What a program imports from `@apackdev/state` does not change: the API report, if there is
+one, shows no difference. With no `calls` given, every existing case gives what it gives today.
+
+**Pitfalls.** Adding `calls` to the package's public options. Giving it a default in the runtime: the host
+already has one.
+
+**Verify.** A case builds a system through `runtime(core)` on `sim/`'s store, clock and calls, and a piece of work
+lands only when the schedule says. A type test shows `system({ calls })` from the package does not compile.
+
+## 13. `explore`, for one system
+
+RFC 8, item 1. A design note first, reviewed, and then the code.
+
+**Scope.** A new layer, `explore`, and an export, `@apackdev/state/explore`: a test names its states and its
+fakes for what is outside, and is run under every ordering, or under as many as a seed draws, on the runtime over
+`sim/`'s ports. A failure comes back as a value that runs again.
+
+**Not in scope.** Two systems joined by a transport. Recording a session (section 8, item 2). Any change to
+`@apackdev/state/testing`, which stays installable with nothing else.
+
+**Order of work.**
+
+1. The design note, under `docs/`: what a test hands `explore`, what a fake for work or an acquire may do, what
+   comes back, and how a failure is run again. Stop there for review.
+2. The row in `tools/layers.mjs`, then the folder and its `tsconfig.json`.
+3. The export, the `files` entries for `sim` and `explore`, the peer, and the smoke test.
+
+**Must stay true.**
+
+- **A result says how much was run.** It carries how many orderings ran, whether that was every one, and whether
+  equivalent ones were folded, as `@apackdev/orderings` gives them. A run that was not complete cannot be read,
+  printed or asserted as one that was.
+- **A failure replays.** The choices a failure comes back with, given back, reach the same failure.
+- **The store's faults of row 2 are choices here too**, so an application is run under a commit that fails.
+- **`@apackdev/orderings` is an optional peer named by a version range**, `^0.1.0`, as `vue` is. No URL in
+  `peerDependencies`. `devDependencies` keeps what it has: the tarball's version satisfies the range. apack
+  installs it through its root `overrides`, as it does its other sibling packages. This is not a blocker.
+- **`package/` does not come to see `sim/`.** Only the new layer does.
+- It says, where an author will read it, that it runs one system.
+
+**Pitfalls.**
+
+- A fake that uses a real timer or real I/O. Work lands when the schedule says, so a fake gives a value, a
+  settled promise, or what the schedule offers. The design note says this and a case shows what happens otherwise.
+- Reporting "N orderings passed" with nothing beside it.
+- Letting the smoke test's install pull `@apackdev/orderings` into `@apackdev/state/testing`.
+- Building the scheduled transport for two systems because it looks close. It is not designed.
+
+**Verify.**
+
+- An exemplar with a seeded race: `explore` finds it, and the failure replays. Remove the race: it passes and
+  says it was complete.
+- A scenario too wide to run whole reports that it was not complete.
+- `npm run package:smoke` covers the new export, with and without the peer installed.
+- The layer table and the folders agree (`npm run check`).
+
+**Unsure.**
+
+- That `@apackdev/orderings` drives a system built by the runtime as it drives the bare host. It was read in
+  `sim/`, `models/world.ts` and the library's types, and not run. Prove it with the first case before the rest.
+- The shape of what a test hands `explore`. That is the design note's to propose.
+- Whether folding equivalent orderings is sound for a whole system. If unsure, do not fold, and say so.

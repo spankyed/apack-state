@@ -677,7 +677,19 @@ None of it is started before milestone 1 is done.
    protocols. The package's testing kit runs one order. Given to an author: a test names its states and its fakes
    for what is outside, and the kit runs every order in which work can settle, timers expire and peers answer, or
    as many as a seed draws, and hands back the order that failed as a value that runs again. A race in an
-   application is then found on a laptop, once, and kept as a case.
+   application is then found on a laptop, once, and kept as a case. Four things make it buildable, and it is built
+   before apack moves, so that apack's states are run this way as they are moved:
+   - **The runtime takes the port that says when work lands.** `host/` has a `calls` port and `runtime/` does not
+     pass one, so a program built through the package cannot be scheduled. The runtime's options gain it and the
+     package's do not: nothing is added to what a program imports.
+   - **It is a layer of its own, `explore`, and an export of its own.** `package/` does not see `sim/`, and the
+     testing kit installs with nothing else. `@apackdev/orderings` is an optional peer, named by a version as
+     `vue` is. Where it is installed from is the installer's to say.
+   - **A result says how much was run.** The library already gives how many orderings ran, whether that was every
+     one, and whether equivalent ones were folded. A run that was not complete never reads as one that was (pull
+     request 243, section 7.1).
+   - **One system, first.** Two systems joined by a transport need each message between them put on the schedule,
+     which is not designed. It is left out, and the result says so.
 2. **A session is recorded and run again.** A step is a function of the configuration, the input and the rows it
    read. Keep the inputs, and what each handler read from the store, and any session runs again exactly. A defect
    report is a file. `legacy` planned this as the deterministic flight recorder; here it needs no hook the kernel
@@ -821,9 +833,10 @@ The first three are pull requests, in this order.
 | 4 | The binding a field at a time, with `Bound.send` and `useRouteSync`. It touches `package/` alone and can go beside any of the three | Appendix A.3 gives no needless run |
 | 5 | The rest of [section 7](#7-milestone-3-locality), the draft after 2 | Each row a claim with a measurement in the check |
 | 6 | [6.4](#64-what-is-held-finished) | `open-files.ts` rewritten on it |
-| 7 | apack moves, after 1 to 3 and 6, with its measures written first | As the README has it |
-| 8 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building), then section 8's first item on the workspace | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
-| 9 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
+| 7 | The runtime takes `calls`, after 1. Then [section 8](#8-the-dividend)'s first item for one system, after 3 | The package's options are unchanged. A race seeded in an exemplar is found, and replayed from what the failure gave. A run that was not complete says so |
+| 8 | apack moves, after 1 to 3, 6 and 7, with its measures written first | As the README has it |
+| 9 | [6.5](#65-one-application-through-the-package) and [6.7](#67-a-manual-for-someone-building) | The workspace runs from the manual's examples. A seeded race in it is found and replayed |
+| 10 | [Section 9](#9-the-paper): the paper, version 0.2 | Every "demonstrated" names a program in the published artifact, at one pinned commit |
 
 ## 14. What was run, what was read, and what was not verified
 
@@ -862,7 +875,10 @@ The first three are pull requests, in this order.
 - `runtime/index.ts`: `both` walks `listing`, and nothing removes from `listing`;
 - `package/vue.ts`: `Bound.send` is typed `void`; `package/vue-router.ts`: the comment on a synchronous commit;
 - `contract/index.ts`: `WorkFailure.error` is `unknown`; `docs/design.md`: a hold's `acquire` is given `report`;
-- in apack, that `validate-graphs.ts` and `validate-machine-handlers.ts` import `@apackdev/state/graph`.
+- in apack, that `validate-graphs.ts` and `validate-machine-handlers.ts` import `@apackdev/state/graph`;
+- `runtime/index.ts`: its options have no `calls` and none is passed to the host; `package/index.ts`: its options
+  are the runtime's less `clock`; `tools/layers.mjs`: `package` does not see `sim`;
+- `@apackdev/orderings`' types: what a run gives back, and `sample`, `replay` and `everyOrder`.
 
 **Not verified:**
 
@@ -884,7 +900,9 @@ The first three are pull requests, in this order.
 - the semantics of 6.4 were not written against an exemplar, and nothing holds them yet;
 - that a `Date` reaches a window as text is from the encoder. The app was not run to look at one;
 - that the types can refuse a field typed as a `Map` or a `Date` was not tried at the door;
-- whether the host's queues and the watermark's scan cost anything that matters.
+- whether the host's queues and the watermark's scan cost anything that matters;
+- that `@apackdev/orderings` can drive a system built by the runtime as it drives the bare host was read in
+  `sim/` and the library's types by another reader, and not run.
 
 ## Appendix A: the programs
 
