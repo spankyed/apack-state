@@ -239,6 +239,9 @@ three: the binding and the two costs are [milestone 3](#7-milestone-3-locality)'
 
 ### 5.1. A commit ends one of three ways
 
+A fourth, `lost`, is added by [5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) for a store with a
+watermark that finds, as a step begins, that what it committed is gone. This section is the three every store has.
+
 The paper already asks for it (section 5.4): "Adapter contracts must distinguish a definite abort from an uncertain
 outcome." The store's port does not. `committed()` reads the last commit's number and, in the SQLite store, also
 ends the transaction, and the port says nothing of what a throw from it means.
@@ -257,7 +260,9 @@ type Ended =
   whole and that gives back `Ended`, as pull request 243 proposes. Under `transact` the step runs in one outer call
   and each handler in a call nested inside it, so a `transact` given to the package has to nest. elmdb's nests: in the
   `@elmdb/ears` 0.1.0 apack installs, a `transact` inside another is a savepoint of the outer unit, rolled back when
-  it throws and released when it returns (`dist/database.js`, the `levels` it keeps).
+  it throws and released when it returns (`dist/database.js`, the `levels` it keeps). Where that rolling back
+  itself fails, the handler's rows may still be there, so the outer unit is not committed and the step ends
+  `unknown`.
 - **apack's own store produces `aborted` today, and `unknown` only where a commit is asked to be durable.** In the
   same file, a commit that fails aborts the unit. "A durable commit whose sync failed was made all the same"
   (`NOT_DURABLE`) arises only for a commit asked to be durable, which apack's wiring never asks for. An earlier
@@ -385,9 +390,12 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **One wait in flight, by sequence number.** The host asks, and the adapter turns the ask into
   `admin.waitDurable(seq)`, which answers `durable` or `lost`. On `durable` it raises the watermark to the `seq` asked
   for, and the host asks again if a held step with an output is past it. That costs one more round when later commits
-  rode the same sync, and nothing else. On `lost`, or a rejection, the gate closes as a loss at the highest number the
+  rode the same sync, and nothing else. On `lost` the gate closes as a loss at the highest number the
   adapter has told it: what was answered durable stays durable, so that number is a safe floor, and at worst a step
-  that was kept is dropped.
+  that was kept is dropped. A wait that rejects is not a loss. It says the sync could not be confirmed, and in
+  hardwood a sync that fails is answered by the recovery that follows, which usually keeps the commit. So a
+  rejection closes the gate as a stop: what is held is dropped as unconfirmed, and one defect carries the
+  reason.
 - **A durable number is comparable only within one epoch.** A sequence of elmdb's version 3 is an epoch and a
   place in it, and a recovery begins a new epoch. A recovery may lose commits that were not durable, in a
   process that lives through it: a sync fails, and the next write recovers the session first. Steps commit at
@@ -403,7 +411,9 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   cannot yet tell. It tells no `lost` afterwards: the gate is closed by then and would not hear it. Where the
   last commit was told durable, nothing was at risk and the step goes on. elmdb's author has agreed an option
   that makes this exact, `holds`: the engine refuses a step whose history does not hold the commit named, and no
-  other. Then the adapter knows, and tells `lost` before the step ends, so the gate closes as a loss. With it a
+  other. Then the adapter knows, and the step itself ends `lost`, so the gate closes as a loss. It cannot tell the
+  watcher instead: the host takes one thing at a time, and what a watcher is told while a step runs waits until
+  the step has ended (`turn`, `host/index.ts`). With it a
   recovery that kept the commit closes nothing.
 - **Two bounds, a time and a count, each in two tiers**, each a claim with a number and what a caller sees. The first
   tier refuses new asks from outside, and a `send` is still taken and counts towards the second. The second closes the
@@ -411,15 +421,19 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
 - **A sync past its time is not a loss.** It refuses new asks and raises its own defect, and a sync that returns
   after its time is an ordinary success. Holding is always safe: the only harm is that nothing leaves. The
   existing loss path says rows were lost and halts, and on a busy machine or a slow disk that would be false.
-- **What closes the gate.** As a loss: a wait the store answers `lost` or rejects, and nothing else. As a stop, with
-  what is held dropped as unconfirmed and every open ask ended: the hard count, a second, much longer time, and a
-  commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)). That stop is sent at once and asks for no further
-  sync. The count is needed because work that settles and timers that expire still commit steps while nothing leaves.
-  The long time is needed because an ask taken before the stall would otherwise never end. None of the three says
-  rows were lost.
+- **What closes the gate.** As a loss: the store saying `lost`, as a wait's answer or as how a step ended, and nothing
+  else. As a stop, with what is held dropped as unconfirmed and every open ask ended: a wait that rejects, the hard
+  count, a second, much longer time, and a commit that fails ([5.1](#51-a-commit-ends-one-of-three-ways)). That stop
+  is sent at once and asks for no further sync. The count is needed because work that settles and timers that expire
+  still commit steps while nothing leaves. The long time is needed because an ask taken before the stall would
+  otherwise never end. None of these says rows were lost.
 - **A `stop` the program asks for asks for one last sync and waits for it no longer than the first time bound.** Then
   what is durable leaves and the rest is dropped, as now. It never waits on a sync that hangs.
-- **How many syncs, as assertions**: a step that only reads, none; k writing steps in one turn, one, for k up to
+- **A sync is asked for because an output waits on a commit that is not durable, whoever wrote it.** A step that
+  only reads waits on the sequence it read at, and a pack may have committed that outside any step. Its answer
+  then needs a sync as a writing step's does.
+- **How many syncs, as assertions**: a step that only reads, none where what it read is durable or a wait in
+  flight covers it, and one otherwise; k writing steps in one turn, one, for k up to
   the set number; N steps that arrive during one sync, at most two; a write with no output, none until an
   output, quiescence or `stop`. Only syncs the host asked for are counted: packs write to the same database
   outside a step.
@@ -433,7 +447,9 @@ authors of elmdb's version 3 and of hardwood, the engine under it.
   lost step leave, and leaves the system closed.
 - **One check for the host, prefix equivalence:** for every schedule of syncs and every crash point, with the
   store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact
-  prefix of what a store durable on return gives.
+  prefix of what a store durable on return gives. The two runs are compared on the same inputs taken, in the same
+  order, and on the outputs of steps that were kept. An ask refused at a bound is not an input taken, and how a
+  run ends, by a bound, a stop or a loss, is asserted by its own cases and is no part of the prefix.
 
 What elmdb's version 3 gives, read on its branch `feat/elmdb-v3` (`crates/elmdb-node/index.d.ts`):
 `transactWithReceipt(fn)` with `seq`, `readSeq` and `durable`; `admin.durable(seq)`, which answers `durable`,
@@ -517,6 +533,13 @@ So the forms that answer with work are not two spellings of one thing:
 | Survives the configuration being written down | Yes | No |
 | Exemplars that use it | 3 | 0 |
 
+**What the last row but one buys, and what it does not.** A declared answer makes the configuration something that
+can be written down and shown. It does not by that make a system start again from one. For that, a name has to
+mean the same function in the build that reads the configuration as in the build that wrote it, and a declared
+function must close over nothing that changes and is not in the configuration. Neither is specified here: no
+rule for a definition's identity, none for versions, and no row builds a restart. Declared answers are what a
+restart needs first, and no more is claimed.
+
 `legacy` declined a scoped `commit(fn)` because it is "a change to a state that no event names", and then the
 rewrite added `then`, which is one. The real rule was never that an event must name a change. It is this:
 **every change to a state is made in a step, the step's log names what caused it, and what the step may do can be
@@ -555,6 +578,12 @@ through the work's result.
 | A handler that chooses between two pieces of work | One `work` that is given which, as a value from `prepare` |
 | `then` that returns another `awaits`: a sequence | Declared phases (`docs/deferred/phases.md` on `legacy`), built when the workspace's import or save needs them and not before |
 | `forward(to)` | Stays. Its work and what follows are the contract's own, the same for every forward, and what it is given is data: where to, the ask's name and its args. Its entry says it is a forward and no longer carries an `Awaits` of functions |
+
+**One row of that table takes something away.** The others spell the same thing another way. A sequence, work
+then a step then more work inside one ask, cannot be written once `awaits` is gone, until declared phases are
+built. What is left for it is states, each with its own work. That is a narrower package for a while, chosen
+because the configuration is then data, and it is judged on real handlers in the plan's row 6 and not on this
+table.
 
 #### What apack holds today
 
@@ -610,7 +639,9 @@ Of the 21, I read the seven that raise more than one and only counted the rest:
 | A step, work, a step, work, a step | 1: restart a terminal | States. It is not a line: see below |
 
 So the decision takes the callback out of all 21 kinds of event, and by how many steps each raises, 20 of the 21
-handlers need no more than a two-phase answer has. None was rewritten to see.
+handlers need no more than a two-phase answer has. None was rewritten to see, so this is a count and not yet a
+showing. The plan's row 6 writes two of them, an install of a pack and the restart of a terminal, in the forms
+that remain, before `awaits` is deleted.
 
 The restart is not a use for declared phases, which an earlier version of this section said it was.
 `docs/deferred/phases.md` on `legacy` read the same file at the same commit, site by site, and is right: the second
@@ -753,6 +784,9 @@ Design's Open section has two questions that every real resource asks, and apack
 - Two things the design has to settle, found by a review. A bare `await use(name)` does not say when the borrow
   ends, short of the work settling, where `use(name, (held) => ...)` does. And a borrower blocked on a call that
   only `release` unblocks, as a read on a handle that closing ends, waits for ever if `release` waits for it.
+- One more thing a review found is not design, and is fixed with `effect`'s move into `holds`: a cleanup that
+  returns a promise is not waited for in the forms the door wraps, though a hold's own `release` is. A drain
+  resolves with the cleanup still running.
 
 Neither `update` nor `use` is built in the first three steps of section 13. They are written against `open-files.ts`
 first, and they are answered before apack moves. Until then an author's way through is a handle in a table beside the
@@ -882,8 +916,9 @@ None of it is started before the first step of milestone 1, the store running th
    step sent. A function over that log answers the questions an author asks: why this is running, why that result
    was dropped, what this ask is waiting for. Text first. An inspector is the same function drawn.
 4. **A system starts from its rows.** The settled writes RFC, section 11.1: the rows are the configuration, and
-   reconciling it launches again what was in flight. [Section 6.1](#61-the-configuration-is-data) decided that
-   it can, and found what it still needs: what each piece of work was given, kept in its entry.
+   reconciling it launches again what was in flight. [Section 6.1](#61-the-configuration-is-data) decided what
+   it needs first, a configuration that is data, and found two things still missing: what each piece of work was
+   given, kept in its entry, and a rule for a definition's identity across builds, which nothing here specifies.
 
 5. **In development, each step runs on the reference as well.** The reference is a second answer to every input,
    so a difference between it and `core/` is a defect that names the input, found while an application is being
@@ -999,39 +1034,34 @@ All eight are the owner's, taken 2026-12-10. Decisions 2 and 4 to 7 are what the
 not enough. That agreement is not a review by anyone independent: the four were written by
 agents of one lineage.
 
-1. **The configuration is data.** It costs `awaits`, and makes a sequence of work a declaration.
-   [Section 6.1](#61-the-configuration-is-data) has what the decision finds and what follows.
-2. **A failed commit closes the system**, for `aborted` and for `unknown`, which stay two kinds in the type. No
-   replay is built, and pull request 236 waits. It costs a restart where a retry might have served.
-3. **A value is plain data and nothing else:** nothing, a truth, a number, text, a list, and an object of these. A
-   `Map`, a `Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a state's
-   data, an event, an ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set`
-   or instance in any state's data, and its wire is JSON. It costs apack three dates and one error in data, twelve
-   kinds of event with a date and four with a set, two answers, one arm of one type, and the hotkey's
-   `preventDefault`, which has no replacement yet. **Taken in two stages.** The rule is on in this package from
-   the second step of section 13, which costs apack nothing while it installs `legacy`. It is on for apack only once
-   the three items of [section 5.3](#53-data-is-values) are done and each date and set that changes is shown to
-   make no use of it worse. That second stage is where the decision may be looked at again, with the evidence.
-4. **State data may not hold itself, and a value reached twice is a value, not a cell.** A cycle is refused. An
-   object may sit in two places, and an edit through one of them changes that place alone. That is what the
-   data is after it has crossed the wire or been read back from rows, where nothing is shared, so it is the only
-   meaning that survives a restart. It changes what the draft does today, which is to change both places
-   (`door/draft.ts`). Refusing a cycle alone would not do: what is left is a graph with shared nodes, and a
-   draft that finishes from the paths it wrote would leave the other place stale. Together they buy a draft
-   that costs what it touches.
-5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the exemplars
-   `follows`, `exit` and `invariants` are owed.
-6. **The workspace gates the paper, not apack's move.** apack moves after milestones 1 and 2 and the other steps
-   [section 13](#13-sequence-and-gates) puts before it, once what the move
-   measures is written down (pull request 241, section 8). An earlier version of this document put the workspace
-   first.
-7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9 and
-   11, and gives up nothing the present evidence could hold anyway.
-8. **What leaves waits for the disk, on apack's store too.**
-   [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step with an
-   output one sync, about three milliseconds on the one machine read, and a write with no output nothing. The
-   figure is confirmed by a reading on apack's own store when its adapter is written. That reading is where the
-   decision may be looked at again, and the bounds are options, so a worse figure changes a number first.
+1. **The configuration is data.** It costs `awaits`, and with it a sequence of work inside one ask, which is written
+as states until declared phases are built. [Section 6.1](#61-the-configuration-is-data) has what the decision finds
+and what follows. 2. **A failed commit closes the system**, for `aborted` and for `unknown`, which stay two kinds in
+the type. No replay is built, and pull request 236 waits. It costs a restart where a retry might have served. 3. **A
+value is plain data and nothing else:** nothing, a truth, a number, text, a list, and an object of these. A `Map`, a
+`Set`, a `Date`, bytes, an `Error`, a function and an instance of a class are refused in a state's data, an event, an
+ask and an answer. [The count](#what-apack-holds-today) is why: apack keeps no `Map`, `Set` or instance in any state's
+data, and its wire is JSON. It costs apack three dates and one error in data, twelve kinds of event with a date and
+four with a set, two answers, one arm of one type, and the hotkey's `preventDefault`, which has no replacement yet.
+**Taken in two stages.** The rule is on in this package from the second step of section 13, which costs apack nothing
+while it installs `legacy`. It is on for apack only once the three items of [section 5.3](#53-data-is-values) are done
+and each date and set that changes is shown to make no use of it worse. That second stage is where the decision may be
+looked at again, with the evidence. 4. **State data may not hold itself, and a value reached twice is a value, not a
+cell.** A cycle is refused. An object may sit in two places, and an edit through one of them changes that place alone.
+That is what the data is after it has crossed the wire or been read back from rows, where nothing is shared, so it is
+the only meaning that survives a restart. It changes what the draft does today, which is to change both places
+(`door/draft.ts`). Refusing a cycle alone would not do: what is left is a graph with shared nodes, and a draft that
+finishes from the paths it wrote would leave the other place stale. Together they buy a draft that costs what it
+touches. 5. **A form with no exemplar is removed, by a check.** `effect` goes into `holds`. It costs writing the
+exemplars `follows`, `exit` and `invariants` are owed. 6. **The workspace gates the paper, not apack's move.** apack
+moves after milestones 1 and 2 and the other steps [section 13](#13-sequence-and-gates) puts before it, once what the
+move measures is written down (pull request 241, section 8). An earlier version of this document put the workspace
+first. 7. **The paper is split into the model and this profile, and re-pinned.** It costs rewriting sections 5.4, 9
+and 11, and gives up nothing the present evidence could hold anyway. 8. **What leaves waits for the disk, on apack's
+store too.** [Section 5.5](#55-what-leaves-waits-for-the-disk-on-apacks-store-too) builds it. It costs an idle step
+with an output one sync, about three milliseconds on the one machine read, and a write with no output nothing. The
+figure is confirmed by a reading on apack's own store when its adapter is written. That reading is where the decision
+may be looked at again, and the bounds are options, so a worse figure changes a number first.
 
 Also settled: `graph/` is kept and frozen. It has a consumer, apack's pack build (`validate-graphs.ts`,
 `validate-machine-handlers.ts`). It reads declared tables, removing `awaits` deletes its reader that follows
@@ -1042,8 +1072,11 @@ not built: it suspends a function between two commits, which the configuration c
 
 The first three go in this order, and the execution plan cuts them into eight pull requests. **One gate is on every
 step: no real use gets worse.** An exemplar, or an apack file written against the change, is no longer and no harder
-to read than before, and where one is, the step stops and reports it. Step 2 is where this is most at risk: a field
-that held a `Date` holds a number, and an event that carried a `Set` carries a list.
+to read than before, and where one is, the step stops and reports it. The plan adds one feature before step 1, an
+import on SQLite through the public package and the Vue binding, that every step after it keeps passing: it is the one
+place the package, a real store and the binding meet before the workspace of step 9. Step 2 is where a real use is
+most at risk of getting worse: a field that held a `Date` holds a number, and an event that carried a `Set` carries a
+list.
 
 | | Builds | Its gate |
 |---|---|---|
@@ -1112,6 +1145,11 @@ that held a `Date` holds a number, and an event that carried a `Set` carries a l
 - pull request 239 at its head `49f27af`: `givenOf` gives the contract's symbol;
 - on elmdb's `feat/elmdb-v3`: `last_commit` gives the reading sequence inside a unit; in `spankyed/hardwood`:
   `reader` recovers a poisoned session first.
+
+**Read and not run, for the corrections after this document merged:** `host/index.ts`, where `turn` queues what
+a watcher is told while a step runs; `door/forms.ts`, where the list of cleanups drops what each returns, and
+`type-tests/forms.ts`, which takes an asynchronous one; `checks/real/sqlite-store.mjs`, which has a watermark and
+checkpoints on a timer; and in apack at `1b6afd4107`, where `INSTALL_PACK` and `terminal.RESTART_TERMINAL` are.
 
 **Not verified:**
 
