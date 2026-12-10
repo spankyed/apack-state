@@ -902,31 +902,25 @@ the order is the rule's: the claim, the failing case, `reference/`, then `core/`
   what a peer sends, and what work, a timer or a hold gives are not changed.
 - `Kernel` gains `run(config, address)`, the run of what runs there or `undefined`. `Value` is not changed. The host
   gives it beside `read`, from the configuration a reader is shown.
-- `Handle` is not changed, and `start`, `startFor`, `at` and `child` give what they give today. Nothing
-  `package/index.ts` exports can name a run. `runtime/` gives the binding what it needs to send and ask with one, and
-  the package's `system` does not pass it on: say in the pull request whether that is a type left out or a wrapper,
-  whichever `package/types.ts` makes smaller.
-- The defect for an address no state was ever started at is decided as it is today, by `named`, whether or not a run
-  is named.
+- `Handle` is not changed, and `start`, `startFor`, `at` and `child` give what they give today. A new type,
+  `ShownRun<E, A>`, is an address and a run, carrying the events and asks its handle did. `system.shown(handle)` gives
+  one for the run a reader is shown there now, or `undefined` where it is shown nothing. `system.send` and
+  `system.ask` take a `Handle` or a `ShownRun`. Nothing else takes a `ShownRun`: `stop`, `read`, `child`, `drain` and
+  the binding's `useState` refuse it, and a type test holds each.
+- `system.send` and `system.ask` pass a `ShownRun`'s run. The defect for an address no state was ever started at is
+  decided as it is today, by `named`, whether or not a run is named.
 - The binding keeps, for each address it reads, the run beside the snapshot, taken at the same moment, in the one box.
-  Row 9's mirror carries the run beside it.
-- **One binding, one run.** What `useState` gives takes its address once, when it is set up, and binds the first run
-  it is shown there. Its `send` names that run from then on. It never shows another run: what `state` shows when its
-  run ends is what each form shows today when its state stops, and that does not change again. Before it is shown any
-  run, `send` goes by place, as today.
-- A source that later gives another address is a defect, naming both addresses, and the binding stays where it was.
-- The binding gives `runKey(handle)`, beside `useState`: text that is the address and the run a reader is shown there,
-  or the address alone where it is shown nothing. It is what a component is keyed by.
-- A binding whose run has ended, at an address where another run is now shown, is a defect, once for each binding: it
-  names the address and says to key the component by `runKey`.
+  `Bound.send` takes the address and the run from that one box, so that a component whose source moved to another
+  address never sends a new address with an old run. It names the run last shown at its address, and goes on naming it
+  while it is shown nothing there. It sends by place only where it was never shown a run there, which a component that
+  mounts while nothing is shown is: the box of an address nobody reads is dropped, so what an earlier component was
+  shown does not count. Row 9's mirror carries the run beside it.
 - A `Bound.send` that reached nothing resolves as any send does. Row 14 waits on it and reads nothing from it
   resolving.
 - A run is not kept across a system made again: nothing here writes one down.
 
-**The claim.** Two are added: an event or an ask that names a run is taken by that run or by none; and a binding shows
-and sends to the first run it was shown, and no other. No claim is reworded, and `handle.is-an-address` stays true and
-held. One case is turned round, in `checks/package/package.test.mjs`: after a stop and a start, the binding that was
-there does not show the new run. If a claim holds that case, stop and report which.
+**The claim.** One is added: an event or an ask that names a run is taken by that run or by none. No claim is
+reworded, and `handle.is-an-address` stays true and held.
 
 **Cases**, in `conformance/` for both kernels and through the package on SQLite:
 
@@ -938,22 +932,18 @@ there does not show the new run. If a claim holds that case, stop and report whi
   with its run already, so this holds without the new comparison and kills none of the mutants below. It is here so
   that it stays so.
 - Through the binding, on row 0a's feature: the component is shown a run, the state is stopped and started again with
-  the sync held, and the click reaches nothing. A component mounted for the new run, once that is shown, has its click
-  taken.
-- A closure made under one run and called under the next: a component is shown a run and keeps its `send`, the state
-  is stopped and started again and the new run is published, and the kept `send` reaches nothing. This is the toast's
-  Undo, and it is the case a binding that follows its address fails.
-- A component keyed by `runKey` is unmounted and mounted again when its state is started again, and the new one sends
-  to the new run. One not keyed reports the defect above, once.
-- A source that gives another address after setup is the defect above, and what is sent still goes to the first.
-- A component never shown a run at its address sends by place, and binds the first run it is then shown.
-- A type test: nothing `package/index.ts` exports takes or gives a run but `runKey`, which gives text.
+  the sync held, and the click reaches nothing. Then the component is given the new snapshot and the click is taken.
+- Through the binding, for a keyed child: it is removed and that is published, it is added again and that is held, and
+  the click reaches nothing. This is the case a binding that forgets the run when shown nothing fails.
+- A component never shown a run at its address sends by place.
+- `system.shown` gives `undefined` where nothing is shown, and a `ShownRun` that reaches only that run where one is. A
+  `ShownRun` built by hand for an address nothing was ever started at is the defect it is today.
+- A source that moves from one address to another, in the binding: the next send names the new address's run.
 - An event whose `run` is `NaN`, a negative number or text reaches nothing, in both kernels alike.
 - A handle from `start` and one from `at` reach whoever is there, before and after a stop and a start.
 
-**Mutants** the cases must kill: compare nothing; give a moved state a new run; let `Bound.send` send by place; let a
-binding show the next run at its address; let `Bound.send` name the run shown now and not the one it bound; let
-`runKey` leave the run out; compare the run a reader is shown and not the one committed.
+**Mutants** the cases must kill: compare nothing; give a moved state a new run; let `Bound.send` send by place; let it
+send by place once it is shown nothing; compare the run a reader is shown and not the one committed.
 
 **Verify.** `npm run check` passes with the new claim held, and no case that existed before the row is changed. What
 wraps a `Kernel` gains `run` with it, `checks/differential/host.test.mjs` among them.
