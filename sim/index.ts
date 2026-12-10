@@ -4,11 +4,10 @@
 //
 // Port-member fault matrix (RFC §5.2):
 // - Store.step: `aborted`, `unknown`, `throw-before` (before `run(unit)`), `throw-after` (after committing rows).
-// - Store.committed: `throw-committed` (read throws when armed by the schedule).
-// - Store.durable: `throw-durable` (throws once armed by the schedule, e.g. on `close()`), `throw-durable-init`
-//   (throws immediately on host startup).
-// - Store.watch: `throw-watch` (throws when registering the watcher on host startup); watcher notifications may be
-//   delivered `duplicate`, `out-of-order`, or `both` on schedule lanes.
+// - Store.committed: `throw-committed` (throws once armed by the schedule).
+// - Store.durable: `throw-durable` (throws once armed by the schedule, on startup if armed before `host()`, or on `close()`).
+// - Store.watch: `throw-watch` (throws when registering the watcher once armed by the schedule); watcher notifications
+//   may be delivered `duplicate`, `out-of-order`, or `both` on schedule lanes.
 // - Clock.now: cannot fail on a real JavaScript clock (`Date.now()` never throws; backward wall-clock jumps are
 //   ordinary `Time` values covered by `host.time-never-goes-back`).
 // - Clock.after: timer registration is in-process (`setTimeout` cannot fail for finite waits; `package/` chunks long
@@ -22,12 +21,7 @@ import type { Unit } from '../contract/index.ts'
 import type { Calls, Clock, StepEnded, Store, StoreTold } from '../host/index.ts'
 
 export type StoreStepFault = 'aborted' | 'unknown' | 'throw-before' | 'throw-after'
-export type StoreMemberFault =
-  | StoreStepFault
-  | 'throw-committed'
-  | 'throw-durable'
-  | 'throw-durable-init'
-  | 'throw-watch'
+export type StoreMemberFault = StoreStepFault | 'throw-committed' | 'throw-durable' | 'throw-watch'
 export type WatchFault = 'duplicate' | 'out-of-order' | 'both'
 export type ClockFault = 'cancel-throws' | 'duplicate-expiry'
 export type CallsFault = 'work-throws' | 'work-rejects' | 'acquire-throws' | 'release-throws'
@@ -114,12 +108,8 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
   let told: StoreTold | undefined
   let nextFault: NextStepFault | undefined
   let committedFault: Error | undefined
-  let durableFault: Error | undefined = storeFaults.includes('throw-durable-init')
-    ? new Error('simulated store.durable failed on init')
-    : undefined
-  let watchThrow: Error | undefined = storeFaults.includes('throw-watch')
-    ? new Error('simulated store.watch failed')
-    : undefined
+  let durableFault: Error | undefined
+  let watchThrow: Error | undefined
   let cancelFault: Error | undefined
   let workFault: { readonly mode: 'throw' | 'reject'; readonly error: Error } | undefined
   let acquireFault: Error | undefined
@@ -160,6 +150,10 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
     } else if (kind === 'throw-durable') {
       schedule.later(lane('fault store throw-durable'), () => {
         durableFault = new Error('simulated store.durable threw')
+      })
+    } else if (kind === 'throw-watch') {
+      schedule.later(lane('fault store throw-watch'), () => {
+        watchThrow = new Error('simulated store.watch failed')
       })
     }
   }
@@ -266,27 +260,15 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
       return { kind: 'committed', commit }
     },
     committed: () => {
-      if (committedFault !== undefined) {
-        const error = committedFault
-        committedFault = undefined
-        throw error
-      }
+      if (committedFault !== undefined) throw committedFault
       return commit
     },
     durable: () => {
-      if (durableFault !== undefined) {
-        const error = durableFault
-        durableFault = undefined
-        throw error
-      }
+      if (durableFault !== undefined) throw durableFault
       return durable
     },
     watch: (tell) => {
-      if (watchThrow !== undefined) {
-        const error = watchThrow
-        watchThrow = undefined
-        throw error
-      }
+      if (watchThrow !== undefined) throw watchThrow
       told = tell
       return () => {
         told = undefined

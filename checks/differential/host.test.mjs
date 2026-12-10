@@ -2086,43 +2086,61 @@ for (const [name, kernel] of kernels) {
       const closed = []
       const sendErrors = []
       const ends = []
-      const h = host({
-        kernel,
-        store: s.store,
-        clock: s.clock,
-        calls: s.calls,
-        outside: { defect: (d) => void defects.push(d.message) },
-        watch: { ended: (to, outcome) => void ends.push([to, outcome.ok ? 'ok' : outcome.failure.kind]) },
-      })
-      h.onClose((why) => void closed.push(why))
-      h.start(
-        's',
-        define({
-          data: { n: 0 },
-          on: { PUT: (_e, { data }) => (s.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
-          answers: {
-            SAVE: {
-              work: () => 'v',
-              done: (outcome, { data }) => (
-                s.store.put('saved', outcome.ok ? 1 : 0),
-                answered('saved', { data: { n: data.n + 1 } })
-              ),
-            },
+      let h
+      const def = define({
+        data: { n: 0 },
+        on: { PUT: (_e, { data }) => (s.store.put('n', data.n + 1), { data: { n: data.n + 1 } }) },
+        answers: {
+          SAVE: {
+            work: () => 'v',
+            done: (outcome, { data }) => (
+              s.store.put('saved', outcome.ok ? 1 : 0),
+              answered('saved', { data: { n: data.n + 1 } })
+            ),
           },
-        }),
-      )
+        },
+      })
       schedule.does(
         'caller',
+        [
+          'boot',
+          () => {
+            h = host({
+              kernel,
+              store: s.store,
+              clock: s.clock,
+              calls: s.calls,
+              outside: { defect: (d) => void defects.push(d.message) },
+              watch: {
+                leaves: (_output, commit) => {
+                  ok(commit <= s.store.durableCount(), `commit ${commit} left above durable ${s.store.durableCount()}`)
+                },
+                ended: (to, outcome) => void ends.push([to, outcome.ok ? 'ok' : outcome.failure.kind]),
+              },
+            })
+            h.onClose((why) => void closed.push(why))
+            h.start('s', def)
+          },
+        ],
         [
           'put',
           () =>
             void h.send('s', { type: 'PUT' }).catch((error) => {
-              sendErrors.push(error instanceof CommitFailed ? error.kind : String(error))
+              ok(error instanceof CommitFailed, 'send rejection must be CommitFailed')
+              sendErrors.push(error.kind)
             }),
         ],
         ['ask', () => void h.ask('s', 'SAVE', undefined, { from: 'a1' })],
       )
       return () => {
+        ok(ends.length <= 1, 'ask ended at most once')
+        if (closed.length > 0) {
+          equal(closed.length, 1, 'host closes at most once')
+          equal(defects.length, 1, 'exactly one defect explains the store fault close')
+        } else {
+          equal(defects.length, 0, 'clean run reports no defect')
+          equal(sendErrors.length, 0, 'clean run has no send error')
+        }
         log.push({
           closed,
           defects,
@@ -2134,18 +2152,25 @@ for (const [name, kernel] of kernels) {
       }
     }
 
-    // 1. Same seed replays the exact same sequence of faulted runs
+    // 1. Same seed replays the exact same sequence of faulted runs across all store member faults and watch anomalies
     const runA = []
     const runB = []
-    const faults = { store: ['aborted', 'throw-before', 'throw-after', 'throw-committed'], watch: 'both' }
-    const resA = await sample(buildScenario(faults, runA), { seed: 42, runs: 25 })
-    const resB = await sample(buildScenario(faults, runB), { seed: 42, runs: 25 })
+    const faults = {
+      store: ['aborted', 'throw-before', 'throw-after', 'throw-committed', 'throw-durable', 'throw-watch'],
+      watch: 'both',
+    }
+    const resA = await sample(buildScenario(faults, runA), { seed: 42, runs: 30 })
+    const resB = await sample(buildScenario(faults, runB), { seed: 42, runs: 30 })
     equal(resA.failure, undefined)
     equal(resB.failure, undefined)
     equal(runA, runB, 'identical seed replays identical fault outcomes')
     ok(
       runA.some((r) => r.closed.length > 0),
       'sampled runs actually hit store faults',
+    )
+    ok(
+      new Set(runA.map((r) => JSON.stringify(r))).size > 1,
+      'sampled runs explore multiple distinct fault interleavings from the seed',
     )
 
     // 2. A deliberate assertion failure under a schedule-driven fault replays cleanly via `replay(scenario, choices)`

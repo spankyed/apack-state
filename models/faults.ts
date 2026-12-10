@@ -1,21 +1,37 @@
 // Schedule-driven port faults: every member of the simulated store, clock and calls ports fails under schedule control
-// so every interleaving (before start, on event, on ask, on unawaited work/timer settling, on close) is explored and
-// replayable from its seed or choices.
+// so every interleaving (before boot, on start, on event, on ask, on unawaited work/timer settling, on close) is
+// explored and replayable from its seed or choices.
+import { everyOrder } from '@apackdev/orderings'
 import { answered, define, prepared, type Def, type Kernel } from '../contract/index.ts'
 import { equal, ok } from '../conformance/expect.ts'
-import { CommitFailed } from '../host/index.ts'
-import type { StoreStepFault } from '../sim/index.ts'
+import { CommitFailed, host } from '../host/index.ts'
+import { sim, type StoreStepFault } from '../sim/index.ts'
 import { every, type Model } from './kit.ts'
 import type { World } from './world.ts'
 
-/** A small state that writes on an event and runs two-phase work on an ask (exercising awaited and unawaited steps). */
-const writer = (w: World): Def =>
+/** A small state that writes on an event (and arms a timer) and runs two-phase work on an ask. */
+const writer = (w: World, options?: { readonly armTimer?: boolean }): Def =>
   define({
-    data: { n: 0, saved: 0 },
+    data: { n: 0, saved: 0, ticked: 0 },
+    ...(options?.armTimer === true
+      ? {
+          arms: {
+            tick: {
+              after: 10,
+              expired: ({ data }) => {
+                const ticked = (data['ticked'] as number) + 1
+                w.put('ticked', ticked)
+                return { data: { ticked } }
+              },
+            },
+          },
+        }
+      : {}),
     on: {
-      PUT: (_event, { data }) => {
+      PUT: (_event, { data, arm }) => {
         const n = (data['n'] as number) + 1
         w.put('n', n)
+        if (options?.armTimer === true) arm('tick')
         return { data: { n } }
       },
     },
@@ -33,70 +49,112 @@ const writer = (w: World): Def =>
     },
   })
 
-/** Explores a single `Store.step` fault across every interleaving with `start`, `event`, `ask`, and `work settled`. */
+/** Explores a single `Store.step` fault across every interleaving with `start`, `event`, `ask`, `settled` and `expired`. */
 const runStepFault = async (kernel: Kernel, kind: StoreStepFault): Promise<number> => {
   const expectedCloseKind = kind === 'aborted' ? 'aborted' : 'unknown'
   let sawClean = 0
-  let sawSendRejected = 0
-  let sawUnawaitedFailed = 0
-  const orders = await every(kernel, { watermark: false, faults: { store: [kind] } }, (w, schedule) => {
-    w.start('s', writer(w))
-    schedule.does('caller', ['puts', () => w.event('s', 'PUT')], ['asks', () => w.ask('s', 'SAVE', 'asker')])
-    w.always(() => {
-      for (const outcomes of w.ends.values()) ok(outcomes.length <= 1, 'an ask is never ended twice')
-    })
-    return () => {
-      if (!w.closed()) {
-        sawClean += 1
-        // The fault lane ran after all steps had already committed cleanly.
-        equal(w.defects, [], 'no defect when the fault never hit a step')
-        equal(w.sendRejections, [], 'no send rejection when all steps committed')
-        equal(w.read('s')?.data['n'], 1, 'PUT committed when the fault arrived late')
-        equal(w.read('s')?.data['saved'], 1, 'SAVE committed when the fault arrived late')
-        equal(w.ends.get('asker')?.length, 1, 'asker answered once')
-        equal(w.ends.get('asker')?.[0]?.ok, true, 'asker succeeded when the fault arrived late')
-        return
-      }
-      // The fault hit some step (`start`, `PUT`, `SAVE` prepare, or unawaited `SAVE` work-settled).
-      equal(w.defects.length, 1, `exactly one defect reports the ${kind} step failure`)
-      const why = w.closedWhy()
-      ok(
-        why !== undefined && why.startsWith(`${expectedCloseKind}: `),
-        `onClose starts with ${expectedCloseKind}: (got ${String(why)})`,
+  let sawStartFailed = 0
+  let sawEventFailed = 0
+  let sawAskFailed = 0
+  let sawSettledFailed = 0
+  let sawExpiredFailed = 0
+  const orders = await every(
+    kernel,
+    { watermark: false, catchSendRejections: true, faults: { store: [kind] } },
+    (w, schedule) => {
+      const startedOutcomes: boolean[] = []
+      schedule.does(
+        'caller',
+        [
+          'starts',
+          () => w.start('s', writer(w, { armTimer: true }), undefined, undefined, (s) => void startedOutcomes.push(s)),
+        ],
+        ['puts', () => w.event('s', 'PUT')],
+        ['asks', () => w.ask('s', 'SAVE', 'asker')],
       )
-      if (w.sendRejections.length > 0) sawSendRejected += 1
-      for (const rejection of w.sendRejections) {
-        ok(rejection instanceof CommitFailed, 'send rejection is a CommitFailed instance')
-        equal(rejection.kind, expectedCloseKind, 'CommitFailed carries the store failure kind')
-      }
-      // Every ask that had been made ends once: either its answer left earlier, or `unconfirmed`.
-      const outcomes = w.ends.get('asker')
-      if (outcomes !== undefined) {
-        equal(outcomes.length, 1, 'asker ended once')
-        if (!outcomes[0]!.ok) {
-          equal(outcomes[0]!.failure.kind, 'unconfirmed', 'an ask interrupted by failed commit ends unconfirmed')
-          if (w.sendRejections.length === 0 && w.works.size === 1) sawUnawaitedFailed += 1
+      w.always(() => {
+        for (const outcomes of w.ends.values()) ok(outcomes.length <= 1, 'an ask is never ended twice')
+      })
+      return () => {
+        equal(startedOutcomes.length, 1, 'start taken callback is told once')
+        if (!w.closed()) {
+          sawClean += 1
+          // The fault lane ran after every step had already committed cleanly.
+          equal(startedOutcomes[0], true, 'start succeeded when the fault arrived late')
+          equal(w.defects, [], 'no defect when the fault never hit a step')
+          equal(w.sendRejections, [], 'no send rejection when all steps committed')
+          equal(w.read('s')?.data['n'], 1, 'PUT committed when the fault arrived late')
+          equal(w.read('s')?.data['saved'], 1, 'SAVE committed when the fault arrived late')
+          equal(w.read('s')?.data['ticked'], 1, 'timer tick committed when the fault arrived late')
+          equal(w.ends.get('asker')?.length, 1, 'asker answered once')
+          equal(w.ends.get('asker')?.[0]?.ok, true, 'asker succeeded when the fault arrived late')
+          return
         }
-      }
-      // For `aborted` and `throw-before`, the failed step wrote no rows into the store.
-      if (kind === 'aborted' || kind === 'throw-before') {
-        const shownN = w.read('s')?.data['n'] as number | undefined
-        const shownSaved = w.read('s')?.data['saved'] as number | undefined
-        equal(w.get('n'), shownN === undefined || shownN === 0 ? undefined : shownN, 'row n matches published state')
-        equal(
-          w.get('saved'),
-          shownSaved === undefined || shownSaved === 0 ? undefined : shownSaved,
-          'row saved matches published state',
+        // The fault hit one of: `start`, `event`, `ask`, unawaited `settled`, or unawaited `expired`.
+        equal(w.defects.length, 1, `exactly one defect reports the ${kind} step failure`)
+        const defect = w.defects[0]!
+        const why = w.closedWhy()
+        ok(
+          why !== undefined && why.startsWith(`${expectedCloseKind}: `),
+          `onClose starts with ${expectedCloseKind}: (got ${String(why)})`,
         )
+        if (defect.startsWith('step start commit ')) {
+          sawStartFailed += 1
+          equal(startedOutcomes[0], false, 'start taken callback reports false when start commit fails')
+          equal(w.took.length, 0, 'no step committed when start failed')
+          equal(w.sendRejections, [], 'subsequent send on closed host does not reject with CommitFailed')
+        } else {
+          equal(startedOutcomes[0], true, 'start taken callback reports true when start committed')
+          if (defect.startsWith('step event commit ')) {
+            sawEventFailed += 1
+            equal(w.sendRejections.length, 1, 'awaited send rejects once when event commit fails')
+            const rejection = w.sendRejections[0]
+            ok(rejection instanceof CommitFailed, 'send rejection is a CommitFailed instance')
+            equal((rejection as CommitFailed).kind, expectedCloseKind, 'CommitFailed carries the store failure kind')
+          } else {
+            equal(w.sendRejections, [], 'no send rejection when another step failed')
+            if (defect.startsWith('step ask commit ')) sawAskFailed += 1
+            else if (defect.startsWith('step settled commit ')) sawSettledFailed += 1
+            else if (defect.startsWith('step expired commit ')) sawExpiredFailed += 1
+            else ok(false, `unexpected step fault defect: ${defect}`)
+          }
+        }
+        // Every ask that had been made ends once: either its answer left earlier, or `unconfirmed`.
+        const outcomes = w.ends.get('asker')
+        if (outcomes !== undefined) {
+          equal(outcomes.length, 1, 'asker ended once')
+          if (!outcomes[0]!.ok) {
+            equal(outcomes[0]!.failure.kind, 'unconfirmed', 'an ask interrupted by failed commit ends unconfirmed')
+          }
+        }
+        // For `aborted` and `throw-before`, the failed step wrote no rows into the store.
+        if (kind === 'aborted' || kind === 'throw-before') {
+          const shownN = w.read('s')?.data['n'] as number | undefined
+          const shownSaved = w.read('s')?.data['saved'] as number | undefined
+          const shownTicked = w.read('s')?.data['ticked'] as number | undefined
+          equal(w.get('n'), shownN === undefined || shownN === 0 ? undefined : shownN, 'row n matches published state')
+          equal(
+            w.get('saved'),
+            shownSaved === undefined || shownSaved === 0 ? undefined : shownSaved,
+            'row saved matches published state',
+          )
+          equal(
+            w.get('ticked'),
+            shownTicked === undefined || shownTicked === 0 ? undefined : shownTicked,
+            'row ticked matches published state',
+          )
+        }
+        // Any outputs that did leave match only steps that actually committed.
+        equal(w.of('log').length, w.took.length, 'no output of the failed step left')
       }
-      // Any outputs that did leave match only steps that actually committed.
-      const leftStepCount = w.of('log').length
-      equal(leftStepCount, w.took.length, 'no output of the failed step left')
-    }
-  })
+    },
+  )
   ok(sawClean > 0, `${kind}: explored a clean ordering where the fault arrived late`)
-  ok(sawSendRejected > 0, `${kind}: explored an ordering where awaited send hit the fault`)
-  ok(sawUnawaitedFailed > 0, `${kind}: explored an ordering where unawaited work settling hit the fault`)
+  ok(sawStartFailed > 0, `${kind}: explored an ordering where start hit the fault`)
+  ok(sawEventFailed > 0, `${kind}: explored an ordering where awaited event send hit the fault`)
+  ok(sawAskFailed > 0, `${kind}: explored an ordering where ask prepare hit the fault`)
+  ok(sawSettledFailed > 0, `${kind}: explored an ordering where unawaited work settling hit the fault`)
+  ok(sawExpiredFailed > 0, `${kind}: explored an ordering where unawaited timer expiry hit the fault`)
   return orders
 }
 
@@ -108,34 +166,60 @@ export const storeStepFaults: Model['run'] = async (kernel) => {
   return total
 }
 
-/** Explores throws from `Store.committed`, `Store.durable` (at init and at `close`), and `Store.watch`. */
+/** Explores throws from `Store.committed`, `Store.durable` (at boot and at `close`), and `Store.watch` (at boot). */
 export const storeMemberFaults: Model['run'] = async (kernel) => {
   let total = 0
 
-  // 1. `store.committed()` throws at any point relative to steps
-  let sawCommittedFail = 0
+  // 1. `store.committed()` throws at any point relative to `start` and `PUT`
+  let sawStartFail = 0
+  let sawPutFail = 0
   let sawCommittedClean = 0
-  total += await every(kernel, { watermark: false, faults: { store: ['throw-committed'] } }, (w, schedule) => {
-    w.start('s', writer(w))
-    schedule.does('caller', ['puts', () => w.event('s', 'PUT')])
-    return () => {
-      if (!w.closed()) {
-        sawCommittedClean += 1
-        equal(w.defects, [], 'no defect when committed never threw on a step')
-        equal(w.read('s')?.data['n'], 1, 'PUT committed when fault arrived late')
-        return
+  total += await every(
+    kernel,
+    { watermark: false, catchSendRejections: true, faults: { store: ['throw-committed'] } },
+    (w, schedule) => {
+      const startedOutcomes: boolean[] = []
+      schedule.does(
+        'caller',
+        ['starts', () => w.start('s', writer(w), undefined, undefined, (s) => void startedOutcomes.push(s))],
+        ['puts', () => w.event('s', 'PUT')],
+      )
+      return () => {
+        equal(startedOutcomes.length, 1, 'start taken callback is told once')
+        if (!w.closed()) {
+          sawCommittedClean += 1
+          equal(startedOutcomes[0], true, 'start succeeded when committed fault arrived late')
+          equal(w.defects, [], 'no defect when committed never threw on a step')
+          equal(w.sendRejections, [], 'no send rejection when committed fault arrived late')
+          equal(w.read('s')?.data['n'], 1, 'PUT committed when fault arrived late')
+          return
+        }
+        equal(w.defects.length, 1, 'one defect for throwing store.committed')
+        ok(w.closedWhy()?.startsWith('unknown: '), `onClose begins unknown: (got ${String(w.closedWhy())})`)
+        if (w.defects[0]!.startsWith('step start commit ')) {
+          sawStartFail += 1
+          equal(startedOutcomes[0], false, 'start taken callback reports false when store.committed threw on start')
+          equal(w.sendRejections, [], 'no send rejection after closed startup')
+        } else {
+          sawPutFail += 1
+          equal(startedOutcomes[0], true, 'start committed before PUT hit store.committed throw')
+          equal(w.sendRejections.length, 1, 'PUT send rejected once with CommitFailed')
+          const rejection = w.sendRejections[0]
+          ok(
+            rejection instanceof CommitFailed && rejection.kind === 'unknown',
+            'send rejected with unknown CommitFailed',
+          )
+        }
       }
-      sawCommittedFail += 1
-      equal(w.defects.length, 1, 'one defect for throwing store.committed')
-      ok(w.closedWhy()?.startsWith('unknown: '), `onClose begins unknown: (got ${String(w.closedWhy())})`)
-      for (const rejection of w.sendRejections) {
-        ok(rejection instanceof CommitFailed && rejection.kind === 'unknown', 'send rejected with unknown CommitFailed')
-      }
-    }
-  })
-  ok(sawCommittedFail > 0 && sawCommittedClean > 0, 'throw-committed explored both failing and clean orderings')
+    },
+  )
+  ok(
+    sawStartFail > 0 && sawPutFail > 0 && sawCommittedClean > 0,
+    'throw-committed explored start-fail, put-fail and clean orderings',
+  )
 
   // 2. `store.durable()` throws when armed by a schedule lane, racing against `close()`
+  //    (sticky fault: once armed, any second call to `store.durable()` inside `failCommit` would throw uncaught)
   let sawDurableFail = 0
   let sawDurableClean = 0
   total += await every(kernel, { watermark: true, faults: { store: ['throw-durable'] } }, (w, schedule) => {
@@ -165,28 +249,81 @@ export const storeMemberFaults: Model['run'] = async (kernel) => {
   })
   ok(sawDurableFail > 0 && sawDurableClean > 0, 'throw-durable explored both failing and clean close orderings')
 
-  // 3. `store.durable()` throws on host startup (`watermark: true`) and `store.watch()` throws on host startup
-  for (const initFault of ['throw-durable-init', 'throw-watch'] as const) {
-    total += await every(kernel, { watermark: true, faults: { store: [initFault] } }, (w, schedule) => {
-      w.start('s', writer(w))
-      schedule.does('caller', ['puts', () => w.event('s', 'PUT')])
+  // 3. Schedule-chosen startup throws for `store.durable()` and `store.watch()`: `host()` itself boots on a schedule lane
+  //    so the schedule explores both the fault firing before boot (startup failure) and after boot (clean startup).
+  for (const startupFault of ['throw-durable', 'throw-watch'] as const) {
+    let sawStartupFail = 0
+    let sawStartupClean = 0
+    const orders = await everyOrder((schedule) => {
+      const s = sim(schedule, { watermark: true, faults: { store: [startupFault] } })
+      const defects: string[] = []
+      const startedOutcomes: boolean[] = []
+      let closeWhy: string | undefined
+      let h: ReturnType<typeof host> | undefined
+      let took = 0
+      const def = define({
+        data: { n: 0 },
+        on: {
+          PUT: (_e, { data }) => {
+            const n = (data['n'] as number) + 1
+            s.store.put('n', n)
+            return { data: { n } }
+          },
+        },
+      })
+      schedule.does('boot', [
+        'boots and puts',
+        () => {
+          h = host({
+            kernel,
+            store: s.store,
+            clock: s.clock,
+            calls: s.calls,
+            outside: { defect: ({ message }) => void defects.push(message) },
+            watch: { stepped: () => void (took += 1) },
+          })
+          h.onClose((why) => {
+            closeWhy = why
+          })
+          h.start('s', def, undefined, undefined, (started) => void startedOutcomes.push(started))
+          void h.send('s', { type: 'PUT' })
+        },
+      ])
       return () => {
-        ok(w.closed(), `${initFault} closes the host on startup`)
-        ok(w.closedWhy()?.startsWith('unknown: '), `${initFault} onClose starts with unknown:`)
-        equal(w.defects.length, 1, `${initFault} reports one defect`)
-        equal(w.took.length, 0, `${initFault} takes no step afterwards`)
+        ok(h !== undefined, 'boot task ran')
+        equal(startedOutcomes.length, 1, 'start taken callback was told once')
+        if (h!.closed()) {
+          sawStartupFail += 1
+          ok(
+            closeWhy?.startsWith('unknown: '),
+            `${startupFault} onClose starts with unknown: (got ${String(closeWhy)})`,
+          )
+          equal(defects.length, 1, `${startupFault} reports one startup defect`)
+          equal(startedOutcomes[0], false, `${startupFault} tells start taken(false) on closed host`)
+          equal(took, 0, `${startupFault} takes no step after startup failure`)
+        } else {
+          sawStartupClean += 1
+          equal(defects, [], `${startupFault} clean boot raises no defect`)
+          equal(startedOutcomes[0], true, `${startupFault} clean boot starts state`)
+          equal(h!.read('s')?.data['n'], 1, `${startupFault} clean boot commits and publishes PUT`)
+        }
       }
     })
+    ok(
+      sawStartupFail > 0 && sawStartupClean > 0,
+      `${startupFault} startup explored both failing and clean orderings under schedule control`,
+    )
+    total += orders
   }
 
   return total
 }
 
-/** Explores duplicate and out-of-order watcher notifications on both normal commits and a lost commit. */
+/** Explores duplicate and out-of-order watcher notifications on normal commits, lost commits, and post-regression aborts. */
 export const watcherAnomalies: Model['run'] = async (kernel) => {
   let total = 0
 
-  // Normal commits with duplicate + out-of-order (regressing) durable notifications
+  // 1. Normal commits with duplicate + out-of-order (regressing) durable notifications
   total += await every(kernel, { watermark: true, faults: { watch: 'both' } }, (w, schedule) => {
     w.start('s', writer(w))
     schedule.does(
@@ -212,7 +349,7 @@ export const watcherAnomalies: Model['run'] = async (kernel) => {
     }
   })
 
-  // Lost commit with duplicate `lost` and `durable`-after-`lost` notifications
+  // 2. Lost commit with duplicate `lost` and `durable`-after-`lost` notifications
   total += await every(kernel, { watermark: true, loses: 2, faults: { watch: 'both' } }, (w, schedule) => {
     w.start('s', writer(w))
     schedule.does('caller', ['put 1', () => w.event('s', 'PUT')], ['put 2', () => w.event('s', 'PUT')])
@@ -224,33 +361,84 @@ export const watcherAnomalies: Model['run'] = async (kernel) => {
     }
   })
 
+  // 3. Out-of-order regressing `durable(1)` after `durable(2)` followed by an `aborted` commit:
+  //    host must keep `durable = Math.max(durable, input.upTo)` so `failCommit`'s stop does not emit a false `'lost'` defect.
+  let sawAbortedAfterDurable2 = 0
+  total += await every(
+    kernel,
+    { watermark: true, catchSendRejections: true, faults: { watch: 'out-of-order', store: ['aborted'] } },
+    (w, schedule) => {
+      w.start('s', writer(w))
+      schedule.does(
+        'caller',
+        ['put 1', () => w.event('s', 'PUT')],
+        ['put 2', () => w.event('s', 'PUT')],
+        ['reads', () => w.ask('s', 'GET', 'reader')],
+      )
+      return () => {
+        if (!w.closed()) {
+          equal(w.defects, [], 'no defect when abort arrived after all commits')
+          equal(w.sendRejections, [], 'no send rejection when all commits succeeded')
+          equal(w.read('s')?.data['n'], 2, 'both PUTs published')
+          equal(w.ends.get('reader')?.[0]?.ok, true, 'read-only ask succeeded')
+          return
+        }
+        equal(
+          w.defects.length,
+          1,
+          'aborted commit after regressing durable emits only the abort defect (no false lost)',
+        )
+        ok(
+          w.closedWhy()?.startsWith('aborted: '),
+          `close reason stays aborted:, never regressed to lost (got ${String(w.closedWhy())})`,
+        )
+        const defect = w.defects[0]!
+        if (defect.startsWith('step event commit ')) {
+          equal(w.sendRejections.length, 1, 'aborted PUT rejected once')
+          ok(
+            w.sendRejections[0] instanceof CommitFailed && w.sendRejections[0].kind === 'aborted',
+            'aborted PUT rejected with aborted CommitFailed',
+          )
+        } else {
+          equal(w.sendRejections, [], 'aborted ask does not reject any event send')
+          const outcomes = w.ends.get('reader')
+          equal(outcomes?.length, 1, 'aborted ask ended once')
+          ok(!outcomes![0]!.ok && outcomes![0]!.failure.kind === 'unconfirmed', 'aborted ask ended unconfirmed')
+          if (w.durable() === 2 && w.commit() === 2) sawAbortedAfterDurable2 += 1
+        }
+      }
+    },
+  )
+  ok(sawAbortedAfterDurable2 > 0, 'explored aborted commit after durable(2) and out-of-order durable(1)')
+
   return total
 }
 
-/** Explores clock faults (`cancel-throws`, `duplicate-expiry`) and calls faults (`work-throws`, `work-rejects`, `acquire-throws`, `release-throws`). */
+/** Explores clock faults (`cancel-throws` on disarm and close, `duplicate-expiry`) and calls faults. */
 export const clockAndCallsFaults: Model['run'] = async (kernel) => {
   let total = 0
 
-  // 1. Clock faults: throwing cancel + duplicate expiry
+  const timerState = define({
+    data: { fired: 0 },
+    arms: {
+      tick: {
+        after: 10,
+        expired: ({ data }) => ({ data: { fired: (data['fired'] as number) + 1 } }),
+      },
+    },
+    on: {
+      ARM: (_e, { arm }) => void arm('tick'),
+      DISARM: (_e, { disarm }) => void disarm('tick'),
+    },
+  })
+
+  // 1a. Clock faults on explicit disarm: throwing cancel + duplicate expiry
   let sawCancelFault = 0
   let sawExpired = 0
   total += await every(
     kernel,
     { watermark: false, faults: { clock: ['cancel-throws', 'duplicate-expiry'] } },
     (w, schedule) => {
-      const timerState = define({
-        data: { fired: 0 },
-        arms: {
-          tick: {
-            after: 10,
-            expired: ({ data }) => ({ data: { fired: (data['fired'] as number) + 1 } }),
-          },
-        },
-        on: {
-          ARM: (_e, { arm }) => void arm('tick'),
-          DISARM: (_e, { disarm }) => void disarm('tick'),
-        },
-      })
       w.start('t', timerState)
       schedule.does('caller', ['arms', () => w.event('t', 'ARM')], ['disarms', () => w.event('t', 'DISARM')])
       return () => {
@@ -263,8 +451,22 @@ export const clockAndCallsFaults: Model['run'] = async (kernel) => {
       }
     },
   )
-  ok(sawCancelFault > 0, 'cancel-throws actually threw and was caught as a host fault')
+  ok(sawCancelFault > 0, 'cancel-throws actually threw on disarm and was caught as a host fault')
   ok(sawExpired > 0, 'duplicate-expiry actually fired the timer')
+
+  // 1b. Clock fault on host close (`shut()`): cancelling a live timer catches throwing cancel
+  let sawShutCancelFault = 0
+  total += await every(kernel, { watermark: false, faults: { clock: ['cancel-throws'] } }, (w, schedule) => {
+    w.start('t', timerState)
+    schedule.does('caller', ['arms', () => w.event('t', 'ARM')])
+    schedule.does('host', ['closes', () => w.close('stopping')])
+    return () => {
+      ok(w.closed(), 'host closed even if timer cancel threw during shut')
+      equal(w.defects, [], 'throwing timer cancel during shut raises no defect')
+      if (w.faults.length > 0) sawShutCancelFault += 1
+    }
+  })
+  ok(sawShutCancelFault > 0, 'cancel-throws actually threw during shut() and was caught as a host fault')
 
   // 2. Calls faults: schedule-injected work throws / rejects
   for (const callFault of ['work-throws', 'work-rejects'] as const) {

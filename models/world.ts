@@ -54,12 +54,14 @@ export interface Options {
   readonly flushes?: boolean
   /** Schedule-driven port faults on the simulated store, clock and calls ports. */
   readonly faults?: Faults
+  /** Whether to collect rejected `event()` promises into `sendRejections` instead of letting them fail unhandled. */
+  readonly catchSendRejections?: boolean
 }
 
 export interface World {
   /** Hands the kernel an input: now, or once the outputs that are leaving have left. */
   readonly send: (input: Body) => void
-  readonly start: (ref: string, state: Def, given?: Data, owner?: string) => void
+  readonly start: (ref: string, state: Def, given?: Data, owner?: string, taken?: (started: boolean) => void) => void
   readonly event: (to: string, event: string | AnyEvent) => void
   readonly ask: (to: string, name: string, from: string, args?: unknown) => void
   /** Writes a row. In a handler it is part of the step, and taken back with a handler that fails. */
@@ -196,10 +198,14 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
   return {
     send: h.input,
     start: h.start,
-    event: (to, event) =>
-      void h.send(to, typeof event === 'string' ? { type: event } : event).catch((error: unknown) => {
-        sendRejections.push(error)
-      }),
+    event: (to, event) => {
+      const sent = h.send(to, typeof event === 'string' ? { type: event } : event)
+      if (options.catchSendRejections === true) {
+        void sent.catch((error: unknown) => {
+          sendRejections.push(error)
+        })
+      }
+    },
     ask: (to, name, from, args) => void h.ask(to, name, args, { from }),
     put: s.store.put,
     get: s.store.get,
