@@ -502,6 +502,34 @@ test('simTransact.crashBetweenHandlers disarms after the next outer transact eve
   })
   equal(t.get('b'), 2)
   equal(t.get('c'), 3)
+
+  // Depth stays balanced after a mid-step crash: subsequent outer transact commits once at exit, never per nested unit
+  const t2 = simTransact(schedule, { durableOnReturn: true })
+  t2.transact(() => t2.transact(() => t2.put('base', 1)))
+  equal(t2.count(), 1)
+  t2.crashBetweenHandlers(1)
+  let crashed = false
+  try {
+    t2.transact(() => {
+      t2.transact(() => t2.put('h1', 1))
+      try {
+        t2.transact(() => t2.put('h2', 2))
+      } catch {
+        // kernel catches inner handler throw; outer transact still throws crashedMidStep
+      }
+    })
+  } catch {
+    crashed = true
+  }
+  ok(crashed, 'outer transact threw after crashBetweenHandlers')
+  equal(t2.count(), 1)
+  t2.transact(() => {
+    t2.transact(() => t2.put('after1', 1))
+    equal(t2.count(), 1, 'first nested handler does not commit before outer transact returns')
+    t2.transact(() => t2.put('after2', 2))
+    equal(t2.count(), 1, 'second nested handler does not commit before outer transact returns')
+  })
+  equal(t2.count(), 2, 'outer transact commits once when returning')
 })
 
 test('checkStore Case 5 validates the recovered commit number returned by crash()', async () => {

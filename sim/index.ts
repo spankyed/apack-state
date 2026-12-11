@@ -537,31 +537,35 @@ export const simTransact = (schedule: Schedule, options: SimTransactOptions = {}
 
   const transact: Unit = (run) => {
     depth += 1
-    if (depth === 1) {
-      nestedHandlers = 0
-      activeCrashAfter = crashAfter
-      crashAfter = undefined
-      crashedMidStep = undefined
-    }
-    const [heldRows, heldDirty] = [new Map(rows), dirty]
-    if (depth >= 2) {
-      if (crashedMidStep !== undefined) {
-        depth -= 1
-        throw crashedMidStep
-      }
-      if (activeCrashAfter !== undefined && nestedHandlers >= activeCrashAfter) {
-        activeCrashAfter = undefined
-        performCrash()
-        crashedMidStep = new Error('simulated crash between handlers')
-        depth -= 1
-        throw crashedMidStep
-      }
-    }
     try {
-      const gave = run()
+      if (depth === 1) {
+        nestedHandlers = 0
+        activeCrashAfter = crashAfter
+        crashAfter = undefined
+        crashedMidStep = undefined
+      }
+      const [heldRows, heldDirty] = [new Map(rows), dirty]
+      if (depth >= 2) {
+        if (crashedMidStep !== undefined) throw crashedMidStep
+        if (activeCrashAfter !== undefined && nestedHandlers >= activeCrashAfter) {
+          activeCrashAfter = undefined
+          performCrash()
+          crashedMidStep = new Error('simulated crash between handlers')
+          throw crashedMidStep
+        }
+      }
+      let gave: ReturnType<typeof run>
+      try {
+        gave = run()
+      } catch (error) {
+        if (crashedMidStep === undefined) {
+          rows = heldRows
+          dirty = heldDirty
+        }
+        throw error
+      }
       if (depth >= 2) nestedHandlers += 1
-      depth -= 1
-      if (depth === 0) {
+      if (depth === 1) {
         if (crashedMidStep !== undefined) {
           performCrash()
           throw crashedMidStep
@@ -581,13 +585,8 @@ export const simTransact = (schedule: Schedule, options: SimTransactOptions = {}
         }
       }
       return gave
-    } catch (error) {
-      if (crashedMidStep === undefined) {
-        rows = heldRows
-        dirty = heldDirty
-      }
+    } finally {
       depth -= 1
-      throw error
     }
   }
 
