@@ -1071,14 +1071,17 @@ const argsOf = (
 ): { readonly input: unknown } | undefined => {
   if (args === undefined) return { input: undefined }
   try {
-    return { input: args(visible(r, depth)) }
+    const input = args(visible(r, depth))
+    if (thenable(input)) throw new Refused(`the args of ${what} is synchronous, and gives what could be awaited`)
+    freeze(input, 'args')
+    return { input }
   } catch (error) {
     defect(
       w,
       `${whereOf(r.ref, r.path.slice(0, depth))}: the args of its ${what} threw, so it was not started: ${textOf(error)}`,
       {
         ref: r.ref,
-        error,
+        ...(isRefused(error) ? {} : { error }),
         inStep: true,
       },
     )

@@ -498,6 +498,8 @@ export const forwarding: readonly Case[] = [
         const entry = workEntryIn(b.config, launch.work)
         ok(entry !== undefined, `${label}: in-flight work entry exists in configuration`)
         equal(entry?.input, launch.input, `${label}: configuration work entry keeps the launch input`)
+        equal(Object.isFrozen(launch.input), true, `${label}: launch input is frozen`)
+        equal(Object.isFrozen(entry?.input), true, `${label}: configuration work entry input is frozen`)
         equal(entry?.forward, expectedForward, `${label}: configuration work entry keeps exact forward data`)
       }
 
@@ -568,6 +570,61 @@ export const forwarding: readonly Case[] = [
       checkConfig('during drain', b.config)
       b.stop('s')
       checkConfig('after stop', b.config)
+
+      // run.args, write.args, and hold.args refuse closures, non-plain values, cycles, getters, and thenables
+      let argsGetterRan = 0
+      const THEN = ['th', 'en'].join('')
+      const badArgs: ReadonlyArray<readonly [string, (d: Record<string, unknown>) => unknown]> = [
+        ['closure', (d) => ({ fn: () => d['v'] })],
+        ['map', () => ({ m: new Map([['a', 1]]) })],
+        [
+          'cycle',
+          () => {
+            const c: Record<string, unknown> = {}
+            c['self'] = c
+            return c
+          },
+        ],
+        [
+          'getter',
+          () => ({
+            get x() {
+              argsGetterRan++
+              return 1
+            },
+          }),
+        ],
+        ['thenable', () => ({ [THEN]: () => {} })],
+      ]
+      for (const [label, makeArgs] of badArgs) {
+        const badDef = define({
+          data: { v: 1 },
+          holds: { h: { args: makeArgs, acquire: () => {}, release: () => {} } },
+          run: { args: makeArgs, work: () => 1, done: () => {} },
+          write: { args: makeArgs, work: () => 2, done: () => {} },
+        })
+        const declaredBad = functionsIn(badDef)
+        const b2 = bench(kernel)
+        const out = b2.start('bad', badDef)
+        const defects = of(out, 'defect')
+        equal(
+          [of(out, 'launch').length, of(out, 'acquire').length, defects.length],
+          [0, 0, 3],
+          `${label}: run.args, write.args, and hold.args refuse non-plain/thenable input without launching or acquiring`,
+        )
+        for (const d of defects) {
+          equal(d.error, undefined, `${label}: kernel refusal defect does not expose internal Refused error`)
+          if (label === 'thenable') {
+            equal(d.message.includes('synchronous'), true, 'thenable args is refused as synchronous')
+          }
+        }
+        equal(
+          [...functionsIn(b2.config)].filter((fn) => !declaredBad.has(fn)).length,
+          0,
+          `${label}: no runtime function enters configuration from refused run/write/hold args`,
+        )
+      }
+      equal(argsGetterRan, 0, 'getters in run.args, write.args, and hold.args are never invoked')
     },
   },
 ]
