@@ -18,9 +18,11 @@
 // - exact kernel key order (`Reflect.ownKeys`) on `data`, `pending`, `armed`, and their per-key tables,
 // - identity-stable read-only mirror proxies for the outer snapshot containers (`state.value`, `data`, `pending`,
 //   `armed`, and per-key `pending`/`armed` tables) whose field values are handed out as the kernel froze them, never
-//   copied and never deep-proxied; `Bound.send` unwraps mirror proxies automatically, `toRaw()` returns the frozen
-//   kernel object for raw `System.send` or `structuredClone`, and whole-state or whole-data watches use `{ deep: true }`
-//   or a field getter (shallow `watch(bound.state, cb)` fires only on start, stop, or target change).
+//   copied and never deep-proxied; `Bound.send` unwraps mirror proxies automatically, `toRaw(bound.state.value)`
+//   always returns the frozen kernel snapshot (and its `.data`, `.pending`, `.armed` objects) for raw `System.send`
+//   or `structuredClone` (whereas `toRaw` on a child container yields to an own `__v_raw` key), and whole-state or
+//   whole-data watches use `{ deep: true }` or a field getter (shallow `watch(bound.state, cb)` fires only on start,
+//   stop, or target change).
 import {
   computed,
   inject,

@@ -1132,6 +1132,42 @@ test('deep watch, field getter watch, and toRaw(container) for System.send and s
     equal(sys.read(h)?.data.saved, payload, `raw sys.send accepts toRaw(${label}) with no defects`)
   }
   equal(defects, [], 'no defects from raw sys.send with toRaw containers')
+
+  // Even when data or a per-key table owns a `__v_raw` key, `toRaw(bound.state.value)` always returns the frozen kernel snapshot
+  const rawKeyMachine = state()({
+    data: { __v_raw: null, saved: null },
+    calls: ({ each }) => ({
+      each: each({
+        work: (key) =>
+          new Promise((resolve) => {
+            gates.set(`raw:${key}`, resolve)
+          }),
+      }),
+    }),
+    on: {
+      CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
+      TAKE: (e) => ({ data: { saved: e.payload } }),
+    },
+  })
+  const hRaw = sys.start('s-raw', rawKeyMachine)
+  await sys.send(hRaw, { type: 'CALL_KEY', key: '__v_raw' })
+  const bRaw = scope.run(() => app.runWithContext(() => useState('s-raw')))
+  const snapFromRoot = toRaw(bRaw.state.value)
+  ok(snapFromRoot === sys.read(hRaw) && Object.isFrozen(snapFromRoot), 'toRaw(state.value) ignores child __v_raw keys')
+  ok(
+    snapFromRoot.data === sys.read(hRaw).data && Object.isFrozen(snapFromRoot.data),
+    'toRaw(state.value).data is the frozen kernel data even when data owns __v_raw',
+  )
+  ok(
+    snapFromRoot.pending.each === sys.read(hRaw).pending.each && Object.isFrozen(snapFromRoot.pending.each),
+    'toRaw(state.value).pending.each is the frozen kernel table even when key is __v_raw',
+  )
+  equal(structuredClone(snapFromRoot.data).__v_raw, null)
+  equal(structuredClone(snapFromRoot.pending.each).__v_raw, true)
+  await sys.send(hRaw, { type: 'TAKE', payload: snapFromRoot.data })
+  equal(sys.read(hRaw)?.data.saved, snapFromRoot.data, 'raw sys.send accepts toRaw(state.value).data with own __v_raw')
+  equal(defects, [], 'no defects when using toRaw(state.value) with own __v_raw keys')
+
   for (const done of gates.values()) done()
   await sys.settled()
 })

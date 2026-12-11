@@ -539,11 +539,12 @@ builds it again. If `package/vue-router.ts` is still on the tree, row 0 is not d
 snapshot containers (`state.value`, `data`, `pending`, `armed`, and per-key tables) as identity-stable read-only mirror
 proxies while field values stay frozen kernel values: a shallow `watch(bound.state, cb)` or
 `watch(() => bound.state.value.data, cb)` no longer fires on per-field steps (use a field getter or `{ deep: true }`),
-`Bound.send` unwraps mirror proxies automatically, and `toRaw(...)` returns the frozen kernel object for raw
-`System.send` or `structuredClone` (0 shallow whole-state watches and 0 whole-container `structuredClone` / raw
-`System.send` uses across 144 `useState` sites in apack). Fields are compared by identity, which the kernel's sharing
-makes exact. A field read for the first time after a publication sees the current value. Nothing is leaked when a
-component is unmounted.
+`Bound.send` unwraps mirror proxies automatically, and `toRaw(bound.state.value)` always returns the frozen kernel
+snapshot (and its `.data`, `.pending`, `.armed` objects) for raw `System.send` or `structuredClone` while `toRaw` on a
+child container yields to an own `__v_raw` key (0 shallow whole-state watches and 0 whole-container `structuredClone` /
+raw `System.send` uses across 144 `useState` sites in apack). Fields are compared by identity, which the kernel's
+sharing makes exact. A field read for the first time after a publication sees the current value. Nothing is leaked when
+a component is unmounted.
 
 **Pitfalls.** Deep reactivity: only the top-level fields of `data` are tracked apart, unless measurement says
 otherwise. Tracking `at`, pending work and armed timers must still work. `legacy`'s `src/mirror.ts` did this and
