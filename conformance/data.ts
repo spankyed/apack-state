@@ -286,11 +286,21 @@ export const data: readonly Case[] = [
           )
           ok(!Object.isFrozen(defObj) && !Object.isFrozen(defObj.data), `define leaves ${label} def unfrozen`)
         }
-        // Mutated-prototype Uint8Array passed directly as a table to define() is refused via isPlain()
+        // Mutated-prototype Uint8Array, mutated-prototype Array, and Array subclass passed directly as a table to define() are refused via isPlain()
         const exoticTable = Object.setPrototypeOf(new Uint8Array(0), Object.prototype)
         ok(
           throws(() => define({ on: exoticTable as unknown as Record<string, Handler> })),
           'define refuses mutated-prototype Uint8Array as a handler table',
+        )
+        ok(
+          throws(() =>
+            define({ on: Object.setPrototypeOf([], Object.prototype) as unknown as Record<string, Handler> }),
+          ),
+          'define refuses mutated-prototype Array as a handler table',
+        )
+        ok(
+          throws(() => define({ on: new MyArr() as unknown as Record<string, Handler> })),
+          'define refuses Array subclass as a handler table',
         )
         // Non-plain object whose prototype is a revoked Proxy throws path-named TypeError in define()
         {
@@ -450,6 +460,27 @@ export const data: readonly Case[] = [
             'define refuses non-configurable writable handler-table Proxy left unfrozen by Object.freeze accessor lie',
           )
           equal(defined(wrTableDef), false, 'refused writable table accessor-lie def is not marked defined')
+
+          // Empty Proxy that dodges freezeThrough AND throws from isExtensible trap is refused (isExtensible catch returns true)
+          let extCalls = 0
+          const throwExtProxy = new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                extCalls += 1
+                return extCalls === 3 ? Date.prototype : Object.prototype
+              },
+              isExtensible() {
+                throw new Error('isExtensible trap threw')
+              },
+            },
+          )
+          const throwExtDef = { data: throwExtProxy }
+          ok(
+            throws(() => define(throwExtDef)),
+            'define refuses pass-3 liar Proxy whose isExtensible trap throws',
+          )
+          equal(defined(throwExtDef), false, 'refused throwing-isExtensible def is not marked defined')
         }
       }
 
@@ -1159,6 +1190,15 @@ export const data: readonly Case[] = [
       equal(of(reenterOut, 'defect'), [], 're-entering already-frozen value in second event accepted')
       equal(cEvent.counts, EXPECTED_ONCE, 're-entering already-frozen value calls zero traps')
 
+      // Shared acyclic DAG inside a single entry is walked once per node (`seen.has`), not once per incoming edge
+      const cShared = counted({ a: 1 })
+      const sharedOut = b.event('s', carrying('KEEP', { left: cShared.proxy, right: [cShared.proxy] }))
+      equal(of(sharedOut, 'defect'), [], 'shared acyclic DAG accepted')
+      equal(cShared.counts, EXPECTED_ONCE, 'shared acyclic node in one input is walked only once')
+      let deepDag: Record<string, unknown> = { leaf: 1 }
+      for (let i = 0; i < 30; i++) deepDag = { l: deepDag, r: deepDag }
+      equal(of(b.event('s', carrying('KEEP', deepDag)), 'defect'), [], '30-level diamond DAG accepted without blowup')
+
       // Ask args -> answer returning the exact same value:
       // - Top-level answer runs `isRefusal(told)` (`instanceof Error`) once on the top answer object, adding 1 prototype
       //   check identically in both kernels and 0 ownKeys/getOwnPropertyDescriptor calls.
@@ -1278,7 +1318,14 @@ export const data: readonly Case[] = [
 
       for (const which of ['revoked', 'throwing-proto']) {
         const evOut = b.event('s', carrying('THROW', which))
-        equal(of(evOut, 'defect').length, 1, `on handler throwing ${which} Proxy produces a defect without throwing`)
+        const evDefects = of(evOut, 'defect')
+        equal(evDefects.length, 1, `on handler throwing ${which} Proxy produces a defect without throwing`)
+        if (which === 'revoked') {
+          ok(
+            evDefects[0]?.message.includes('[unprintable]'),
+            `revoked Proxy throw formats via textOf [unprintable] fallback: ${evDefects[0]?.message}`,
+          )
+        }
         equal(b.read('s')?.data['n'], 0, `on handler throwing ${which} Proxy leaves state unchanged`)
 
         const prepOut = b.ask('s', 'PREP_THROW', `p-${which}`, which)
