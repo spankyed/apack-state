@@ -910,6 +910,13 @@ export const CLAIMS = [
     from: `${RFC} §4`,
     needs: BEHAVIOUR,
   },
+  {
+    id: 'gate.prefix-equivalence',
+    says: 'For every schedule of syncs and every crash point, with the store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact prefix of what a store durable on return gives on the same inputs taken in the same order for the steps that were kept.',
+    from: 'held-at-the-edge RFC §5.5',
+    needs: { model: 6, differential: 6, package: 6 },
+    open: 'the runtime built-in store over transact syncs later without a watermark (firing case in checks/package/store-conformance.test.mjs; closed by row 16)',
+  },
 
   // ---- Drain and stop ----
   {

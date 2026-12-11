@@ -2201,4 +2201,140 @@ for (const [name, kernel] of kernels) {
     const replayed = await replay(failing, found.failure.choices)
     ok(replayed.error instanceof Error && replayed.error.message === 'closed with 1 defect(s)', 'replay reproduces it')
   })
+
+  // holds: gate.prefix-equivalence
+  test(`${name}: prefix equivalence holds on watermark and durable-on-return stores across crashes, and fails without a watermark when syncs lag`, async () => {
+    const makeDef = (put) =>
+      define({
+        data: { n: 0 },
+        on: {
+          PUT: (_e, { data, tell }) => {
+            const n = data.n + 1
+            put(`p${n}`, n)
+            tell({ peer: 'window' }, { type: 'PUT', n })
+            return { data: { n } }
+          },
+        },
+        answers: { GET: (_a, { data }) => data.n },
+      })
+
+    const replayDurable = (kept) => {
+      let rows = new Map()
+      let dirty = false
+      let commit = 0
+      const unit = (run) => {
+        const [held, was] = [new Map(rows), dirty]
+        try {
+          return run()
+        } catch (error) {
+          rows = held
+          dirty = was
+          throw error
+        }
+      }
+      const refStore = {
+        watermark: false,
+        step: (run) => {
+          run(unit)
+          if (dirty) {
+            dirty = false
+            commit += 1
+          }
+          return { kind: 'committed', commit }
+        },
+        committed: () => commit,
+        durable: () => commit,
+        watch: () => () => {},
+      }
+      const refOutputs = []
+      const refDef = makeDef((k, v) => {
+        rows.set(k, v)
+        dirty = true
+      })
+      const rh = host({
+        kernel,
+        store: refStore,
+        clock: { now: () => 0, after: () => () => {} },
+        watch: { leaves: (output) => void refOutputs.push(output) },
+      })
+      for (const { input } of kept) {
+        if (input.kind === 'start') rh.input({ ...input, state: refDef })
+        else rh.input(input)
+      }
+      rh.close('reference replay done')
+      return { outputs: refOutputs, rows }
+    }
+
+    const runCrashCheck = (storeOptions) =>
+      everyOrder((schedule) => {
+        const s = sim(schedule, storeOptions)
+        const left = []
+        const took = []
+        const h = host({
+          kernel,
+          store: s.store,
+          clock: s.clock,
+          calls: s.calls,
+          watch: {
+            stepped: (step) => void took.push(step),
+            leaves: (output, commit) => void left.push({ output, commit }),
+          },
+        })
+        h.start('s', makeDef(s.store.put))
+        schedule.does(
+          'caller',
+          ['put 1', () => void h.send('s', { type: 'PUT' }).catch(() => {})],
+          ['put 2', () => void h.send('s', { type: 'PUT' }).catch(() => {})],
+        )
+        schedule.does('asker', ['read', () => void h.ask('s', 'GET', undefined, { from: 'r' })])
+        let leftBefore = []
+        let tookBefore = []
+        let recovered
+        schedule.does('crash', [
+          'crashes',
+          () => {
+            leftBefore = left.slice()
+            tookBefore = took.slice()
+            recovered = s.store.crash()
+            h.close('crashed')
+          },
+        ])
+        return () => {
+          ok(recovered !== undefined)
+          for (const { output, commit } of leftBefore) {
+            ok(
+              commit <= recovered.durable,
+              `output ${output.kind} of commit ${commit} left ahead of recovered durable ${recovered.durable}`,
+            )
+          }
+          const kept = tookBefore.filter(({ commit }) => commit <= recovered.durable)
+          const ref = replayDurable(kept)
+          equal(recovered.rows, ref.rows, 'recovered rows match durable-on-return reference rows')
+          ok(
+            leftBefore.length <= ref.outputs.length,
+            `crashed run emitted ${leftBefore.length} outputs, more than reference ${ref.outputs.length}`,
+          )
+          equal(
+            leftBefore.map(({ output }) => output),
+            ref.outputs.slice(0, leftBefore.length),
+            'outputs before crash are an exact prefix of durable-on-return reference outputs',
+          )
+        }
+      })
+
+    // Passes on sim store with watermark: true (syncs later, gated)
+    const gatedRan = await runCrashCheck({ watermark: true })
+    ok(gatedRan >= 10, `explored ${gatedRan} watermark crash orderings`)
+
+    // Passes on sim store set to durable on return (watermark: false, syncsLater: false)
+    const durableRan = await runCrashCheck({ watermark: false })
+    ok(durableRan >= 4, `explored ${durableRan} durable-on-return crash orderings`)
+
+    // Fails on sim store that syncs later without a watermark, naming the output that left early
+    await rejects(
+      () => runCrashCheck({ watermark: false, syncsLater: true }),
+      /left ahead of recovered durable/,
+      'crash check fails when syncs lag without a watermark',
+    )
+  })
 }

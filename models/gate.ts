@@ -1,8 +1,9 @@
 // The durability gate: a store that says how far it is durable, late, in any order against the steps that commit.
-import { define, prepared, type Def, type Kernel } from '../contract/index.ts'
+import { define, prepared, type Def, type Kernel, type Output, type Unit } from '../contract/index.ts'
 import { equal, ok } from '../conformance/expect.ts'
+import { host, type Store } from '../host/index.ts'
 import { every, type Model } from './kit.ts'
-import type { World } from './world.ts'
+import type { Left, Took, World } from './world.ts'
 
 /** A state whose PUT writes a row and tells a peer, with an ask that reads and one that is refused. */
 const counter = (w: World): Def =>
@@ -149,3 +150,186 @@ const stopping = (kernel: Kernel, flushes: boolean): Promise<number> =>
   })
 
 export const stop: Model['run'] = async (kernel) => (await stopping(kernel, false)) + (await stopping(kernel, true))
+
+/** A state with single-handler writes, two-handler internal raises, and a read-only ask for crash prefix checks. */
+const crashable = (put: (key: string, value: unknown) => void): Def =>
+  define({
+    data: { n: 0 },
+    on: {
+      PUT: (_event, { data, tell }) => {
+        const n = (data['n'] as number) + 1
+        put(`put:${n}`, n)
+        tell({ peer: 'window' }, { type: `PUT:${n}` })
+        return { data: { n } }
+      },
+      MULTI: (_event, { data, tell, raise }) => {
+        const n = (data['n'] as number) + 1
+        put('m1', n)
+        tell({ peer: 'window' }, { type: `M1:${n}` })
+        raise({ type: 'SECOND' })
+        return { data: { n } }
+      },
+    },
+    internal: {
+      SECOND: (_event, { data, tell }) => {
+        const n = (data['n'] as number) + 1
+        put('m2', n)
+        tell({ peer: 'window' }, { type: `M2:${n}` })
+        return { data: { n } }
+      },
+    },
+    answers: {
+      GET: (_args, { data }) => data['n'],
+    },
+  })
+
+/** Replays `kept` inputs on a fresh durable-on-return store and returns its outputs and final rows. */
+const replayDurable = (
+  kernel: Kernel,
+  kept: readonly Took[],
+): { readonly outputs: readonly Output[]; readonly rows: ReadonlyMap<string, unknown> } => {
+  let rows = new Map<string, unknown>()
+  let dirty = false
+  let commit = 0
+  const unit: Unit = (run) => {
+    const [held, was] = [new Map(rows), dirty]
+    try {
+      return run()
+    } catch (error) {
+      rows = held
+      dirty = was
+      throw error
+    }
+  }
+  const store: Store = {
+    watermark: false,
+    step: (run) => {
+      run(unit)
+      if (dirty) {
+        dirty = false
+        commit += 1
+      }
+      return { kind: 'committed', commit }
+    },
+    committed: () => commit,
+    durable: () => commit,
+    watch: () => () => {},
+  }
+  const outputs: Output[] = []
+  const refDef = crashable((key, value) => {
+    rows.set(key, value)
+    dirty = true
+  })
+  const h = host({
+    kernel,
+    store,
+    clock: { now: () => 0, after: () => () => {} },
+    watch: {
+      leaves: (output) => void outputs.push(output),
+    },
+  })
+  for (const { input } of kept) {
+    if (input.kind === 'start') h.input({ ...input, state: refDef })
+    else h.input(input)
+  }
+  h.close('reference replay done')
+  return { outputs, rows }
+}
+
+/** Asserts prefix equivalence of `left` against a durable-on-return replay of kept inputs (`commit <= durable`). */
+const assertPrefix = (
+  kernel: Kernel,
+  took: readonly Took[],
+  left: readonly Left[],
+  recovered: { readonly durable: number; readonly rows: ReadonlyMap<string, unknown> },
+): void => {
+  for (const { output, commit } of left) {
+    ok(
+      commit <= recovered.durable,
+      `output ${output.kind} of commit ${commit} left ahead of recovered durable ${recovered.durable}`,
+    )
+  }
+  const kept = took.filter(({ commit }) => commit <= recovered.durable)
+  const ref = replayDurable(kernel, kept)
+  equal(recovered.rows, ref.rows, 'recovered rows match durable-on-return reference rows for kept commits')
+  ok(
+    left.length <= ref.outputs.length,
+    `crashed run emitted ${left.length} outputs, more than reference ${ref.outputs.length}`,
+  )
+  equal(
+    left.map(({ output }) => output),
+    ref.outputs.slice(0, left.length),
+    'outputs that left before crash are an exact prefix of durable-on-return reference outputs',
+  )
+}
+
+export const prefixEquivalence: Model['run'] = async (kernel) => {
+  let sawCrashBeforeSync = 0
+  let sawCrashMidStep = 0
+
+  // 1. Crash at every schedule point relative to commits and syncs (between a commit and its sync)
+  const betweenCommitAndSync = await every(kernel, { watermark: true }, (w, schedule) => {
+    w.start('s', crashable(w.put))
+    schedule.does('user', ['puts', () => w.event('s', 'PUT')], ['multi', () => w.event('s', 'MULTI')])
+    schedule.does('asker', ['reads', () => w.ask('s', 'GET', 'reader')])
+    let leftBefore: readonly Left[] = []
+    let tookBefore: readonly Took[] = []
+    let recovered: { readonly durable: number; readonly rows: ReadonlyMap<string, unknown> } | undefined
+    schedule.does('crash', [
+      'crashes',
+      () => {
+        leftBefore = w.left.slice()
+        tookBefore = w.took.slice()
+        if (w.commit() > w.durable()) sawCrashBeforeSync += 1
+        recovered = w.crash()
+        w.close('simulated crash')
+      },
+    ])
+    return () => {
+      ok(recovered !== undefined, 'crash ran')
+      assertPrefix(kernel, tookBefore, leftBefore, recovered)
+    }
+  })
+  ok(sawCrashBeforeSync > 0, 'explored crashes between a commit and its sync')
+
+  // 2. Crash between two handlers of one step (handler 1 wrote and raised, crash before handler 2)
+  const betweenHandlers = await every(kernel, { watermark: true, catchSendRejections: true }, (w, schedule) => {
+    w.start('s', crashable(w.put))
+    schedule.does(
+      'user',
+      ['puts', () => w.event('s', 'PUT')],
+      [
+        'multi crashes mid-step',
+        () => {
+          w.failNext({ kind: 'crash-between-handlers', after: 1 })
+          w.event('s', 'MULTI')
+          sawCrashMidStep += 1
+        },
+      ],
+    )
+    return () => {
+      ok(w.closed(), 'host closed after crash between handlers')
+      equal(w.get('m1'), undefined, 'handler 1 row was discarded by crash between handlers')
+      equal(w.get('m2'), undefined, 'handler 2 row was never written')
+      equal(w.durableGet('m1'), undefined, 'handler 1 row is not durable')
+      equal(w.durableGet('m2'), undefined, 'handler 2 row is not durable')
+      for (const { output } of w.left) {
+        if (output.kind === 'send') {
+          ok(
+            !output.event.type.startsWith('M1:') && !output.event.type.startsWith('M2:'),
+            'no output of crashed multi-handler step left',
+          )
+        }
+      }
+      const durableRows = new Map<string, unknown>()
+      for (const k of ['put:1', 'm1', 'm2']) {
+        const v = w.durableGet(k)
+        if (v !== undefined) durableRows.set(k, v)
+      }
+      assertPrefix(kernel, w.took, w.left, { durable: w.durable(), rows: durableRows })
+    }
+  })
+  ok(sawCrashMidStep > 0, 'explored crashes between two handlers of one step')
+
+  return betweenCommitAndSync + betweenHandlers
+}

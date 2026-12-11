@@ -2,8 +2,17 @@
 // `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
 import { type Each, state } from '../door/index.ts'
-import { address, system, windowFrame, type ChildOf, type Port, type Shape, type System } from '../package/index.ts'
-import { connect, defectGuard, fromEvents, waitFor } from '../package/testing.ts'
+import {
+  address,
+  system,
+  windowFrame,
+  type ChildOf,
+  type Port,
+  type Shape,
+  type Store,
+  type System,
+} from '../package/index.ts'
+import { checkStore, connect, defectGuard, fromEvents, waitFor } from '../package/testing.ts'
 
 type App = {
   here: {}
@@ -292,5 +301,39 @@ export const loudDefects = [
     expects(this: Bound) {
       return this.n > 0
     },
+  }),
+]
+
+declare const someStore: Store
+// holds: package.called-unbound
+export const storeChecksUnbound = [
+  checkStore({
+    create: () => ({
+      store: someStore,
+      put: () => {},
+      get: () => undefined,
+      sync: () => {},
+      crash: () => 0,
+      crashBetweenHandlers: () => {},
+      loseTail: () => {},
+      close: () => {},
+    }),
+  }),
+  checkStore({
+    // @ts-expect-error `create` is called unbound
+    create(this: Bound) {
+      void this.n
+      return { store: someStore, put: () => {}, get: () => undefined }
+    },
+  }),
+  checkStore({
+    // @ts-expect-error `put` is called unbound
+    create: () => ({
+      store: someStore,
+      put(this: Bound) {
+        void this.n
+      },
+      get: () => undefined,
+    }),
   }),
 ]
