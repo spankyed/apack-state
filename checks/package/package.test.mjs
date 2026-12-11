@@ -965,6 +965,285 @@ test('unmounting a child reader does not retain replaced field values while anot
   )
 })
 
+// holds: package.binding-per-field
+test('an effect that sends without reading state does not track mirror version or re-run on unrelated steps', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const machine = state()({
+    data: { q: '', other: 0 },
+    on: {
+      SET_Q: (e) => ({ data: { q: e.q } }),
+      OTHER: (_e, { data }) => ({ data: { other: data.other + 1 } }),
+    },
+  })
+  const h = sys.start('s', machine)
+  const q = ref('first')
+  let syncRuns = 0
+  let preRuns = 0
+  const { scope } = setup(() => {
+    const bound = useState('s')
+    watchEffect(
+      () => {
+        syncRuns += 1
+        void bound.send({ type: 'SET_Q', q: q.value })
+      },
+      { flush: 'sync' },
+    )
+    watchEffect(() => {
+      preRuns += 1
+      void bound.send({ type: 'SET_Q', q: q.value })
+    })
+    return bound
+  })
+  t.after(() => scope.stop())
+
+  equal(syncRuns, 1, 'sync effect ran once on setup')
+  equal(preRuns, 1, 'pre effect ran once on setup')
+  for (let i = 0; i < 7; i++) await sys.send(h, { type: 'OTHER' })
+  await nextTick()
+  equal(syncRuns, 1, 'sync effect did not re-run across 7 unrelated steps')
+  equal(preRuns, 1, 'pre effect did not re-run across 7 unrelated steps')
+
+  q.value = 'second'
+  await nextTick()
+  equal(syncRuns, 2, 'sync effect ran once when its own ref q changed')
+  equal(preRuns, 2, 'pre effect ran once when its own ref q changed')
+  for (let i = 0; i < 5; i++) await sys.send(h, { type: 'OTHER' })
+  await nextTick()
+  equal(syncRuns, 2, 'sync effect did not re-run across 5 more unrelated steps')
+  equal(preRuns, 2, 'pre effect did not re-run across 5 more unrelated steps')
+  equal(sys.read(h)?.data.q, 'second')
+  equal(sys.read(h)?.data.other, 12)
+})
+
+// holds: package.binding-per-field
+test('deep watch, field getter watch, and toRaw(container) for System.send and structuredClone all work as documented', async (t) => {
+  const clock = manualClock()
+  const defects = []
+  const sys = system({ clock, onDefect: (d) => void defects.push(d.message) })
+  t.after(() => sys.close())
+  const { provide, useState } = vueBinding()
+  const app = createApp({ render: () => null })
+  provide(app, sys)
+
+  const gates = new Map()
+  const machine = state()({
+    data: { a: 0, b: 0, saved: null },
+    initial: 'idle',
+    states: {
+      idle: { on: { GO: () => ({ at: 'busy' }) } },
+      busy: { on: { BACK: () => ({ at: 'idle' }) } },
+    },
+    calls: ({ each }) => ({
+      each: each({
+        work: (key) =>
+          new Promise((resolve) => {
+            gates.set(key, resolve)
+          }),
+      }),
+    }),
+    arms: { byKey: { each: true, after: 50, expired: () => {} } },
+    on: {
+      INC_A: (_e, { data }) => ({ data: { a: data.a + 1 } }),
+      INC_B: (_e, { data }) => ({ data: { b: data.b + 1 } }),
+      TAKE: (e) => ({ data: { saved: e.payload } }),
+      CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
+      ARM_KEY: (e, { arm }) => void arm('byKey', e.key),
+    },
+  })
+  const h = sys.start('s', machine)
+  await sys.send(h, { type: 'CALL_KEY', key: 'k1' })
+  await sys.send(h, { type: 'ARM_KEY', key: 't1' })
+
+  let deepStateRuns = 0
+  let deepDataRuns = 0
+  let fieldARuns = 0
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const bound = scope.run(() =>
+    app.runWithContext(() => {
+      const b = useState('s')
+      watch(b.state, () => void (deepStateRuns += 1), { deep: true, flush: 'sync' })
+      watch(
+        () => b.state.value.data,
+        () => void (deepDataRuns += 1),
+        { deep: true, flush: 'sync' },
+      )
+      watch(
+        () => b.state.value.data.a,
+        () => void (fieldARuns += 1),
+        { flush: 'sync' },
+      )
+      return b
+    }),
+  )
+
+  await sys.send(h, { type: 'INC_B' })
+  equal(fieldARuns, 0, 'field getter for data.a did not fire on INC_B')
+  equal(deepDataRuns, 1, 'deep watch on data fired on INC_B')
+  equal(deepStateRuns, 1, 'deep watch on state fired on INC_B')
+
+  await sys.send(h, { type: 'INC_A' })
+  equal(fieldARuns, 1, 'field getter for data.a fired on INC_A')
+  equal(deepDataRuns, 2, 'deep watch on data fired on INC_A')
+  equal(deepStateRuns, 2, 'deep watch on state fired on INC_A')
+
+  await sys.send(h, { type: 'GO' })
+  equal(fieldARuns, 1, 'field getter for data.a did not fire on state move')
+  equal(deepStateRuns, 3, 'deep watch on state fired on state move')
+
+  // toRaw unwraps every mirror container to its exact frozen kernel object, safe for structuredClone and raw sys.send
+  const rawState = toRaw(bound.state.value)
+  const rawData = toRaw(bound.state.value.data)
+  const rawPending = toRaw(bound.state.value.pending)
+  const rawPendingEach = toRaw(bound.state.value.pending.each)
+  const rawArmed = toRaw(bound.state.value.armed)
+  const rawArmedByKey = toRaw(bound.state.value.armed.byKey)
+
+  const kernelSnap = sys.read(h)
+  ok(rawState === kernelSnap && Object.isFrozen(rawState), 'toRaw(state.value) is the frozen kernel snapshot')
+  ok(rawData === kernelSnap.data && Object.isFrozen(rawData), 'toRaw(state.value.data) is the frozen kernel data')
+  ok(rawPending === kernelSnap.pending && Object.isFrozen(rawPending), 'toRaw(pending) is the frozen kernel pending')
+  ok(
+    rawPendingEach === kernelSnap.pending.each && Object.isFrozen(rawPendingEach),
+    'toRaw(pending.each) is the frozen kernel per-key pending table',
+  )
+  ok(rawArmed === kernelSnap.armed && Object.isFrozen(rawArmed), 'toRaw(armed) is the frozen kernel armed')
+  ok(
+    rawArmedByKey === kernelSnap.armed.byKey && Object.isFrozen(rawArmedByKey),
+    'toRaw(armed.byKey) is the frozen kernel per-key armed table',
+  )
+
+  equal(structuredClone(rawState).data.a, 1)
+  equal(structuredClone(rawData).b, 1)
+  equal(structuredClone(rawPending).each.k1, true)
+  equal(structuredClone(rawPendingEach).k1, true)
+  equal(structuredClone(rawArmed).byKey.t1, true)
+  equal(structuredClone(rawArmedByKey).t1, true)
+
+  for (const [label, payload] of [
+    ['state', rawState],
+    ['data', rawData],
+    ['pending', rawPending],
+    ['pending.each', rawPendingEach],
+    ['armed', rawArmed],
+    ['armed.byKey', rawArmedByKey],
+  ]) {
+    await sys.send(h, { type: 'TAKE', payload })
+    equal(sys.read(h)?.data.saved, payload, `raw sys.send accepts toRaw(${label}) with no defects`)
+  }
+  equal(defects, [], 'no defects from raw sys.send with toRaw containers')
+
+  // Even when data or a per-key table owns a `__v_raw` key, `toRaw(bound.state.value)` always returns the frozen kernel snapshot
+  const rawKeyMachine = state()({
+    data: { __v_raw: null, saved: null },
+    calls: ({ each }) => ({
+      each: each({
+        work: (key) =>
+          new Promise((resolve) => {
+            gates.set(`raw:${key}`, resolve)
+          }),
+      }),
+    }),
+    on: {
+      CALL_KEY: (e, { call }) => void call('each', e.key, e.key),
+      TAKE: (e) => ({ data: { saved: e.payload } }),
+    },
+  })
+  const hRaw = sys.start('s-raw', rawKeyMachine)
+  await sys.send(hRaw, { type: 'CALL_KEY', key: '__v_raw' })
+  const bRaw = scope.run(() => app.runWithContext(() => useState('s-raw')))
+  const snapFromRoot = toRaw(bRaw.state.value)
+  ok(snapFromRoot === sys.read(hRaw) && Object.isFrozen(snapFromRoot), 'toRaw(state.value) ignores child __v_raw keys')
+  ok(
+    snapFromRoot.data === sys.read(hRaw).data && Object.isFrozen(snapFromRoot.data),
+    'toRaw(state.value).data is the frozen kernel data even when data owns __v_raw',
+  )
+  ok(
+    snapFromRoot.pending.each === sys.read(hRaw).pending.each && Object.isFrozen(snapFromRoot.pending.each),
+    'toRaw(state.value).pending.each is the frozen kernel table even when key is __v_raw',
+  )
+  equal(structuredClone(snapFromRoot.data).__v_raw, null)
+  equal(structuredClone(snapFromRoot.pending.each).__v_raw, true)
+  await sys.send(hRaw, { type: 'TAKE', payload: snapFromRoot.data })
+  equal(sys.read(hRaw)?.data.saved, snapFromRoot.data, 'raw sys.send accepts toRaw(state.value).data with own __v_raw')
+  equal(defects, [], 'no defects when using toRaw(state.value) with own __v_raw keys')
+
+  for (const done of gates.values()) done()
+  await sys.settled()
+})
+
+// holds: package.binding-per-field
+test('stopping a state or unmounting its last reader stops the mirror so retained views never track again', async (t) => {
+  const { sys, useState, setup } = mounted(t)
+  const machine = state()({
+    data: { a: 1, b: 2 },
+    on: { INC: (_e, { data }) => ({ data: { a: data.a + 1 } }) },
+  })
+
+  // 1. Unmounting the last reader calls done() -> mirror.stop()
+  const h1 = sys.start('u1', machine)
+  const s1 = setup(() => useState('u1'))
+  const oldState1 = s1.got.state.value
+  const oldData1 = oldState1.data
+  // Confirm live mirror tracks before unmount
+  const liveTracked = []
+  const probeLive = effectScope()
+  probeLive.run(() => {
+    watchEffect(
+      () => {
+        void oldState1.at
+        void oldData1.a
+        void ('a' in oldData1)
+        void Object.keys(oldData1)
+      },
+      { flush: 'sync', onTrack: (e) => void liveTracked.push(e) },
+    )
+  })
+  probeLive.stop()
+  ok(liveTracked.length > 0, 'live mirror tracks reads before unmount')
+
+  s1.scope.stop()
+  const afterUnmountTracked = []
+  const probeAfterUnmount = effectScope()
+  probeAfterUnmount.run(() => {
+    watchEffect(
+      () => {
+        equal(oldState1.at, '')
+        equal(oldData1.a, 1)
+        equal('a' in oldData1, true)
+        equal(Object.keys(oldData1), ['a', 'b'])
+      },
+      { flush: 'sync', onTrack: (e) => void afterUnmountTracked.push(e) },
+    )
+  })
+  probeAfterUnmount.stop()
+  equal(afterUnmountTracked.length, 0, 'retained mirror view tracks nothing after last reader unmounts')
+  await sys.stop(h1)
+
+  // 2. Stopping a running state stops its mirror even while a named reader stays mounted
+  const h2 = sys.start('u2', machine)
+  const s2 = setup(() => useState('u2'))
+  t.after(() => s2.scope.stop())
+  const oldState2 = s2.got.state.value
+  const oldData2 = oldState2.data
+  await sys.stop(h2)
+  const afterStopTracked = []
+  const probeAfterStop = effectScope()
+  probeAfterStop.run(() => {
+    watchEffect(
+      () => {
+        equal(oldState2.at, '')
+        equal(oldData2.a, 1)
+        equal('a' in oldData2, true)
+        equal(Object.keys(oldData2), ['a', 'b'])
+      },
+      { flush: 'sync', onTrack: (e) => void afterStopTracked.push(e) },
+    )
+  })
+  probeAfterStop.stop()
+  equal(afterStopTracked.length, 0, 'stopped state mirror tracks nothing while kept readable for named readers')
+})
+
 test('a clock moved by hand runs each timer as it falls due, in order', () => {
   const clock = manualClock(100)
   const ran = []
