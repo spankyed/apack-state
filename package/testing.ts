@@ -843,24 +843,23 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
             `row k2 survived crash despite recovered durable (${String(recovered)}) < commit2 (${String(commit2)})`,
           )
         }
+        const why = k2Kept
+          ? `recovered durable (${String(recovered)}) < commit2 (${String(commit2)})`
+          : 'row k2 is missing after crash'
         if (peersBeforeCrash.includes('k2')) {
-          violations.push('peer output SAVED(k2) left ahead of its rows (row k2 is missing after crash)')
+          violations.push(`peer output SAVED(k2) left ahead of its rows (${why})`)
         }
         if (answeredBeforeCrash) {
-          violations.push('ask answer SAVE(k2) left ahead of its rows (row k2 is missing after crash)')
+          violations.push(`ask answer SAVE(k2) left ahead of its rows (${why})`)
         }
         if (shownBeforeCrash === 'k2') {
-          violations.push('reader observed k2 ahead of its rows (row k2 is missing after crash)')
+          violations.push(`reader observed k2 ahead of its rows (${why})`)
         }
         if (defectsBeforeCrash.length > 0) {
-          violations.push(
-            `diagnostic defect left ahead of its rows (${defectsBeforeCrash[0]!.message}; row k2 is missing after crash)`,
-          )
+          violations.push(`diagnostic defect left ahead of its rows (${defectsBeforeCrash[0]!.message}; ${why})`)
         }
         if (tracesBeforeCrash.length > 0) {
-          violations.push(
-            `diagnostic trace left ahead of its rows (${tracesBeforeCrash[0]!.about}; row k2 is missing after crash)`,
-          )
+          violations.push(`diagnostic trace left ahead of its rows (${tracesBeforeCrash[0]!.about}; ${why})`)
         }
       }
       const unexpectedDefects = defectsBeforeCrash.filter((d) => !d.message.includes('intentional step 2 diagnostic'))

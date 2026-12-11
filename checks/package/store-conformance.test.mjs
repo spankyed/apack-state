@@ -1236,7 +1236,7 @@ test('checkStore has a firing lying store for every store-contract assertion in 
     /synced row k1 did not survive crash \(got undefined\)/,
   )
 
-  // Case 5: row k2 survived crash despite recovered durable < commit2
+  // Case 5: row k2 survived crash despite recovered durable < commit2 (watermark: true and watermark: false)
   await rejects(
     () =>
       checkStore({
@@ -1254,6 +1254,33 @@ test('checkStore has a firing lying store for every store-contract assertion in 
         },
       }),
     /row k2 survived crash despite recovered durable \(1\) < commit2 \(2\)/,
+  )
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            crash: () => 1,
+          }
+        },
+      }),
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('row k2 survived crash despite recovered durable (1) < commit2 (2)') &&
+          error.message.includes(
+            'peer output SAVED(k2) left ahead of its rows (recovered durable (1) < commit2 (2))',
+          ) &&
+          !error.message.includes('row k2 is missing after crash'),
+        `expected non-contradictory message when k2 survived with recovered < commit2, got: ${error.message}`,
+      )
+      return true
+    },
   )
 
   // Case 6: mid-step crash wipes previously synced base row
