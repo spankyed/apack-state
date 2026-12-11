@@ -489,7 +489,7 @@ const boxes = new WeakMap<System, Boxes>()
 const reading = (
   system: System,
   ref: string,
-): { readonly box: ShallowRef<Value | undefined>; readonly done: () => void } => {
+): { readonly box: ShallowRef<Value | undefined>; readonly view: Value | undefined; readonly done: () => void } => {
   let all = boxes.get(system)
   if (all === undefined) {
     const at: Boxes['at'] = new Map()
@@ -526,6 +526,7 @@ const reading = (
   const mine = all
   return {
     box: found.box,
+    view: found.mirror?.view,
     done: () => {
       found.readers -= 1
       if (found.readers > 0) return
@@ -566,10 +567,11 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
     }
     if (typeof source === 'string') {
       const ref = resolve === undefined ? source : resolve(source)
-      const { box, done } = reading(system, ref)
+      const { box, view, done } = reading(system, ref)
       onScopeDispose(done)
-      // A component that is being taken down still reads what it last drew
-      const last = shallowRef<Value | undefined>(box.value)
+      // A component that is being taken down still reads what it last drew. Use `view` (plain field, not `box.value`)
+      // so calling `useState(name)` inside an active effect never tracks `box`.
+      const last = shallowRef<Value | undefined>(view)
       watch(box, (now) => now !== undefined && (last.value = now), { flush: 'sync' })
       const state = computed(() => {
         if (last.value === undefined) throw new Error(`${ref} is read by a component, and no state has run there`)
@@ -577,20 +579,30 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       })
       return bound(system, state, () => ref)
     }
-    const held = shallowRef<{ readonly box: ShallowRef<Value | undefined>; readonly done: () => void }>()
+    const held = shallowRef<ShallowRef<Value | undefined>>()
+    // Keep `currentRef` and `currentDone` in plain closure variables (never reading `held.value` or `toValue(source)`
+    // outside the watcher getter) so effects writing `source` or calling `send`/`child` never pick up spurious deps.
+    let currentRef = ''
+    let currentDone: (() => void) | undefined
     watch(
       () => toValue(source).ref,
       (ref) => {
-        held.value?.done()
-        held.value = reading(system, ref)
+        currentDone?.()
+        currentRef = ref
+        const next = reading(system, ref)
+        currentDone = next.done
+        held.value = next.box
       },
       { immediate: true, flush: 'sync' },
     )
-    onScopeDispose(() => held.value?.done())
+    onScopeDispose(() => {
+      currentDone?.()
+      currentDone = undefined
+    })
     return bound(
       system,
-      computed(() => held.value?.box.value),
-      () => toValue(source).ref,
+      computed(() => held.value?.value),
+      () => currentRef,
     )
   }
 

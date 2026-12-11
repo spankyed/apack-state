@@ -1135,7 +1135,7 @@ test('deep watch, field getter watch, and toRaw(container) for System.send and s
 
   // Even when data or a per-key table owns a `__v_raw` key, `toRaw(bound.state.value)` always returns the frozen kernel snapshot
   const rawKeyMachine = state()({
-    data: { __v_raw: null, saved: null },
+    data: { __v_raw: 'mine', saved: null },
     calls: ({ each }) => ({
       each: each({
         work: (key) =>
@@ -1152,6 +1152,8 @@ test('deep watch, field getter watch, and toRaw(container) for System.send and s
   const hRaw = sys.start('s-raw', rawKeyMachine)
   await sys.send(hRaw, { type: 'CALL_KEY', key: '__v_raw' })
   const bRaw = scope.run(() => app.runWithContext(() => useState('s-raw')))
+  equal(bRaw.state.value.data.__v_raw, 'mine', 'data mirror proxy yields to its own __v_raw data field')
+  equal(bRaw.state.value.pending.each.__v_raw, true, 'per-key pending mirror proxy yields to its own __v_raw key')
   const snapFromRoot = toRaw(bRaw.state.value)
   ok(snapFromRoot === sys.read(hRaw) && Object.isFrozen(snapFromRoot), 'toRaw(state.value) ignores child __v_raw keys')
   ok(
@@ -1162,7 +1164,7 @@ test('deep watch, field getter watch, and toRaw(container) for System.send and s
     snapFromRoot.pending.each === sys.read(hRaw).pending.each && Object.isFrozen(snapFromRoot.pending.each),
     'toRaw(state.value).pending.each is the frozen kernel table even when key is __v_raw',
   )
-  equal(structuredClone(snapFromRoot.data).__v_raw, null)
+  equal(structuredClone(snapFromRoot.data).__v_raw, 'mine')
   equal(structuredClone(snapFromRoot.pending.each).__v_raw, true)
   await sys.send(hRaw, { type: 'TAKE', payload: snapFromRoot.data })
   equal(sys.read(hRaw)?.data.saved, snapFromRoot.data, 'raw sys.send accepts toRaw(state.value).data with own __v_raw')
@@ -1170,6 +1172,121 @@ test('deep watch, field getter watch, and toRaw(container) for System.send and s
 
   for (const done of gates.values()) done()
   await sys.settled()
+})
+
+// holds: package.binding-per-field
+test('handle-form and named-form bindings do not track internal refs during sync watch, setup, send, or child', async (t) => {
+  const { sys, useState, app } = mounted(t)
+  const item = state()({
+    data: { n: 0 },
+    on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+  })
+  const parent = state()({
+    data: { keys: ['k1', 'k2', 'k3'] },
+    starts: (start) => ({
+      item: start({ each: 'keys', state: item }),
+    }),
+  })
+  const pHandle = sys.start('p', parent)
+
+  const scope = effectScope()
+  t.after(() => scope.stop())
+
+  // R9-1 (1): effect that writes `which` must NOT track `held` inside handle-form sync watcher
+  const src = ref('k1')
+  const which = ref('k1')
+  const b = scope.run(() => app.runWithContext(() => useState('p')))
+  const kid = scope.run(() => app.runWithContext(() => useState(() => b.child('item', which.value))))
+  let writerRuns = 0
+  const trackedTargets = []
+  scope.run(() => {
+    watchEffect(
+      () => {
+        writerRuns += 1
+        which.value = src.value
+      },
+      { flush: 'sync', onTrack: (e) => void trackedTargets.push(e.target) },
+    )
+  })
+  src.value = 'k2'
+  equal(writerRuns, 2, 'writer effect ran initially and once when src changed')
+  ok(
+    trackedTargets.every((target) => target === src),
+    `writer effect must track only src (tracked ${trackedTargets.length} entries)`,
+  )
+  // Another writer updates `which` directly: the writer effect must NOT re-run or overwrite it
+  which.value = 'k3'
+  equal(writerRuns, 2, 'changing which externally does not re-run writer effect')
+  equal(which.value, 'k3', 'external write to which is preserved')
+
+  // R9-1 (2): calling useState(handle) first inside a running effect must NOT track `held`
+  const target = ref('k1')
+  let handleSetupRuns = 0
+  scope.run(() => {
+    watchEffect(
+      () => {
+        handleSetupRuns += 1
+        app.runWithContext(() => useState(() => b.child('item', target.value)))
+      },
+      { flush: 'sync' },
+    )
+  })
+  target.value = 'k2'
+  equal(handleSetupRuns, 1, 'changing handle target does not re-run effect that called useState(handle)')
+
+  // R9-1 (audit): calling useState(name) first inside a running effect must NOT track `box`
+  const named = state()({ data: { v: 1 } })
+  const nh = sys.start('named-setup', named)
+  let namedSetupRuns = 0
+  scope.run(() => {
+    watchEffect(
+      () => {
+        namedSetupRuns += 1
+        app.runWithContext(() => useState('named-setup'))
+      },
+      { flush: 'sync' },
+    )
+  })
+  await sys.stop(nh)
+  sys.start('named-setup', named)
+  equal(namedSetupRuns, 1, 'stopping and restarting a named state does not re-run effect that called useState(name)')
+
+  // R9-2: handle-form bound.send and bound.child must NOT track the handle getter's reactive deps
+  const sendTarget = ref('k1')
+  const kid2 = scope.run(() => app.runWithContext(() => useState(() => b.child('item', sendTarget.value))))
+  let sendRuns = 0
+  let childRuns = 0
+  scope.run(() => {
+    watchEffect(
+      () => {
+        sendRuns += 1
+        void kid2.send({ type: 'INC' })
+      },
+      { flush: 'sync' },
+    )
+    watchEffect(
+      () => {
+        childRuns += 1
+        void kid2.child('sub')
+      },
+      { flush: 'sync' },
+    )
+  })
+  await sys.settled()
+  equal(sendRuns, 1)
+  equal(childRuns, 1)
+  equal(sys.read(b.child('item', 'k1'))?.data.n, 1)
+  equal(sys.read(b.child('item', 'k2'))?.data.n, 0)
+  sendTarget.value = 'k2'
+  await sys.settled()
+  equal(sendRuns, 1, 'changing handle source does not re-run effect that only called kid.send')
+  equal(childRuns, 1, 'changing handle source does not re-run effect that only called kid.child')
+  equal(sys.read(b.child('item', 'k2'))?.data.n, 0, 'k2 did not receive a spurious INC')
+  // Explicit send after target changed does reach k2
+  await kid2.send({ type: 'INC' })
+  equal(sys.read(b.child('item', 'k2'))?.data.n, 1, 'explicit send after target change reaches k2')
+  equal(kid.state.value?.data.n, 0)
+  await sys.stop(pHandle)
 })
 
 // holds: package.binding-per-field
