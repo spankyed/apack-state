@@ -237,6 +237,12 @@ export const forwarding: readonly Case[] = [
       // Direct contract `forwarding(...)` and forged objects are validated and frozen through before launching
       let getterRan = 0
       const mutableArgs = { x: 1 }
+      class PeerBox {
+        peer = 'far'
+      }
+      const FWD_SYM = Symbol.for('@apackdev/state/forwarded')
+      const THEN = ['th', 'en'].join('')
+      const makeThenableFwd = (): unknown => ({ [FWD_SYM]: true, to: 'other', ask: 'GET', args: 1, [THEN]: () => {} })
       const rawForward = define({
         data: { n: 0 },
         answers: {
@@ -250,7 +256,7 @@ export const forwarding: readonly Case[] = [
           BAD_TO: () => makeForward(123 as never, 'GET', { x: 1 }),
           BAD_ASK: () => makeForward('other', 456 as never, { x: 1 }),
           GETTER: () => ({
-            [Symbol.for('@apackdev/state/forwarded')]: true,
+            [FWD_SYM]: true,
             get to() {
               getterRan++
               return 'other'
@@ -258,9 +264,48 @@ export const forwarding: readonly Case[] = [
             ask: 'GET',
             args: {},
           }),
+          TO_GETTER_PEER: () =>
+            makeForward(
+              {
+                get peer() {
+                  getterRan++
+                  return 'far'
+                },
+              } as never,
+              'GET',
+              1,
+            ),
+          TO_GETTER_ROOT: () =>
+            makeForward(
+              {
+                get root() {
+                  getterRan++
+                  return 'r'
+                },
+              } as never,
+              'GET',
+              1,
+            ),
+          TO_CLASS: () => makeForward(new PeerBox() as never, 'GET', 1),
+          TO_MAP: () => makeForward(Object.assign(new Map(), { peer: 'far' }) as never, 'GET', 1),
+          TO_FN: () => makeForward({ peer: 'far', fn: () => {} } as never, 'GET', 1),
+          EXTRA_FN: () => ({ [FWD_SYM]: true, to: 'other', ask: 'GET', args: 1, fn: () => 99 }),
+          EXTRA_GETTER: () => ({
+            [FWD_SYM]: true,
+            to: 'other',
+            ask: 'GET',
+            args: 1,
+            get evil() {
+              getterRan++
+              return 99
+            },
+          }),
+          THENABLE_BARE: () => makeThenableFwd(),
+          THENABLE_PREP: { prepare: () => makeThenableFwd(), work: () => 0, done: () => 0 },
+          THENABLE_ANSWERED: () => answered(makeThenableFwd(), { data: { n: 9 } }),
           NON_PLAIN: () =>
             Object.assign(new Map(), {
-              [Symbol.for('@apackdev/state/forwarded')]: true,
+              [FWD_SYM]: true,
               to: 'other',
               ask: 'GET',
               args: {},
@@ -271,13 +316,40 @@ export const forwarding: readonly Case[] = [
       })
       const declaredRaw = functionsIn(rawForward)
       b.start('raw', rawForward)
-      for (const bad of ['FN', 'BESIDE_FN', 'MAP', 'BAD_TO', 'BAD_ASK', 'GETTER', 'NON_PLAIN', 'INHERITED'] as const) {
+      const badCases = [
+        'FN',
+        'BESIDE_FN',
+        'MAP',
+        'BAD_TO',
+        'BAD_ASK',
+        'GETTER',
+        'TO_GETTER_PEER',
+        'TO_GETTER_ROOT',
+        'TO_CLASS',
+        'TO_MAP',
+        'TO_FN',
+        'EXTRA_FN',
+        'EXTRA_GETTER',
+        'THENABLE_BARE',
+        'THENABLE_PREP',
+        'THENABLE_ANSWERED',
+        'NON_PLAIN',
+        'INHERITED',
+      ] as const
+      for (const bad of badCases) {
         const out = b.ask('raw', bad, bad, undefined)
         equal(
           [answersTo(out, bad)[0]?.ok, of(out, 'launch').length, of(out, 'defect').length],
           [false, 0, 1],
-          `${bad}: invalid or non-plain Forwarded is refused with a defect and launches nothing`,
+          `${bad}: invalid, thenable, or non-plain Forwarded is refused with a defect and launches nothing`,
         )
+        if (bad.startsWith('THENABLE_')) {
+          equal(
+            of(out, 'defect')[0]?.message.includes('synchronous'),
+            true,
+            `${bad}: thenable Forwarded is refused as asynchronous before forward validation`,
+          )
+        }
       }
       equal(getterRan, 0, 'getter on forged Forwarded is never invoked')
       equal(b.read('raw')?.data['n'], 0, 'BESIDE_FN rolls back its data change when forward validation fails')

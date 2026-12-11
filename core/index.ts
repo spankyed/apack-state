@@ -1951,13 +1951,11 @@ const launchAnswer = (
 const ownData = (value: object, key: string): unknown => {
   const held = Object.getOwnPropertyDescriptor(value, key)
   if (held === undefined) throw new Refused(`a forwarded answer has no ${key}`)
-  if ('get' in held || 'set' in held) throw new Refused(`a forwarded answer reads ${key} through a getter`)
   return held.value
 }
 
 const forwardTarget = (forwarded: Forwarded): ForwardTarget => {
-  const proto = Object.getPrototypeOf(forwarded)
-  if (proto !== Object.prototype && proto !== null) throw new Refused('a forwarded answer is not plain data')
+  freeze(forwarded, 'forward')
   const rawTo = ownData(forwarded, 'to')
   const to = typeof rawTo === 'string' ? rawTo : targetOf(rawTo)
   if (to === undefined) throw new Refused('what it forwards to is neither an address, a peer nor a root')
@@ -1975,6 +1973,7 @@ const forwardTarget = (forwarded: Forwarded): ForwardTarget => {
  */
 const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcome | undefined => {
   if (isRefusal(value)) throw value
+  if (thenable(value)) throw new Refused('a handler is synchronous')
   if (isForwarded(value)) {
     const target = forwardTarget(value)
     return void launchAnswer(w, ref, asked, FORWARD_WORK, target, undefined, target)
@@ -1997,7 +1996,6 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
     }
     return { ok: true, value: told }
   }
-  if (thenable(value)) throw new Refused('a handler is synchronous')
   freeze(value, 'answer')
   return { ok: true, value }
 }
