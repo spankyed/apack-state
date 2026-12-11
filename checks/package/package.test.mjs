@@ -1397,13 +1397,34 @@ test('handle-form and named-form bindings avoid spurious ref tracking while swit
     'sync watcher registered ahead of chained leaf still reads k2 leaf atomically via pull-based switchTo',
   )
 
-  // Re-entrant scope.stop() during target switch must not double-dispose a sibling reader or leak subscriptions
+  // Re-entrant scope.stop(), post-dispose state reads, and synchronous old-target release:
+  // Track active system.subscribe listeners to verify zero leaks and no double-disposal of sibling readers
+  let activeSubs = 0
+  const trackedSys = {
+    ...sys,
+    subscribe(listener) {
+      activeSubs += 1
+      const off = sys.subscribe(listener)
+      return () => {
+        activeSubs -= 1
+        off()
+      }
+    },
+  }
+  const trackedApp = createApp({ render: () => null })
+  const trackedBinding = vueBinding()
+  trackedBinding.provide(trackedApp, trackedSys)
+  const trackedUseState = trackedBinding.useState
+
+  // (1) Re-entrant scope.stop() during target switch + post-dispose state.value read must not double-dispose a sibling or leak
   const switchKey = ref('k1')
   const scopeSibling = effectScope()
   const scopeStopper = effectScope()
-  const sib = scopeSibling.run(() => app.runWithContext(() => useState(() => topBound.child('mid', 'k1'))))
+  const sib = scopeSibling.run(() =>
+    trackedApp.runWithContext(() => trackedUseState(() => topBound.child('mid', 'k1'))),
+  )
   const stopper = scopeStopper.run(() =>
-    app.runWithContext(() => useState(() => topBound.child('mid', switchKey.value))),
+    trackedApp.runWithContext(() => trackedUseState(() => topBound.child('mid', switchKey.value))),
   )
   scopeStopper.run(() => {
     watchEffect(
@@ -1414,9 +1435,97 @@ test('handle-form and named-form bindings avoid spurious ref tracking while swit
     )
   })
   switchKey.value = 'k2'
+  // Reading stopper.state.value after its scope stopped must NOT re-subscribe to k2 or double-dispose k1
+  void stopper.state.value
   await sys.send(topBound.child('mid', 'k1'), { type: 'INC' })
   equal(sib.state.value?.data.n, 2, 'sibling reader on k1 remains live after stopper unmounted during switch')
   scopeSibling.stop()
+  equal(activeSubs, 0, 'all tracked subscriptions released after sibling and stopper unmount')
+
+  // (2) Stopping a binding on k1 while a sibling holds k1, switching key -> k2, and reading disposed state.value
+  const postKey = ref('k1')
+  const postSibScope = effectScope()
+  const postDispScope = effectScope()
+  const postSib = postSibScope.run(() =>
+    trackedApp.runWithContext(() => trackedUseState(() => topBound.child('mid', 'k1'))),
+  )
+  const postDisp = postDispScope.run(() =>
+    trackedApp.runWithContext(() => trackedUseState(() => topBound.child('mid', postKey.value))),
+  )
+  postDispScope.stop()
+  postKey.value = 'k2'
+  void postDisp.state.value
+  await sys.send(topBound.child('mid', 'k1'), { type: 'INC' })
+  equal(postSib.state.value?.data.n, 3, 'post-dispose state read after target switch does not double-dispose sibling')
+  postSibScope.stop()
+  equal(activeSubs, 0, 'post-dispose state read does not leak a new subscription on k2')
+
+  // (3) Switching target synchronously releases old target mirror without waiting for a microtask flush
+  const syncRelKey = ref('k1')
+  const syncRelScope = effectScope()
+  const syncRel = syncRelScope.run(() =>
+    trackedApp.runWithContext(() => trackedUseState(() => topBound.child('mid', syncRelKey.value))),
+  )
+  const retainedK1 = syncRel.state.value
+  syncRelKey.value = 'k2'
+  // Synchronously (before any await), retainedK1 must already be stopped so a read tracks zero refs
+  const syncRelTracked = []
+  const syncProbe = effectScope()
+  syncProbe.run(() => {
+    watchEffect(() => void retainedK1?.data.n, { flush: 'sync', onTrack: (e) => void syncRelTracked.push(e) })
+  })
+  syncProbe.stop()
+  equal(syncRelTracked.length, 0, 'old target mirror is released synchronously when handle target switches')
+  syncRelScope.stop()
+  equal(activeSubs, 0, 'sync release test leaves zero active subscriptions')
+
+  // (4) Bound.send called inside sync watchers registered AHEAD of handle bindings sends to the new target (never stale)
+  const sendOrderKey = ref('k1')
+  let sendOrderLeaf
+  let sendOrderMid
+  const k1LeafBefore = sys.read(sys.at('top/mid/k1/leaf'))?.data.hits ?? 0
+  const k2LeafBefore = sys.read(sys.at('top/mid/k2/leaf'))?.data.hits ?? 0
+  const k1MidBefore = sys.read(sys.at('top/mid/k1'))?.data.n ?? 0
+  const k2MidBefore = sys.read(sys.at('top/mid/k2'))?.data.n ?? 0
+  scope.run(() => {
+    watch(
+      sendOrderKey,
+      () => {
+        void sendOrderMid?.send({ type: 'INC' })
+      },
+      { flush: 'sync' },
+    )
+  })
+  sendOrderMid = scope.run(() => app.runWithContext(() => useState(() => topBound.child('mid', sendOrderKey.value))))
+  scope.run(() => {
+    watchEffect(
+      () => {
+        if (sendOrderMid.state.value?.data.n === k2MidBefore + 1) {
+          void sendOrderLeaf?.send({ type: 'HIT' })
+        }
+      },
+      { flush: 'sync' },
+    )
+  })
+  sendOrderLeaf = scope.run(() => app.runWithContext(() => useState(() => sendOrderMid.child('leaf'))))
+  sendOrderKey.value = 'k2'
+  await sys.settled()
+  equal(
+    sys.read(sys.at('top/mid/k1'))?.data.n,
+    k1MidBefore,
+    'pre-registered sync watcher mid.send did not hit stale k1',
+  )
+  equal(sys.read(sys.at('top/mid/k2'))?.data.n, k2MidBefore + 1, 'pre-registered sync watcher mid.send reached new k2')
+  equal(
+    sys.read(sys.at('top/mid/k1/leaf'))?.data.hits,
+    k1LeafBefore,
+    'pre-registered sync watcher chained leaf.send did not hit stale k1 leaf',
+  )
+  equal(
+    sys.read(sys.at('top/mid/k2/leaf'))?.data.hits,
+    k2LeafBefore + 1,
+    'pre-registered sync watcher chained leaf.send reached new k2 leaf without reading leaf.state first',
+  )
 
   // Re-entrant target redirects: both k1 -> k2 -> k1 and one-shot k1 -> k2 -> k3 followed later by k2 stay consistent
   const redirTop = state()({

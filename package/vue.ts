@@ -24,6 +24,7 @@
 //   whole-data watches use `{ deep: true }` or a field getter (shallow `watch(bound.state, cb)` fires only on start,
 //   stop, or target change).
 import {
+  ReactiveEffect,
   computed,
   inject,
   onScopeDispose,
@@ -588,8 +589,8 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
     // Derive the address through a pull-based `computed` so `Bound.child` and `Bound.state` share one glitch-free
     // reactive node (zero torn reads or duplicate sync runs even for chained `useState(() => mid.child(...))` regardless
     // of mount order, no extraneous getter deps when the address stays the same, and no `watch` `oldValue` clobbering
-    // on re-entrant redirects). Keep `currentRef`, `currentBox`, and `currentDone` in plain closure variables so
-    // `Bound.send`, scope disposal, and target-switch bookkeeping never read a Vue ref on a caller's effect stack.
+    // on re-entrant redirects). `Bound.send` peeks `resolved.value` inside an isolated `ReactiveEffect` that stops in
+    // `finally`, so it always sends to the live target regardless of subscriber order while tracking zero Vue refs.
     const resolved = computed(() => toValue(source).ref)
     let currentRef = ''
     let currentBox: ShallowRef<Value | undefined> | undefined
@@ -606,6 +607,14 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       prevDone?.()
       return next.box
     }
+    const peekRef = (): string => {
+      const probe = new ReactiveEffect(() => resolved.value)
+      try {
+        return probe.run()
+      } finally {
+        probe.stop()
+      }
+    }
     watchEffect(
       () => {
         switchTo(resolved.value)
@@ -620,7 +629,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
     return bound(
       system,
       computed(() => switchTo(resolved.value)?.value),
-      () => currentRef,
+      peekRef,
       () => resolved.value,
     )
   }
