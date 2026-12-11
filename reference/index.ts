@@ -708,16 +708,16 @@ const kindOf = (value: object, proto: unknown): string => {
 
 const pathOf = (
   open: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[],
-  root?: string,
+  root: string,
 ): string => {
-  let out = root ?? ''
+  let out = root
   for (let i = 0; i < open.length; i++) {
     const frame = open[i] as { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }
     const key = frame.keys[frame.next - 1] as PropertyKey
     if (Array.isArray(frame.value) && typeof key === 'string' && /^\d+$/.test(key)) {
       out += `[${key}]`
     } else if (typeof key === 'string' && IDENT.test(key)) {
-      out += out.length === 0 ? key : `.${key}`
+      out += `.${key}`
     } else if (typeof key === 'symbol') {
       out += `[${String(key)}]`
     } else {
@@ -730,7 +730,7 @@ const pathOf = (
 const safePlain = (
   value: object,
   open: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[] | undefined,
-  root?: string,
+  root: string,
 ): void => {
   let ok: boolean
   let proto: unknown
@@ -740,12 +740,12 @@ const safePlain = (
       !ArrayBuffer.isView(value) &&
       (Array.isArray(value) ? proto === Array.prototype : proto === null || proto === Object.prototype)
   } catch {
-    const at = open !== undefined ? ` at ${pathOf(open, root)}` : root === undefined ? '' : ` at ${root}`
-    throw new Refused(`a value${at} is not plain data (non-plain object)`)
+    const at = open !== undefined ? pathOf(open, root) : root
+    throw new Refused(`a value at ${at} is not plain data (non-plain object)`)
   }
   if (!ok) {
-    const at = open !== undefined ? ` at ${pathOf(open, root)}` : root === undefined ? '' : ` at ${root}`
-    throw new Refused(`a value${at} is not plain data (${kindOf(value, proto)})`)
+    const at = open !== undefined ? pathOf(open, root) : root
+    throw new Refused(`a value at ${at} is not plain data (${kindOf(value, proto)})`)
   }
 }
 
@@ -765,9 +765,8 @@ const alreadyFrozen = new WeakSet<object>()
  * and kept. What this kernel has already frozen is skipped without reading its traps again. What is still to walk is
  * kept here and not on the stack, so how deep a value goes is no limit on it.
  */
-const walk = (value: unknown, enter: (value: object) => void, root?: string, kept?: object[]): void => {
-  if (typeof value === 'function')
-    throw new Refused(`a value${root === undefined ? '' : ` at ${root}`} is not plain data (function)`)
+const walk = (value: unknown, enter: (value: object) => void, root: string, kept?: object[]): void => {
+  if (typeof value === 'function') throw new Refused(`a value at ${root} is not plain data (function)`)
   if (typeof value !== 'object' || value === null || alreadyFrozen.has(value)) return
   safePlain(value, undefined, root)
   const seen = new Set<object>([value])
@@ -810,7 +809,7 @@ const walk = (value: unknown, enter: (value: object) => void, root?: string, kep
 }
 
 /** Throws `Refused` for a getter, non-plain value, or cycle anywhere in a value, having changed nothing. */
-const single = (value: unknown, root?: string): void => walk(value, nothing, root)
+const single = (value: unknown, root: string): void => walk(value, nothing, root)
 
 /**
  * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not plain data, reads a
@@ -818,7 +817,7 @@ const single = (value: unknown, root?: string): void => walk(value, nothing, roo
  * through, since what is frozen at its top may hold what is not; a value already frozen by this kernel is not walked
  * again.
  */
-const freeze = (value: unknown, root?: string): void => {
+const freeze = (value: unknown, root: string): void => {
   single(value, root)
   // Once it is frozen a value cannot say of a key or prototype what is not so, so a liar is found here
   const kept: object[] = []

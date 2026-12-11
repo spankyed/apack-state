@@ -326,3 +326,33 @@ test('a lying Proxy revealing nested getters on pass 2 is refused in the same DF
   deepStrictEqual(defectOf(core, case3), defectOf(reference, case3), 'pass-1-seen lying child matches reference')
   ok(defectOf(core, case3)?.includes('reads innerKey through a getter'))
 })
+
+test('freeze() called directly without a root label formats root and nested paths cleanly', () => {
+  const messageOf = (value) => {
+    try {
+      freeze(value)
+      return ''
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+  deepStrictEqual(
+    messageOf(() => {}),
+    'a value is not plain data (function)',
+  )
+  deepStrictEqual(messageOf(new Date(0)), 'a value is not plain data (Date)')
+  deepStrictEqual(
+    messageOf(
+      new Proxy(
+        {},
+        {
+          getPrototypeOf: () => {
+            throw new Error('boom')
+          },
+        },
+      ),
+    ),
+    'a value is not plain data (non-plain object)',
+  )
+  deepStrictEqual(messageOf({ a: new Date(0) }), 'a value at a is not plain data (Date)')
+})

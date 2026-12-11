@@ -417,6 +417,15 @@ export const plainOnly = [
     // @ts-expect-error Date at depth 16 (just inside cap) is refused
     data: null as unknown as Depth16Date,
   }),
+  // Number-keyed properties are also checked for non-plain kinds
+  state<{ data: { byNum: Record<number, Date> } }>()({
+    // @ts-expect-error Date in Record<number, Date> is refused
+    data: { byNum: {} },
+  }),
+  state<{ data: { 0: Date } }>()({
+    // @ts-expect-error Date on literal numeric key 0 is refused
+    data: { 0: new Date() },
+  }),
 ]
 
 type ExactKind<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
@@ -473,6 +482,13 @@ export const plainErrorLikeAndRecursive = [
   }),
   state<{ data: { err: MutableErrorRecord | null } }>()({ data: { err: null } }),
   state<{ data: { lastError: NormalizedWorkError | null } }>()({ data: { lastError: null } }),
+  // Error-shaped plain records are read-only through `Read<T>` (not exempted by `Left<T>`):
+  (errRec: Read<MutableErrorRecord>) => {
+    // @ts-expect-error error-shaped plain record fields are read-only
+    errRec.message = 'mutated'
+  },
+  // Plain bigint and symbol primitives compile cleanly:
+  state<{ data: { big: bigint; sym: symbol } }>()({ data: { big: 1n, sym: Symbol('x') } }),
   // Error variants outside strict identity compile and are checked by prototype at run time:
   state<{ data: { agg: AggregateError | null } }>()({ data: { agg: null } }),
   state<{ data: { coded: (Error & { code: number }) | null } }>()({ data: { coded: null } }),
@@ -556,6 +572,16 @@ export const genericStateFactories = [
     x,
   <Q extends AskShape>(x: {}): PlainDeclared<{}, never, { A: Q; B: { args: Date; answer: number } }, never> =>
     // @ts-expect-error concrete Date in ask B beside generic AskShape Q is refused
+    x,
+  // Union CallShape with a generic arm beside a concrete non-plain arm (pins Definite in BadCall single/each/many):
+  <T>(x: {}): PlainDeclared<{ calls: { c: { single: T } | { each: Date } } }, never, Record<never, never>, never> =>
+    // @ts-expect-error concrete Date in each arm beside generic single arm is refused
+    x,
+  <T>(x: {}): PlainDeclared<{ calls: { c: { each: T } | { single: Date } } }, never, Record<never, never>, never> =>
+    // @ts-expect-error concrete Date in single arm beside generic each arm is refused
+    x,
+  <T>(x: {}): PlainDeclared<{ calls: { c: { many: T } | { single: Date } } }, never, Record<never, never>, never> =>
+    // @ts-expect-error concrete Date in single arm beside generic many arm is refused
     x,
   // Pure generic calls / CallShape / AskShape with plain siblings still compile:
   <C extends Record<string, CallShape>>(x: {}): PlainDeclared<
