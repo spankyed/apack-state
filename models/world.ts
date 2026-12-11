@@ -5,7 +5,7 @@
 import type { Schedule } from '@apackdev/orderings'
 import type { AnyEvent, Data, Def, Kernel, Limits, Outcome, Output, Value } from '../contract/index.ts'
 import { host, type Body } from '../host/index.ts'
-import { sim, type Faults } from '../sim/index.ts'
+import { sim, type CrashRecovery, type Faults, type NextStepFault } from '../sim/index.ts'
 
 export type { Body }
 
@@ -48,6 +48,8 @@ export interface Options {
   readonly limits?: Partial<Limits>
   /** Whether the store says how far it is durable. Without it a step leaves as it commits. */
   readonly watermark?: boolean
+  /** Whether commits wait for a scheduled sync before reaching disk. Defaults to `watermark`. */
+  readonly syncsLater?: boolean
   /** The commit the store loses, with every one after it. */
   readonly loses?: number
   /** Whether a stop finds the store durable up to all it was given, as one that is flushed as it closes is. */
@@ -68,6 +70,12 @@ export interface World {
   readonly put: (key: string, value: unknown) => void
   /** Reads a row from the simulated store directly. */
   readonly get: (key: string) => unknown
+  /** Reads a row from the durable disk image of the simulated store. */
+  readonly durableGet: (key: string) => unknown
+  /** Simulates a crash on the store, discarding uncommitted and unsynced commits. */
+  readonly crash: () => CrashRecovery
+  /** Tells the simulated store how its next step ends. */
+  readonly failNext: (how: NextStepFault) => void
   /** Stops the gate, as a runtime does when its system stops. */
   readonly close: (why: string) => void
   /** What a reader sees: the configuration of the last step that left. */
@@ -110,6 +118,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
   // A timer that was taken back still expires: its expiry was on its way, and the kernel is to take none of it
   const s = sim(schedule, {
     watermark: options.watermark === true,
+    ...(options.syncsLater === undefined ? {} : { syncsLater: options.syncsLater }),
     lateTimers: true,
     ...(options.loses === undefined ? {} : { loses: options.loses }),
     ...(options.faults === undefined ? {} : { faults: options.faults }),
@@ -227,6 +236,9 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
     ask: (to, name, from, args) => void h.ask(to, name, args, { from }),
     put: s.store.put,
     get: s.store.get,
+    durableGet: s.store.durableGet,
+    crash: s.store.crash,
+    failNext: s.store.failNext,
     close: (why) => {
       if (options.flushes === true) s.store.flush()
       h.close(why)

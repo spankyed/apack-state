@@ -2201,4 +2201,88 @@ for (const [name, kernel] of kernels) {
     const replayed = await replay(failing, found.failure.choices)
     ok(replayed.error instanceof Error && replayed.error.message === 'closed with 1 defect(s)', 'replay reproduces it')
   })
+
+  // holds: gate.prefix-equivalence
+  test(`${name}: prefix equivalence holds on watermark and durable-on-return stores across crashes, and fails without a watermark when syncs lag`, async () => {
+    const runCrashCheck = (storeOptions) =>
+      everyOrder((schedule) => {
+        const s = sim(schedule, storeOptions)
+        const left = []
+        const took = []
+        const def = define({
+          data: { n: 0 },
+          on: {
+            PUT: (_e, { data, tell }) => {
+              const n = data.n + 1
+              s.store.put(`p${n}`, n)
+              tell({ peer: 'window' }, { type: 'PUT', n })
+              return { data: { n } }
+            },
+          },
+          answers: { GET: (_a, { data }) => data.n },
+        })
+        const h = host({
+          kernel,
+          store: s.store,
+          clock: s.clock,
+          calls: s.calls,
+          watch: {
+            stepped: (step) => void took.push(step),
+            leaves: (output, commit) => void left.push({ output, commit }),
+          },
+        })
+        h.start('s', def)
+        schedule.does(
+          'caller',
+          ['put 1', () => void h.send('s', { type: 'PUT' }).catch(() => {})],
+          ['put 2', () => void h.send('s', { type: 'PUT' }).catch(() => {})],
+        )
+        schedule.does('asker', ['read', () => void h.ask('s', 'GET', undefined, { from: 'r' })])
+        let leftBefore = []
+        let recovered
+        schedule.does('crash', [
+          'crashes',
+          () => {
+            leftBefore = left.slice()
+            recovered = s.store.crash()
+            h.close('crashed')
+          },
+        ])
+        return () => {
+          ok(recovered !== undefined)
+          for (const { output, commit } of leftBefore) {
+            ok(
+              commit <= recovered.durable,
+              `output ${output.kind} of commit ${commit} left ahead of recovered durable ${recovered.durable}`,
+            )
+          }
+          // Every peer PUT(n) that left must have its row present on disk after crash
+          for (const { output } of leftBefore) {
+            if (output.kind === 'send' && output.event.type === 'PUT') {
+              const n = output.event.n
+              equal(
+                recovered.rows.get(`p${n}`),
+                n,
+                `peer PUT(${n}) left ahead of its row p${n} (durable ${recovered.durable})`,
+              )
+            }
+          }
+        }
+      })
+
+    // Passes on sim store with watermark: true (syncs later, gated)
+    const gatedRan = await runCrashCheck({ watermark: true })
+    ok(gatedRan >= 10, `explored ${gatedRan} watermark crash orderings`)
+
+    // Passes on sim store set to durable on return (watermark: false, syncsLater: false)
+    const durableRan = await runCrashCheck({ watermark: false })
+    ok(durableRan >= 4, `explored ${durableRan} durable-on-return crash orderings`)
+
+    // Fails on sim store that syncs later without a watermark, naming the output that left early
+    await rejects(
+      () => runCrashCheck({ watermark: false, syncsLater: true }),
+      /left ahead of recovered durable/,
+      'crash check fails when syncs lag without a watermark',
+    )
+  })
 }

@@ -1,7 +1,7 @@
 // Every model: a small system run under every order its parts can land in, with what must hold in each.
 import { ended, ends, kept } from './asks.ts'
 import { clockAndCallsFaults, storeMemberFaults, storeStepFaults, watcherAnomalies } from './faults.ts'
-import { loss, stop, watermark } from './gate.ts'
+import { loss, prefixEquivalence, stop, watermark } from './gate.ts'
 import type { Model } from './kit.ts'
 import { coherent, drain, follows, reentry } from './observed.ts'
 import { stale, timers } from './stale.ts'
@@ -52,6 +52,11 @@ export const models: readonly Model[] = [
   },
   // holds: gate.stop-keeps-what-is-durable
   { name: 'a stop lets go what is durable as it was, and drops the rest with why', run: stop },
+  // holds: gate.prefix-equivalence
+  {
+    name: 'under every schedule of syncs and crashes, every output that left came from a kept commit and is a prefix of durable-on-return',
+    run: prefixEquivalence,
+  },
   // holds: publish.coherent
   // holds: publish.rows-before-messages
   { name: 'a reader sees a step whole or not at all, and a window is sent its rows before its message', run: coherent },

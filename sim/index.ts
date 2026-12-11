@@ -41,12 +41,24 @@ export interface Faults {
 export interface Options {
   /** Whether the store says how far it is durable. Without it a step leaves as it commits. */
   readonly watermark?: boolean
+  /**
+   * Whether commits wait for a scheduled sync before reaching disk. Defaults to `watermark`: when `false`, every
+   * commit is durable on return; when `true`, a commit is durable only once a sync runs and `crash()` drops unsynced
+   * commits.
+   */
+  readonly syncsLater?: boolean
   /** The commit the store loses, with every one after it. */
   readonly loses?: number
   /** Whether a timer that was taken back still expires, as one whose expiry was already on its way does. */
   readonly lateTimers?: boolean
   /** Schedule-driven faults on the simulated store, clock and calls ports. */
   readonly faults?: Faults
+}
+
+/** What survives a simulated crash: the durable watermark and the rows synced up to it. */
+export interface CrashRecovery {
+  readonly durable: number
+  readonly rows: ReadonlyMap<string, unknown>
 }
 
 /** What a piece of work did. */
@@ -69,17 +81,26 @@ export type NextStepFault =
   | { readonly kind: 'aborted'; readonly why: unknown }
   | { readonly kind: 'unknown'; readonly why: unknown }
   | { readonly kind: 'throw'; readonly error: unknown; readonly when?: 'before' | 'after' }
+  | { readonly kind: 'crash-between-handlers'; readonly after?: number }
 
 export interface SimStore extends Store {
   /** Writes a row. In a handler it is part of the step, and taken back with a handler that fails. */
   readonly put: (key: string, value: unknown) => void
   readonly get: (key: string) => unknown
+  /** Reads a row from the durable disk image (what would survive a crash right now). */
+  readonly durableGet: (key: string) => unknown
   /** The number of the last commit, with nothing counted that a step has not finished (never triggers faults). */
   readonly count: () => number
   /** How far the store is durable (observer helper: never triggers `Store.durable` faults). */
   readonly durableCount: () => number
+  /** Runs a sync now up to the latest commit, updating durable rows and notifying the watcher if `watermark` is set. */
+  readonly sync: () => void
   /** Makes it durable up to all it was given, as a store that is flushed as it closes is. */
   readonly flush: () => void
+  /** Simulates a crash: drops all uncommitted and unsynced commits, returning the recovered watermark and rows. */
+  readonly crash: () => CrashRecovery
+  /** Simulates tail loss at recovery: discards unsynced commits, notifies `lost`, and refuses further writes. */
+  readonly loseTail: (why?: string) => void
   /** Tells the store how its next step ends. Cleared once that step runs. */
   readonly failNext: (how: NextStepFault) => void
 }
@@ -94,6 +115,7 @@ export interface Sim {
 
 export const sim = (schedule: Schedule, options: Options = {}): Sim => {
   const watermark = options.watermark === true
+  const syncsLater = options.syncsLater ?? watermark
   const faults = options.faults
   const storeFaults = faults?.store ?? []
   const watchFault = faults?.watch
@@ -101,10 +123,13 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
   const callsFaults = new Set(faults?.calls ?? [])
 
   let rows = new Map<string, unknown>()
+  let durableRows = new Map<string, unknown>()
+  const snapshots = new Map<number, Map<string, unknown>>([[0, new Map()]])
   let dirty = false
   let commit = 0
   let durable = 0
   let lost = false
+  let crashed = false
   let told: StoreTold | undefined
   let nextFault: NextStepFault | undefined
   let committedFault: Error | undefined
@@ -194,17 +219,86 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
     }
   }
 
+  const performCrash = (): CrashRecovery => {
+    crashed = true
+    rows = new Map(durableRows)
+    commit = durable
+    dirty = false
+    for (const seq of snapshots.keys()) {
+      if (seq > durable) snapshots.delete(seq)
+    }
+    return { durable, rows: new Map(durableRows) }
+  }
+
+  const advanceDurable = (reach: number, notify: boolean): void => {
+    if (crashed || lost || reach <= durable) return
+    const loses = options.loses
+    if (loses !== undefined && loses <= reach) {
+      const kept = Math.max(durable, loses - 1)
+      durable = kept
+      durableRows = new Map(snapshots.get(kept) ?? durableRows)
+      lost = true
+      const why = `the store lost commit ${loses}`
+      if (notify && watermark) {
+        told?.lost(durable, why)
+        if (watchFault === 'duplicate' || watchFault === 'both') {
+          schedule.later(lane('store dup'), () => told?.lost(kept, why))
+        }
+        if (watchFault === 'out-of-order' || watchFault === 'both') {
+          schedule.later(lane('store ooo'), () => told?.durable(kept))
+        }
+      }
+      return
+    }
+    durable = reach
+    durableRows = new Map(snapshots.get(reach) ?? rows)
+    if (notify && watermark) {
+      told?.durable(durable)
+      if (watchFault === 'duplicate' || watchFault === 'both') {
+        schedule.later(lane('store dup'), () => told?.durable(reach))
+      }
+      if ((watchFault === 'out-of-order' || watchFault === 'both') && reach > 1) {
+        schedule.later(lane('store ooo'), () => told?.durable(reach - 1))
+      }
+    }
+  }
+
   const store: SimStore = {
     watermark,
     step: (run): StepEnded => {
+      if (lost) {
+        return { kind: 'unknown', why: new Error('the store lost its uncommitted tail') }
+      }
       const fault = nextFault
       nextFault = undefined
       const [beforeRows, beforeDirty] = [new Map(rows), dirty]
       if (fault?.kind === 'throw' && fault.when === 'before') {
         throw fault.error
       }
-      run(unit)
-      if (fault !== undefined) {
+      if (fault?.kind === 'crash-between-handlers') {
+        const after = fault.after ?? 1
+        let handlersRun = 0
+        let crashedMidStep: Error | undefined
+        const stepUnit: Unit = (inner) => {
+          if (crashedMidStep !== undefined) throw crashedMidStep
+          if (handlersRun >= after) {
+            performCrash()
+            crashedMidStep = new Error('simulated crash between handlers')
+            throw crashedMidStep
+          }
+          const gave = unit(inner)
+          handlersRun += 1
+          return gave
+        }
+        run(stepUnit)
+        if (crashedMidStep !== undefined) {
+          performCrash()
+          throw crashedMidStep
+        }
+      } else {
+        run(unit)
+      }
+      if (fault !== undefined && fault.kind !== 'crash-between-handlers') {
         if (fault.kind === 'aborted') {
           rows = beforeRows
           dirty = beforeDirty
@@ -218,44 +312,26 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
         if (dirty) {
           dirty = false
           commit += 1
+          snapshots.set(commit, new Map(rows))
+          if (!syncsLater) {
+            durable = commit
+            durableRows = new Map(rows)
+          }
         }
         throw fault.error
       }
       if (!dirty) return { kind: 'committed', commit }
       dirty = false
       commit += 1
-      if (watermark) {
+      snapshots.set(commit, new Map(rows))
+      if (!syncsLater) {
+        durable = commit
+        durableRows = new Map(rows)
+      } else {
         const mine = commit
         // A store confirms a commit by itself, or a group at once: all it was given by the time it gets to it
-        const confirms = (upTo: () => number): void => {
-          const reach = upTo()
-          if (lost || reach <= durable) return
-          const loses = options.loses
-          if (loses !== undefined && loses <= reach) {
-            const kept = Math.max(durable, loses - 1)
-            durable = kept
-            lost = true
-            const why = `the store lost commit ${loses}`
-            told?.lost(durable, why)
-            if (watchFault === 'duplicate' || watchFault === 'both') {
-              schedule.later(lane('store dup'), () => told?.lost(kept, why))
-            }
-            if (watchFault === 'out-of-order' || watchFault === 'both') {
-              schedule.later(lane('store ooo'), () => told?.durable(kept))
-            }
-            return
-          }
-          durable = reach
-          told?.durable(durable)
-          if (watchFault === 'duplicate' || watchFault === 'both') {
-            schedule.later(lane('store dup'), () => told?.durable(reach))
-          }
-          if ((watchFault === 'out-of-order' || watchFault === 'both') && reach > 1) {
-            schedule.later(lane('store ooo'), () => told?.durable(reach - 1))
-          }
-        }
-        schedule.later(lane('store'), () => confirms(() => mine))
-        schedule.later(lane('store group'), () => confirms(() => commit))
+        schedule.later(lane('store'), () => advanceDurable(mine, true))
+        schedule.later(lane('store group'), () => advanceDurable(commit, true))
       }
       return { kind: 'committed', commit }
     },
@@ -279,10 +355,28 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
       dirty = true
     },
     get: (key) => rows.get(key),
+    durableGet: (key) => durableRows.get(key),
     count: () => commit,
     durableCount: () => durable,
+    sync: () => {
+      advanceDurable(commit, true)
+    },
     flush: () => {
+      if (crashed || lost) return
       durable = commit
+      durableRows = new Map(rows)
+    },
+    crash: performCrash,
+    loseTail: (why = 'the store lost its uncommitted tail') => {
+      if (lost) return
+      lost = true
+      rows = new Map(durableRows)
+      commit = durable
+      dirty = false
+      for (const seq of snapshots.keys()) {
+        if (seq > durable) snapshots.delete(seq)
+      }
+      if (watermark) told?.lost(durable, why)
     },
     failNext: (how) => {
       nextFault = how
@@ -363,4 +457,137 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
   }
 
   return { store, clock, calls, works, holds }
+}
+
+export interface SimTransactOptions {
+  /** When `true`, each outer `transact` commit is durable on return. Defaults to `false` (syncs later on the schedule). */
+  readonly durableOnReturn?: boolean
+}
+
+/**
+ * A simulated `transact` unit for the runtime's built-in store (`kept`, `runtime/index.ts`): supports nested handler
+ * rollback, holds commits off disk until a scheduled sync runs (unless `durableOnReturn` is `true`), and drops
+ * unsynced commits on `crash()`. This models apack's wiring without a watermark.
+ */
+export interface SimTransact {
+  readonly transact: Unit
+  readonly put: (key: string, value: unknown) => void
+  readonly get: (key: string) => unknown
+  readonly durableGet: (key: string) => unknown
+  readonly count: () => number
+  readonly durableCount: () => number
+  readonly sync: () => void
+  readonly crash: () => CrashRecovery
+  /** Arms a simulated crash after `after` (default 1) nested handler units in the next outer `transact`. */
+  readonly crashBetweenHandlers: (after?: number) => void
+}
+
+export const simTransact = (schedule: Schedule, options: SimTransactOptions = {}): SimTransact => {
+  const durableOnReturn = options.durableOnReturn === true
+  let rows = new Map<string, unknown>()
+  let durableRows = new Map<string, unknown>()
+  const snapshots = new Map<number, Map<string, unknown>>([[0, new Map()]])
+  let dirty = false
+  let commit = 0
+  let durable = 0
+  let crashed = false
+  let depth = 0
+  let nestedHandlers = 0
+  let crashAfter: number | undefined
+  let crashedMidStep: Error | undefined
+
+  const lanes = new Map<string, { readonly label: string }>()
+  const lane = (label: string): { readonly label: string } => {
+    const found = lanes.get(label) ?? { label }
+    lanes.set(label, found)
+    return found
+  }
+
+  const performCrash = (): CrashRecovery => {
+    crashed = true
+    rows = new Map(durableRows)
+    commit = durable
+    dirty = false
+    for (const seq of snapshots.keys()) {
+      if (seq > durable) snapshots.delete(seq)
+    }
+    return { durable, rows: new Map(durableRows) }
+  }
+
+  const advance = (reach: number): void => {
+    if (crashed || reach <= durable) return
+    durable = reach
+    durableRows = new Map(snapshots.get(reach) ?? rows)
+  }
+
+  const transact: Unit = (run) => {
+    depth += 1
+    if (depth === 1) {
+      nestedHandlers = 0
+      crashedMidStep = undefined
+    }
+    const [heldRows, heldDirty] = [new Map(rows), dirty]
+    if (depth >= 2) {
+      if (crashedMidStep !== undefined) {
+        depth -= 1
+        throw crashedMidStep
+      }
+      if (crashAfter !== undefined && nestedHandlers >= crashAfter) {
+        crashAfter = undefined
+        performCrash()
+        crashedMidStep = new Error('simulated crash between handlers')
+        depth -= 1
+        throw crashedMidStep
+      }
+    }
+    try {
+      const gave = run()
+      if (depth >= 2) nestedHandlers += 1
+      depth -= 1
+      if (depth === 0) {
+        if (crashedMidStep !== undefined) {
+          performCrash()
+          throw crashedMidStep
+        }
+        if (dirty) {
+          dirty = false
+          commit += 1
+          snapshots.set(commit, new Map(rows))
+          if (durableOnReturn) {
+            durable = commit
+            durableRows = new Map(rows)
+          } else {
+            const mine = commit
+            schedule.later(lane('transact'), () => advance(mine))
+            schedule.later(lane('transact group'), () => advance(commit))
+          }
+        }
+      }
+      return gave
+    } catch (error) {
+      if (crashedMidStep === undefined) {
+        rows = heldRows
+        dirty = heldDirty
+      }
+      depth -= 1
+      throw error
+    }
+  }
+
+  return {
+    transact,
+    put: (key, value) => {
+      rows.set(key, value)
+      dirty = true
+    },
+    get: (key) => rows.get(key),
+    durableGet: (key) => durableRows.get(key),
+    count: () => commit,
+    durableCount: () => durable,
+    sync: () => advance(commit),
+    crash: performCrash,
+    crashBetweenHandlers: (after = 1) => {
+      crashAfter = after
+    },
+  }
 }

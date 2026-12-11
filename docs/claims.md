@@ -17,7 +17,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | 3 | Models | 25 | 25 |
 | 4 | The kernel and the simulated host | 115 | 115 |
 | 5 | The runtime | 43 | 43 |
-| 6 | apack moves | 18 | 18 |
+| 6 | apack moves | 21 | 20 |
 
 ## Kinds of evidence
 
@@ -231,6 +231,7 @@ kind’s suite exports where it has a suite, and in a file the kind’s project 
 | `gate.closed-ends-asks` | When the gate halts or is stopped, the runtime ends every ask it delivered that nothing has ended: as `lost` after a halt, and as `unconfirmed` after a stop. An ask has ended when an answer to it left, when a step that would have answered it was dropped, or when the runtime told the kernel its asker had gone, which ends it with nothing sent. So an ask ends once whether or not the kernel was stepped to a stop first, and whether its work was in flight or it was kept. | review of pull request 194 | differential, by stage 4: `checks/differential/host.test.mjs`<br>real, by stage 5: `checks/real/system.test.mjs` |
 | `gate.loss-after-close` | A store that says it kept less than a step that left on its word needed has lost what left, and that is a defect that says so whenever it is said: by a loss, by a stop, and after the gate has closed, where it halts a gate that had only stopped. How far that reaches is the last step that left, not what the store said after the gate closed: a step that was dropped never left, and losing it loses nothing. | review of pull request 194 | conformance, by stage 1: `conformance/gate.ts` |
 | `gate.absent-without-a-watermark` | With a store that only commits, a step’s outputs leave when its commit returns. | settled-writes RFC §4 | conformance, by stage 1: `conformance/gate.ts`<br>differential, by stage 4: `checks/differential/gate.test.mjs` |
+| `gate.prefix-equivalence` | For every schedule of syncs and every crash point, with the store coming back to R, every output that left came from a commit at or below R, and the outputs are an exact prefix of what a store durable on return gives on the same inputs taken in the same order for the steps that were kept. | held-at-the-edge RFC §5.5 | model, by stage 6: `models/index.ts`<br>differential, by stage 6: `checks/differential/host.test.mjs`<br>package, by stage 6: open (the runtime built-in store over transact syncs later without a watermark (firing case in checks/package/store-conformance.test.mjs; closed by row 16)) |
 
 ## Drain and stop
 

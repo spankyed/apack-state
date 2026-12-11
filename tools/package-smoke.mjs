@@ -40,8 +40,8 @@ guard.check()
 sys.close()
 `
 const TYPES = `
-import { state, stateIn, system, type Asks, type Handle, type Started, type State } from '@apackdev/state'
-import { manualClock, waitFor } from '@apackdev/state/testing'
+import { state, stateIn, system, type Asks, type Handle, type Started, type State, type Store } from '@apackdev/state'
+import { checkStore, manualClock, waitFor, type StoreCaseResult } from '@apackdev/state/testing'
 type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
 const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
   data: { n: 0 },
@@ -61,6 +61,8 @@ export const n: Promise<number> = waitFor(sys, handle, (shown) => shown.data.n =
 export const made = <A extends Asks>() => state<{}, never, A>()({})
 export const parentOf = <A extends Asks>(kid: State<{}, never, A>) =>
   state()({ starts: (start) => ({ kid: start({ state: kid }) }) })
+export const checked = (store: Store): Promise<readonly StoreCaseResult[]> =>
+  checkStore({ create: () => ({ store, put: () => {}, get: () => undefined }) })
 `
 const VUE = `
 import { createApp, effectScope } from 'vue'
