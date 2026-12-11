@@ -1237,14 +1237,17 @@ for (const [name, kernel] of kernels) {
 
   // ---- A change written as an edit of a draft ----
 
-  test(`${name}: a draft's edit is the change, sharing what it did not touch and holding what is opaque as it is`, async (t) => {
+  test(`${name}: a draft's edit is the change, sharing what it did not touch and refusing non-plain state data`, async (t) => {
     const { sys, defects } = make(t, kernel)
-    const opaque = new Opaque(1)
+    throws(
+      () => state()({ data: { handle: new Opaque(1) } }),
+      /not plain data/,
+      'non-plain class instance in state data is refused by define',
+    )
     const runs = state()({
       data: {
         runs: { a: { status: 'running', steps: [1, 2] }, b: { status: 'running', steps: [3] } },
         other: { kept: [1] },
-        handle: opaque,
         n: 0,
       },
       on: {
@@ -1256,7 +1259,6 @@ for (const [name, kernel] of kernels) {
           },
         }),
         NOTHING: () => ({ data: () => {} }),
-        TOUCH: () => ({ data: (draft) => void (draft.handle.n = 2) }),
       },
     })
     const s = sys.start('runs', runs)
@@ -1269,19 +1271,12 @@ for (const [name, kernel] of kernels) {
     equal(after.n, 1)
     ok(after.runs.b === before.runs.b, 'a part the edit did not touch is the very value it was')
     ok(after.other === before.other, 'and so is a field it did not touch')
-    ok(after.handle === opaque, 'what is opaque is held as it is, never copied')
     ok(Object.isFrozen(after.runs.a.steps), 'what the edit made is frozen once it is the state’s')
     ok(Object.isFrozen(before.runs.a.steps) && before.runs.a.steps.length === 2, 'and what was read is unchanged')
 
     sys.send(s, { type: 'NOTHING' })
     await sys.settled()
     ok(sys.read(s).data.runs === after.runs, 'an edit that changes nothing changes nothing')
-    sys.send(s, { type: 'TOUCH' })
-    await sys.settled()
-    ok(
-      sys.read(s).data.handle === opaque && opaque.n === 2,
-      'an opaque value changed in place is the program’s to keep',
-    )
     equal(defects, [])
   })
 

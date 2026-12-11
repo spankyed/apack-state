@@ -51,10 +51,42 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
   const hearing = new Map<string, (updates: readonly unknown[]) => void>()
   const flying = new Set<Promise<void>>()
 
+  const plainError = (thrown: unknown, seen = new Set<object>(), depth = 0): unknown => {
+    if (thrown instanceof Error) {
+      if (seen.has(thrown) || depth >= 16) return { name: 'Thrown', message: '[Circular]' }
+      seen.add(thrown)
+      try {
+        const code: unknown = (thrown as { readonly code?: unknown }).code
+        const cause: unknown = (thrown as { readonly cause?: unknown }).cause
+        return {
+          name: thrown.name,
+          message: thrown.message,
+          ...(typeof thrown.stack === 'string' ? { stack: thrown.stack } : {}),
+          ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
+          ...(cause !== undefined ? { cause: plainError(cause, seen, depth + 1) } : {}),
+        }
+      } finally {
+        seen.delete(thrown)
+      }
+    }
+    if (typeof thrown !== 'function' && (typeof thrown !== 'object' || thrown === null)) return thrown
+    if (typeof thrown === 'object' && thrown !== null) {
+      const proto: unknown = Object.getPrototypeOf(thrown)
+      if (proto === null || proto === Object.prototype || (Array.isArray(thrown) && proto === Array.prototype)) {
+        return thrown
+      }
+    }
+    return { name: 'Thrown', message: String(thrown) }
+  }
+
   const failed = (error: unknown) =>
     ({
       ok: false,
-      failure: { kind: 'failed', message: error instanceof Error ? error.message : String(error), error },
+      failure: {
+        kind: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+        error: plainError(error),
+      },
     }) as const
 
   /** Runs `job` later, and takes what it gives or throws as an input. */

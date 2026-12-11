@@ -411,22 +411,25 @@ Settled in it, each a claim in [claims.md](claims.md):
   or not the change is made. Freezing has to come before anything reads the data, an `initial`, an `args`, a
   `setup`, and any of those may refuse the change, so a refused change that left its values unfrozen would need
   every value copied. This replaces "what it was handed stays unfrozen".
-- **What is plain, and what is opaque.** A kernel reads into and freezes plain objects and arrays, through every own
-  key, text or symbol, listed or not, and calls no getter. A plain value that reads a key through a getter, at any
-  depth, is not one value: a getter can answer differently each time, so freezing settles nothing. It is taken
-  nowhere. A definition holding one is not defined, a change holding one is refused, and an event, an ask or a start
-  holding one is a defect that runs no handler, the ask answered `failed`. Work that ended with one has still ended,
-  so it is settled as `failed` and never left in flight. An acquire or a release gives the kernel nothing but whether
-  it went well, so one that does not say it failed is taken to have gone well, whatever else it says or fails to say:
-  that is the reading that leaks nothing, since what may be held is then released when its state is left. What it
-  could not read is a defect. A value is read whole before any of it is frozen, so what is not taken is left as it
-  was. An input's own fields are read once each, through no getter; an input that reads one through a getter is a
-  defect and nothing else. A value can be made to say a key is a field once and read it through a getter after; once
-  frozen it cannot, so each key is looked at again as its value is frozen, and a getter found then is refused. That
-  value is left partly frozen, which only a value made to lie is. Any other value, a class instance, a `Map`, a date,
-  bytes, an error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error and
-  work gives bytes, so such values cannot be refused; a step is a function of its input for as long as they are left
-  alone.
+- **What is plain.** A kernel keeps only plain data with no cycles: primitives (`null`, `undefined`, booleans, numbers,
+  text, bigints, symbols), plain arrays (`Array.isArray` with `Array.prototype`), and plain objects (`Object.prototype`
+  or `Object.create(null)`). It reads into and freezes plain objects and arrays through every own key, text or symbol,
+  listed or not, and calls no getter. Any getter, non-plain object or function (such as a `Map`, `Set`, `Date`, bytes,
+  `Error`, `RegExp`, `Promise`, or class instance — including an `Array` subclass — from any realm), or cycle, at any
+  depth, is refused with a message naming its path. A plain value reached twice without holding itself is kept as the
+  same frozen object. A definition holding a getter, non-plain value, or cycle in its data is not defined; a change or
+  answer holding one is refused; an event, an ask, or a start holding one is a defect that runs no handler, with the
+  ask answered `failed`; and work that ended with one has still ended, so it is settled as `failed` and never left in
+  flight. The host normalises whatever work threw into plain data before handing it to the kernel: an `Error` becomes
+  `{ name, message, stack? }` with its `code` (text or number) and `cause` normalised the same way, an acyclic plain
+  value is kept, and anything else becomes `{ name: 'Thrown', message }`. An acquire or a release gives the kernel
+  nothing but whether it went well, so one that does not say it failed is taken to have gone well, whatever else it
+  says or fails to say: that is the reading that leaks nothing, since what may be held is then released when its state
+  is left. What it could not read is a defect. A value is read whole before any of it is frozen, so what is not taken
+  is left as it was. An input's own fields are read once each, through no getter; an input that reads one through a
+  getter is a defect and nothing else. A value can be made to say a key is a field once and read it through a getter or
+  hide a non-plain child after; once frozen it cannot, so each key is looked at again as its value is frozen, and a
+  violation found then is refused. That value is left partly frozen, which only a value made to lie is.
 - **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.

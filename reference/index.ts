@@ -642,10 +642,15 @@ const wrong = (
 
 // ---- Data ----
 
-/** Whether a value is a plain object or an array: what a kernel reads into and freezes. Anything else is opaque. */
+/**
+ * Whether an object is plain data: a plain object (`Object.prototype` or `Object.create(null)`) or a plain array
+ * (`Array.isArray` with `Array.prototype`). A null-prototype object is plain data; any class instance (including an
+ * `Array` subclass), built-in object (`Map`, `Set`, `Date`, `Error`, `RegExp`, `Promise`, typed arrays / buffers), or
+ * object from another realm is not.
+ */
 const plain = (value: object): boolean => {
   const proto: unknown = Object.getPrototypeOf(value)
-  return proto === null || proto === Object.prototype || Array.isArray(value)
+  return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
 }
 
 /** A table of declarations or fields: a plain object that is no array. */
@@ -655,20 +660,58 @@ const table = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** Whether a table has a field of its own that is listed: the only fields of a change or of what is given. */
 const lists = (fields: object, field: string): boolean => Object.prototype.propertyIsEnumerable.call(fields, field)
 
-/** Whether a value is walked into: a plain object or an array that this walk has not been into. */
-const walked = (value: unknown, seen: Set<object>): value is object =>
-  typeof value === 'object' && value !== null && !seen.has(value) && plain(value)
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+const kindOf = (value: unknown): string => {
+  if (typeof value === 'function') return 'function'
+  if (typeof value === 'object' && value !== null) {
+    const proto: unknown = Object.getPrototypeOf(value)
+    if (typeof proto === 'object' && proto !== null) {
+      const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+      if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
+        const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
+        if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
+          return named.value
+        }
+      }
+    }
+  }
+  return 'non-plain object'
+}
+
+const pathOf = (
+  open: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[],
+): string => {
+  let out = ''
+  for (let i = 0; i < open.length; i++) {
+    const frame = open[i] as { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }
+    const key = frame.keys[frame.next - 1] as PropertyKey
+    if (Array.isArray(frame.value) && typeof key === 'string' && /^\d+$/.test(key)) {
+      out += `[${key}]`
+    } else if (typeof key === 'string' && IDENT.test(key)) {
+      out += out.length === 0 ? key : `.${key}`
+    } else if (typeof key === 'symbol') {
+      out += `[${String(key)}]`
+    } else {
+      out += `[${JSON.stringify(String(key))}]`
+    }
+  }
+  return out
+}
 
 /**
  * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
  * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is walked, whatever
- * it is and whether or not it is listed, and no getter is called to look: one is `Refused`. What is still to walk
- * is kept here and not on the stack, so how deep a value goes is no limit on it.
+ * it is and whether or not it is listed, and no getter is called to look: one is `Refused`. Any non-plain object,
+ * function, or cycle at any depth is `Refused`, naming its path. A shared acyclic value reached twice is walked once
+ * and kept. What is still to walk is kept here and not on the stack, so how deep a value goes is no limit on it.
  */
 const walk = (value: unknown, enter: (value: object) => void): void => {
-  const seen = new Set<object>()
-  if (!walked(value, seen)) return
-  seen.add(value)
+  if (typeof value === 'function') throw new Refused('a value is not plain data (function)')
+  if (typeof value !== 'object' || value === null) return
+  if (!plain(value)) throw new Refused(`a value is not plain data (${kindOf(value)})`)
+  const seen = new Set<object>([value])
+  const onStack = new Set<object>([value])
   enter(value)
   const todo: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
     { value, keys: Reflect.ownKeys(value), next: 0 },
@@ -676,6 +719,7 @@ const walk = (value: unknown, enter: (value: object) => void): void => {
   for (let top = todo.at(-1); top !== undefined; top = todo.at(-1)) {
     if (top.next === top.keys.length) {
       todo.pop()
+      onStack.delete(top.value)
       continue
     }
     const key = top.keys[top.next] as PropertyKey
@@ -683,26 +727,32 @@ const walk = (value: unknown, enter: (value: object) => void): void => {
     const held = Object.getOwnPropertyDescriptor(top.value, key)
     if (held === undefined) continue
     // A getter may answer differently each time it is read, which freezing does not end
-    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
+    if (!('value' in held))
+      throw new Refused(`a value at ${pathOf(todo)} reads ${String(key)} through a getter, so it is not one value`)
     const under: unknown = held.value
-    if (!walked(under, seen)) continue
+    if (typeof under === 'function') throw new Refused(`a value at ${pathOf(todo)} is not plain data (function)`)
+    if (typeof under !== 'object' || under === null) continue
+    if (onStack.has(under)) throw new Refused(`a value at ${pathOf(todo)} holds itself, so it is not plain data`)
+    if (seen.has(under)) continue
+    if (!plain(under)) throw new Refused(`a value at ${pathOf(todo)} is not plain data (${kindOf(under)})`)
     seen.add(under)
+    onStack.add(under)
     enter(under)
     todo.push({ value: under, keys: Reflect.ownKeys(under), next: 0 })
   }
 }
 
-/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
+/** Throws `Refused` for a getter, non-plain value, or cycle anywhere in a value, having changed nothing. */
 const single = (value: unknown): void => walk(value, () => {})
 
 /**
- * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not one value and
- * leaves it as it was. One that is frozen already is walked all the same, since what is frozen at its top may
- * hold what is not.
+ * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not plain data, reads a
+ * key through a getter, or holds itself in a cycle, leaving it as it was. One that is frozen already is walked all
+ * the same, since what is frozen at its top may hold what is not.
  */
 const freeze = (value: unknown): void => {
   single(value)
-  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
+  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter or non-plain value until now is found
   walk(value, Object.freeze)
 }
 
@@ -1814,7 +1864,14 @@ const reportFailure = (w: Working, record: Omit<Handled, 'outcome'>, error: unkn
 
 /** What an ask ends with when its handler failed: the refusal it threw, or `failed` and a defect. */
 const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): Outcome => {
-  if (isRefusal(error)) return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+  if (isRefusal(error)) {
+    try {
+      freeze(error.data)
+      return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+    } catch (refused) {
+      error = refused
+    }
+  }
   reportFailure(w, record, error)
   return failure('failed', `${record.name} failed, and nothing it did was kept: ${textOf(error)}`)
 }
@@ -1878,11 +1935,15 @@ const launchAnswer = (
  * the answer waits for work, which is launched.
  */
 const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcome | undefined => {
-  if (isRefusal(value)) throw value
+  if (isRefusal(value)) {
+    freeze(value.data)
+    throw value
+  }
   if (isAwaits(value)) return void launchAnswer(w, ref, asked, value.work, value.input, value)
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
+    if (!isAwaits(told)) freeze(isRefusal(told) ? told.data : told)
     apply(w, ref, value.next)
     if (isAwaits(told)) {
       if (!current(w, ref).entered.includes(asked.entry))
@@ -1894,6 +1955,7 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
       : { ok: true, value: told }
   }
   if (thenable(value)) throw new Refused('a handler is synchronous')
+  freeze(value)
   return { ok: true, value }
 }
 
@@ -2008,11 +2070,15 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
           }
           if (isPrepared(made)) {
             if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
+            freeze(made.input)
             apply(w, r.ref, made.next)
             input = made.input
           } else if (thenable(made)) {
             throw new Refused('a handler is synchronous')
-          } else input = made
+          } else {
+            freeze(made)
+            input = made
+          }
           if (!current(w, r.ref).entered.includes(entry)) {
             throw new Refused(`the prepare of ${item.name} left the state that answers it`)
           }

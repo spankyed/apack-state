@@ -67,20 +67,15 @@ export const kept: readonly Case[] = [
         b.start('s', define({ data }))
         return kernel.size(b.config)
       }
-      class Point {
-        readonly x = 1
-        readonly y = 2
-      }
       const shared = { x: 1, y: 2 }
       equal(
         [
           keeping({ list: [1, 2, 3] }) - keeping({ list: [1, 2] }),
           keeping({ list: [] }) - keeping({ list: {} }),
-          keeping({ point: new Point() }) - keeping({ point: null }),
           keeping({ a: shared, b: shared }) - keeping({ a: shared, b: null }),
         ],
-        [1, 0, 0, 0],
-        'one more place keeps one more, a list keeps nothing but its places, what is not plain counts nothing, and what is held twice is counted once',
+        [1, 0, 0],
+        'one more place keeps one more, a list keeps nothing but its places, and what is held twice is counted once',
       )
     },
   },

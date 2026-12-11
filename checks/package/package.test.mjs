@@ -701,64 +701,6 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   const expectedFromSro = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: shallowReadonly(bound.state.value.data) })
   equal(bound.state.value.data.saved, expectedFromSro, 'Bound.send accepts shallowReadonly(bound.state.value.data)')
-  class MyArr extends Array {}
-  const sub = new MyArr()
-  sub.push(42)
-  await bound.send({ type: 'SAVE', snapshot: { d: bound.state.value.data, sub } })
-  ok(
-    bound.state.value.data.saved.sub instanceof MyArr,
-    'unwrap preserves subclassed Array prototype beside mirror proxy',
-  )
-  const subWithProxy = new MyArr()
-  const expectedSubData = sys.read(h).data
-  subWithProxy.push(bound.state.value.data)
-  subWithProxy.extra = bound.state.value.data
-  await bound.send({ type: 'SAVE', snapshot: subWithProxy })
-  ok(
-    bound.state.value.data.saved instanceof MyArr,
-    'unwrap preserves subclassed Array prototype when it holds a mirror proxy',
-  )
-  equal(bound.state.value.data.saved[0], expectedSubData, 'mirror proxy element inside subclassed Array is unwrapped')
-  equal(
-    bound.state.value.data.saved.extra,
-    expectedSubData,
-    'mirror proxy own property on subclassed Array is unwrapped',
-  )
-
-  // Prototype-inherited `__v_raw` getters/values and plain own `{ __v_raw }` objects are never invoked or collapsed
-  let protoRawCalls = 0
-  const protoWithGetter = Object.defineProperty({}, '__v_raw', {
-    get() {
-      protoRawCalls += 1
-      throw new Error('boom from prototype __v_raw')
-    },
-  })
-  const opaqueWithProtoGetter = Object.create(protoWithGetter)
-  await bound.send({ type: 'SAVE', snapshot: opaqueWithProtoGetter })
-  equal(protoRawCalls, 0, 'prototype __v_raw getter is never invoked by unwrap')
-  ok(
-    bound.state.value.data.saved === opaqueWithProtoGetter,
-    'opaque object with prototype __v_raw getter passes untouched',
-  )
-
-  const customWithProtoRaw = Object.create({ __v_raw: bound.state.value.data })
-  customWithProtoRaw.tag = 'keep-me'
-  await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
-  ok(bound.state.value.data.saved === customWithProtoRaw, 'non-plain object with prototype __v_raw is never collapsed')
-
-  // Opaque class instance wrapped in a Proxy whose get trap throws passes untouched through Bound.send (zero property reads)
-  class Opaque {}
-  let opaqueGetCalls = 0
-  const opaqueProxy = new Proxy(new Opaque(), {
-    get() {
-      opaqueGetCalls += 1
-      throw new Error('opaque proxy get should not be called')
-    },
-  })
-  await bound.send({ type: 'SAVE', snapshot: opaqueProxy })
-  equal(opaqueGetCalls, 0, 'opaque Proxy get trap is never invoked by unwrap')
-  ok(bound.state.value.data.saved === opaqueProxy, 'opaque Proxy passes untouched through Bound.send')
-
   const plainOwnRaw = { __v_raw: bound.state.value.data, tag: 'keep-me' }
   const expectedOwnRawData = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: plainOwnRaw })
@@ -811,18 +753,72 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     expectedNullProtoData,
     'mirror proxy inside null-prototype container is unwrapped',
   )
+  equal(
+    defects,
+    [],
+    'sending mirror proxies, arrays, refs, readonly wrappers and null-prototype containers raises no defect',
+  )
+
+  // Non-plain objects and cycles are handed through unwrap without invoking prototype getters/traps or hanging, and refused by the kernel
+  const savedBeforeNonPlain = sys.read(h).data.saved
+  class MyArr extends Array {}
+  const sub = new MyArr()
+  sub.push(42)
+  await bound.send({ type: 'SAVE', snapshot: { d: bound.state.value.data, sub } })
+  ok(
+    defects.at(-1)?.includes('snapshot.sub') && defects.at(-1)?.includes('MyArr'),
+    'Array subclass is refused by kernel',
+  )
+
+  let protoRawCalls = 0
+  const protoWithGetter = Object.defineProperty({}, '__v_raw', {
+    get() {
+      protoRawCalls += 1
+      throw new Error('boom from prototype __v_raw')
+    },
+  })
+  const opaqueWithProtoGetter = Object.create(protoWithGetter)
+  await bound.send({ type: 'SAVE', snapshot: opaqueWithProtoGetter })
+  equal(protoRawCalls, 0, 'prototype __v_raw getter is never invoked by unwrap')
+  ok(defects.at(-1)?.includes('snapshot'), 'non-plain object with prototype __v_raw is refused by kernel')
+
+  const customWithProtoRaw = Object.create({ __v_raw: bound.state.value.data })
+  customWithProtoRaw.tag = 'keep-me'
+  await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
+  ok(defects.at(-1)?.includes('snapshot'), 'non-plain object with prototype __v_raw is never collapsed and refused')
+
+  class Opaque {}
+  let opaqueGetCalls = 0
+  const opaqueProxy = new Proxy(new Opaque(), {
+    get() {
+      opaqueGetCalls += 1
+      throw new Error('opaque proxy get should not be called')
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: opaqueProxy })
+  equal(opaqueGetCalls, 0, 'opaque Proxy get trap is never invoked by unwrap')
+  ok(
+    defects.at(-1)?.includes('snapshot') && defects.at(-1)?.includes('Opaque'),
+    'opaque Proxy is refused without invoking get',
+  )
 
   const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
   cycPlain.snapshot.self = cycPlain.snapshot
   await bound.send(cycPlain)
+  ok(
+    defects.at(-1)?.includes('snapshot.self') && defects.at(-1)?.includes('holds itself'),
+    'plain cycle is refused by kernel',
+  )
+
   const cycWithProxy = { type: 'SAVE', snapshot: { d: bound.state.value.data } }
   cycWithProxy.snapshot.self = cycWithProxy.snapshot
   await bound.send(cycWithProxy)
-  equal(
-    defects,
-    [],
-    'sending mirror proxies, arrays, refs, readonly wrappers, subclassed arrays and cycles raises no defect',
+  ok(
+    defects.at(-1)?.includes('snapshot.self') && defects.at(-1)?.includes('holds itself'),
+    'cycle holding mirror proxy does not loop in unwrap and is refused by kernel',
   )
+  equal(sys.read(h).data.saved, savedBeforeNonPlain, 'none of the refused non-plain or cyclic payloads altered state')
+  defects.length = 0
 
   // Accessor descriptors before/after a mirror proxy and on arrays are preserved without invoking getters (kernel refuses them)
   let getterCalled = 0
@@ -2512,4 +2508,224 @@ test('system() from the package ignores any dynamically passed calls option and 
   await sys.settled()
   equal(customCallsInvoked, 0, 'package system never invokes a dynamically supplied calls port')
   equal(sys.read(h)?.data.done, true, 'work still settles on the host default promise runner')
+})
+
+// holds: data.plain-values
+test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.2 Map row) and normalises thrown work errors', async (t) => {
+  // Appendix A.11 & A.2 Map row: Map in state data is refused by state()/define()
+  throws(
+    () =>
+      state()({
+        data: { counts: new Map([['x', 1]]), n: 0 },
+        on: { KEPT: () => ({ data: (draft) => void draft.counts.set('x', 2) }) },
+      }),
+    /counts.*Map|Map.*counts/,
+    'A.11 / A.2 Map row: Map in state data is refused at definition time naming the path',
+  )
+
+  // Appendix A.6: function and class instance in event/data are refused naming the path
+  class Thing {
+    #n = 1
+    get n() {
+      return this.#n
+    }
+  }
+  const defects = []
+  const sys = system({ clock: manualClock(), onDefect: (d) => void defects.push(d.message) })
+  t.after(() => sys.close())
+  const s = sys.start(
+    's',
+    state()({
+      data: { fn: null, thing: null, seen: null },
+      on: {
+        SET: (e) => ({ data: { fn: e.fn, thing: e.thing } }),
+        BAD_CHANGE: () => ({ data: { seen: { nested: new Map([['a', 1]]) } } }),
+      },
+      answers: {
+        BAD_ANS: () => ({ at: new Date(0) }),
+      },
+    }),
+  )
+  await sys.send(s, { type: 'SET', fn: () => 42, thing: new Thing() })
+  equal(sys.read(s)?.data, { fn: null, thing: null, seen: null }, 'A.6: refused event keeps nothing')
+  ok(defects.at(-1)?.includes('fn') && defects.at(-1)?.includes('function'), `A.6 names fn/function: ${defects.at(-1)}`)
+
+  await sys.send(s, { type: 'SET', fn: null, thing: new Thing() })
+  ok(defects.at(-1)?.includes('thing') && defects.at(-1)?.includes('Thing'), `A.6 names thing/Thing: ${defects.at(-1)}`)
+
+  // Cross-realm Date refused without relying on instanceof
+  await sys.send(s, { type: 'SET', fn: null, thing: vm.runInNewContext('new Date(0)') })
+  ok(
+    defects.at(-1)?.includes('thing') && defects.at(-1)?.includes('Date'),
+    `cross-realm Date refused: ${defects.at(-1)}`,
+  )
+
+  // Non-plain handler change & answer refused
+  await sys.send(s, { type: 'BAD_CHANGE' })
+  ok(
+    defects.at(-1)?.includes('seen.nested') && defects.at(-1)?.includes('Map'),
+    `handler change refuses nested Map: ${defects.at(-1)}`,
+  )
+  const badAns = await sys.ask(s, 'BAD_ANS', {})
+  ok(!badAns.ok && badAns.failure.kind === 'failed', 'non-plain answer fails ask')
+  ok(defects.at(-1)?.includes('at') && defects.at(-1)?.includes('Date'), `answer refuses Date at at: ${defects.at(-1)}`)
+
+  // Work-error normalisation across both kernels: throwing Error / code / cause / class / plain object / cycle / null-proto / cross-realm Error is an ordinary failed outcome, never a defect
+  class CustomFailure {
+    constructor(label) {
+      this.label = label
+    }
+    toString() {
+      return `CustomFailure(${this.label})`
+    }
+  }
+  const cases = [
+    [
+      'plain Error',
+      () => {
+        throw new Error('x')
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.message, 'x')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'x')
+        ok(typeof failure.error.stack === 'string' && failure.error.stack.length > 0)
+      },
+    ],
+    [
+      'Error with text code',
+      () => {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      },
+      (failure) => {
+        equal(failure.message, 'missing')
+        equal(failure.error.code, 'ENOENT')
+      },
+    ],
+    [
+      'Error with numeric code and non-plain code omitted',
+      () => {
+        throw Object.assign(new Error('http'), { code: 503 })
+      },
+      (failure) => {
+        equal(failure.error.code, 503)
+      },
+    ],
+    [
+      'Error with nested cause (Error -> CustomFailure)',
+      () => {
+        const inner = new Error('inner', { cause: new CustomFailure('root') })
+        throw new Error('outer', { cause: inner })
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'outer')
+        equal(failure.error.cause.name, 'Error')
+        equal(failure.error.cause.message, 'inner')
+        equal(failure.error.cause.cause, { name: 'Thrown', message: 'CustomFailure(root)' })
+      },
+    ],
+    [
+      'Error with cyclic cause',
+      () => {
+        const loop = new Error('loop')
+        loop.cause = loop
+        throw loop
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'loop')
+        equal(failure.error.cause, { name: 'Thrown', message: '[Circular]' })
+      },
+    ],
+    [
+      'thrown class instance becomes { name: Thrown, message }',
+      () => {
+        throw new CustomFailure('boom')
+      },
+      (failure) => {
+        equal(failure.message, 'CustomFailure(boom)')
+        equal(failure.error, { name: 'Thrown', message: 'CustomFailure(boom)' })
+      },
+    ],
+    [
+      'thrown plain acyclic object is kept as-is',
+      () => {
+        throw { reason: 'quota', retryAfter: 30 }
+      },
+      (failure) => {
+        equal(failure.error, { reason: 'quota', retryAfter: 30 })
+        ok(Object.isFrozen(failure.error))
+      },
+    ],
+    [
+      'thrown cyclic plain object becomes { name: Thrown, message }',
+      () => {
+        const cyc = { a: 1 }
+        cyc.self = cyc
+        throw cyc
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string')
+      },
+    ],
+    [
+      'thrown null-prototype object is kept as-is without crashing String()',
+      () => {
+        const bare = Object.create(null)
+        bare.k = 'v'
+        throw bare
+      },
+      (failure) => {
+        equal(Object.getPrototypeOf(failure.error), null)
+        equal(failure.error.k, 'v')
+      },
+    ],
+    [
+      'thrown cross-realm Error is normalised as Error',
+      () => {
+        throw vm.runInNewContext('Object.assign(new TypeError("cross"), { code: "E_CROSS" })')
+      },
+      (failure) => {
+        equal(failure.message, 'cross')
+        equal(failure.error.name, 'TypeError')
+        equal(failure.error.message, 'cross')
+        equal(failure.error.code, 'E_CROSS')
+      },
+    ],
+  ]
+
+  for (const [kname, kernel] of [
+    ['reference', reference],
+    ['core', core],
+  ]) {
+    const kdefects = []
+    const ksys = runtime(kernel)({ clock: manualClock(), onDefect: (d) => void kdefects.push(d.message) })
+    t.after(() => ksys.close())
+    let thrower = () => {
+      throw new Error('x')
+    }
+    const wh = ksys.start(
+      'w',
+      state()({
+        data: { last: null },
+        calls: (call) => ({
+          run: call.single({
+            work: async () => thrower(),
+            done: (outcome) => ({ data: { last: outcome.ok ? null : outcome.failure } }),
+          }),
+        }),
+        on: { GO: (_e, { call }) => void call('run') },
+      }),
+    )
+    for (const [label, fn, check] of cases) {
+      thrower = fn
+      await ksys.send(wh, { type: 'GO' })
+      await ksys.settled()
+      equal(kdefects, [], `${kname} / ${label}: throwing from work produces zero defects`)
+      check(ksys.read(wh)?.data.last)
+    }
+  }
 })

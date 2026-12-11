@@ -578,9 +578,91 @@ export interface Def {
   readonly invariants?: Readonly<Record<string, (value: Value) => boolean | string>>
 }
 
+/**
+ * Whether an object is plain data: a plain object (`Object.prototype` or `Object.create(null)`) or a plain array
+ * (`Array.isArray` with `Array.prototype`). A null-prototype object is plain data; any class instance (including an
+ * `Array` subclass), built-in object (`Map`, `Set`, `Date`, `Error`, `RegExp`, `Promise`, typed arrays / buffers), or
+ * object from another realm is not.
+ */
 const isPlain = (value: object): boolean => {
   const proto: unknown = Object.getPrototypeOf(value)
-  return proto === null || proto === Object.prototype || Array.isArray(value)
+  return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
+}
+
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+const kindOf = (value: unknown): string => {
+  if (typeof value === 'function') return 'function'
+  if (typeof value === 'object' && value !== null) {
+    const proto: unknown = Object.getPrototypeOf(value)
+    if (typeof proto === 'object' && proto !== null) {
+      const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+      if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
+        const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
+        if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
+          return named.value
+        }
+      }
+    }
+  }
+  return 'non-plain object'
+}
+
+const pathOf = (
+  open: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[],
+): string => {
+  let out = ''
+  for (let i = 0; i < open.length; i++) {
+    const frame = open[i] as { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }
+    const key = frame.keys[frame.next - 1] as PropertyKey
+    if (Array.isArray(frame.value) && typeof key === 'string' && /^\d+$/.test(key)) {
+      out += `[${key}]`
+    } else if (typeof key === 'string' && IDENT.test(key)) {
+      out += out.length === 0 ? key : `.${key}`
+    } else if (typeof key === 'symbol') {
+      out += `[${String(key)}]`
+    } else {
+      out += `[${JSON.stringify(String(key))}]`
+    }
+  }
+  return out
+}
+
+/**
+ * Checks iteratively that a definition's `data` table holds only plain data with no getters and no cycles. Shared
+ * acyclic references are allowed, and `given` (a symbol) is allowed as a required-field mark.
+ */
+const checkPlainData = (value: unknown, what: string): void => {
+  if (typeof value === 'function') throw new TypeError(`${what} is not plain data (function)`)
+  if (typeof value !== 'object' || value === null) return
+  if (!isPlain(value)) throw new TypeError(`${what} is not plain data (${kindOf(value)})`)
+  const seen = new Set<object>([value])
+  const onStack = new Set<object>([value])
+  const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
+    { value, keys: Reflect.ownKeys(value), next: 0 },
+  ]
+  while (open.length > 0) {
+    const top = open[open.length - 1] as { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }
+    if (top.next === top.keys.length) {
+      open.pop()
+      onStack.delete(top.value)
+      continue
+    }
+    const key = top.keys[top.next++] as PropertyKey
+    const held = Object.getOwnPropertyDescriptor(top.value, key)
+    if (held === undefined) continue
+    if (!('value' in held))
+      throw new TypeError(`${what} reads ${String(key)} through a getter, so it could change after it was defined`)
+    const inner: unknown = held.value
+    if (typeof inner === 'function') throw new TypeError(`${what} at ${pathOf(open)} is not plain data (function)`)
+    if (typeof inner !== 'object' || inner === null) continue
+    if (onStack.has(inner)) throw new TypeError(`${what} at ${pathOf(open)} holds itself, so it is not plain data`)
+    if (seen.has(inner)) continue
+    if (!isPlain(inner)) throw new TypeError(`${what} at ${pathOf(open)} is not plain data (${kindOf(inner)})`)
+    seen.add(inner)
+    onStack.add(inner)
+    open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
+  }
 }
 
 /** Throws for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
@@ -634,6 +716,7 @@ const settleDef = (def: unknown, what: string, seen: Set<object>): void => {
   settle(def, what)
   const own = def as Readonly<Record<string, unknown>>
   for (const key of TABLES) settle(own[key], `${what}'s ${key}`)
+  if (own['data'] !== undefined) checkPlainData(own['data'], `${what}'s data`)
   for (const key of NESTED) {
     const entries = own[key]
     if (typeof entries !== 'object' || entries === null) continue
@@ -659,14 +742,17 @@ const built = (): WeakSet<object> => {
 
 /**
  * A definition as a value: frozen, with every plain object and array reached from it through its own keys. It
- * throws for a table that is not a plain object or that reads a field through a getter, and leaves a definition it
- * throws for as it was. A kernel starts nothing that was not built here, which `defined` tells.
+ * throws for a table that is not a plain object, for a field read through a getter, or for non-plain data or a
+ * cycle in any state's `data`, and leaves a definition it throws for as it was. A kernel starts nothing that was
+ * not built here, which `defined` tells.
  */
 export const define = <D extends Def>(def: D): D => {
   // All of it is read before any of it is frozen, so a definition that is refused is left as it was
   settleDef(def, 'the definition', new Set())
   readThrough(def, new Set())
   freezeThrough(def, new Set())
+  // Re-check data after freezing so a lying Proxy cannot hide a non-plain value or cycle until pass 2
+  settleDef(def, 'the definition', new Set())
   if (typeof def === 'object' && def !== null) built().add(def)
   return def
 }

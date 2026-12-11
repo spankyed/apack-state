@@ -104,14 +104,14 @@ export const CLAIMS = [
   // ---- A step ----
   {
     id: 'step.input-frozen',
-    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, and what a handler raises or tells, is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects and arrays through every own key, listed or not, text or symbol, and calls no getter. A plain value that reads a key through a getter, at any depth, is not one value and is taken nowhere: a definition holding one is not defined, a change holding one is refused, an event, an ask or a start holding one is a defect that runs no handler, the ask answered that it failed, and work that ended with one has failed, while an acquire or a release that does not say it failed is taken to have gone well, whatever else it says, so that what may be held is released. A value that says a key is a field and reads it through a getter is found once it is frozen, when it can no longer say so. What is not taken is left as it was, none of it frozen. An input’s own fields are each read once and through no getter, and an input that reads one through a getter is a defect and nothing else. Any other value is opaque: never frozen, never read, and its owner’s to keep unchanged.',
-    from: 'review of pull request 192',
+    says: 'What an input hands a handler, an event, an ask’s arguments, what a start gives, what work gave or reported and how an acquire or a release ended, what a handler raises or tells, and what an ask answers, is plain data with no cycle and is frozen through before anything sees it, so no handler makes the input it was given another input. Freezing reaches plain objects (including null-prototype objects) and plain arrays through every own key, listed or not, text or symbol, and calls no getter. A value that reads a key through a getter, holds a non-plain object or function (such as a Map, Set, Date, bytes, Error, RegExp, Promise, or class instance), or holds itself in a cycle, at any depth, is taken nowhere and the refusal names the path: a definition holding one in its data is not defined, a change or answer holding one is refused, an event, an ask or a start holding one is a defect that runs no handler, the ask answered that it failed, and work that ended with one has failed, while an acquire or a release that does not say it failed is taken to have gone well, whatever else it says, so that what may be held is released. A value that says a key is a field and reads it through a getter is found once it is frozen, when it can no longer say so. What is not taken is left as it was, none of it frozen. An input’s own fields are each read once and through no getter, and an input that reads one through a getter is a defect and nothing else.',
+    from: 'review of pull request 192; held-at-the-edge RFC §5.3',
     needs: BEHAVIOUR,
   },
   {
     id: 'step.function',
-    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs, and it never throws, whatever it is handed: what is no input, one that is not a plain object, is of no kind or does not say what its kind must, is a defect and gives back the configuration it was given, and work that ended without saying how has failed. That is for inputs and data that are plain values, and for values that are not plain as long as their owner keeps them unchanged.',
-    from: `${RFC} §11 rule 1`,
+    says: 'A step is a function of the configuration and one input: given the same two, it gives the same new configuration and the same list of outputs, and it never throws, whatever it is handed: what is no input, one that is not a plain object, is of no kind or does not say what its kind must, is a defect and gives back the configuration it was given, and work that ended without saying how has failed.',
+    from: `${RFC} §11 rule 1; held-at-the-edge RFC §5.3`,
     needs: BEHAVIOUR,
   },
   {
@@ -326,9 +326,15 @@ export const CLAIMS = [
     needs: TYPES,
   },
   {
+    id: 'data.plain-values',
+    says: 'A value kept by a kernel is plain data with no cycle: null, undefined, booleans, numbers, text, plain arrays and plain objects (including null-prototype objects). A Map, a Set, a Date, bytes, an Error, a function, an instance of a class or a cycle is refused at any depth in state data, events, ask arguments, answers and work results, naming the path and leaving the step unkept (and a definition holding one in its data is not defined). A plain value reached twice without holding itself is kept as the same frozen object. The door’s types refuse non-plain kinds where declared, and the host normalises whatever work threw into plain data before the kernel sees it.',
+    from: 'held-at-the-edge RFC §5.3, decisions 3 and 4',
+    needs: { ...BEHAVIOUR, ...TYPES, ...PACKAGE },
+  },
+  {
     id: 'data.read-only-through',
-    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an exit’s and what is given `onExit` included, an effect’s and a step on entry’s too, in a handler’s `snapshot`, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. What a kernel leaves alone keeps its own type: a function, a map, a set, a weak map or set, a date, a pattern, a promise, an error, and an instance of a class with private members. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
-    from: 'legacy types, `Read`',
+    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an exit’s and what is given `onExit` included, an effect’s and a step on entry’s too, in a handler’s `snapshot`, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. A list further in than a field stays typed as declared so values remain assignable to their declared types, and is frozen at run time. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
+    from: 'legacy types, `Read`; held-at-the-edge RFC §5.3',
     needs: TYPES,
   },
   {
@@ -387,8 +393,8 @@ export const CLAIMS = [
   },
   {
     id: 'data.definition-frozen',
-    says: 'A definition is frozen through as it is built, and a write to it afterwards throws. A table that freezing does not settle is not defined: one that is not a plain object, and one that reads a field through a getter, in its tables or anywhere in its data, and one `define` throws for is left as it was. A kernel starts only what `define` built.',
-    from: `${GUARANTEES}, Cycle and deadlock boundaries`,
+    says: 'A definition is frozen through as it is built, and a write to it afterwards throws. A table that freezing does not settle is not defined: one that is not a plain object, and one that reads a field through a getter, in its tables or anywhere in its data, or holds a non-plain value or a cycle in its data, and one `define` throws for is left as it was. A kernel starts only what `define` built.',
+    from: `${GUARANTEES}, Cycle and deadlock boundaries; held-at-the-edge RFC §5.3`,
     needs: BEHAVIOUR,
   },
   {
@@ -1054,8 +1060,8 @@ export const CLAIMS = [
   },
   {
     id: 'log.origin',
-    says: 'An event or an ask may be given an `origin`, and the entry of the handler that takes it carries it, kept or not; the runtime gives one where it has one, for what arrives from another system its tie. An origin is a value as an input is: a plain object or an array is frozen through with the input, and any other value is opaque, carried as it was given and never read.',
-    from: 'core-kernel parity, item 7',
+    says: 'An event or an ask may be given an `origin`, and the entry of the handler that takes it carries it, kept or not; the runtime gives one where it has one, for what arrives from another system its tie. An origin is plain data as an input is, frozen through with the input.',
+    from: 'core-kernel parity, item 7; held-at-the-edge RFC §5.3',
     needs: BEHAVIOUR,
   },
   {

@@ -1,6 +1,6 @@
-// Data and definitions: frozen through, and read by their own keys only.
-import { define, given, type AnyEvent, type Def, type Handler } from '../contract/index.ts'
-import { answersTo, bench, logOf, of, type Case } from './bench.ts'
+// Data and definitions: plain values with no cycles, frozen through, and read by their own keys only.
+import { answered, define, given, prepared, type AnyEvent, type Def, type Handler } from '../contract/index.ts'
+import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
 
 const valueOf = (event: AnyEvent): unknown => (event as AnyEvent & { value: unknown }).value
@@ -10,6 +10,8 @@ class Thing {
   n = 1
 }
 
+class MyArr extends Array<unknown> {}
+
 export const data: readonly Case[] = [
   // holds: data.frozen
   {
@@ -18,7 +20,7 @@ export const data: readonly Case[] = [
       const seen: boolean[] = []
       const handed = { deep: [1] }
       const state = define({
-        data: { list: given, thing: given, extra: null },
+        data: { list: given, extra: null },
         setup: ({ data }) => {
           const list = data['list'] as unknown[]
           seen.push(Object.isFrozen(data), Object.isFrozen(list), Object.isFrozen(list[0]))
@@ -32,12 +34,10 @@ export const data: readonly Case[] = [
         },
       })
       const b = bench(kernel)
-      const thing = new Thing()
-      b.start('s', state, { list: [{ a: 1 }], thing })
+      b.start('s', state, { list: [{ a: 1 }] })
       equal(seen, [true, true, true], 'what the state was started with is frozen through when its setup runs')
       const started = b.read('s')
       ok(Object.isFrozen(started) && Object.isFrozen(started?.data), 'what a reader is given is frozen')
-      ok(started?.data['thing'] === thing && !Object.isFrozen(thing), 'an instance of a class is left as it is')
 
       b.event('s', carrying('SET', { deep: [{ x: 1 }] }))
       const extra = b.read('s')?.data['extra'] as { deep: { x: number }[] }
@@ -52,10 +52,13 @@ export const data: readonly Case[] = [
         'so a write to it throws',
       )
 
-      const ring: { self?: unknown; inner: unknown[] } = { inner: [] }
-      ring.self = ring
-      b.event('s', carrying('SET', ring))
-      ok(Object.isFrozen(ring) && Object.isFrozen(ring.inner), 'a value that holds itself is frozen through too')
+      const shared = { x: 2 }
+      b.event('s', carrying('SET', { a: shared, b: shared }))
+      const both = b.read('s')?.data['extra'] as { a: { x: number }; b: { x: number } }
+      ok(
+        both.a === both.b && Object.isFrozen(both) && Object.isFrozen(both.a),
+        'a plain value reached twice without holding itself is frozen and kept as the same object',
+      )
 
       for (const made of ['MAKE', 'TOP']) {
         b.event('s', made)
@@ -85,6 +88,223 @@ export const data: readonly Case[] = [
         Object.isFrozen(handed) && Object.isFrozen(handed.deep),
         'and what it handed over is frozen all the same: a handler gives up what it returns',
       )
+    },
+  },
+
+  // holds: data.plain-values
+  {
+    name: 'non-plain values and cycles are refused at any depth naming the path, while shared plain values and null-prototype objects are kept',
+    run: (kernel) => {
+      const makeCycle = (): Record<string, unknown> => {
+        const node: Record<string, unknown> = { ok: 1 }
+        node['self'] = node
+        return node
+      }
+      const makeMutualCycle = (): Record<string, unknown> => {
+        const a: Record<string, unknown> = {}
+        const b: Record<string, unknown> = { back: a }
+        a['next'] = b
+        return a
+      }
+      const makeArrayCycle = (): unknown[] => {
+        const list: unknown[] = [1]
+        list.push(list)
+        return list
+      }
+      const customProto = (): object => Object.create({ inherited: 1 })
+      const badKinds: readonly (readonly [string, () => unknown, string])[] = [
+        ['Map', () => new Map([['a', 1]]), 'Map'],
+        ['Set', () => new Set([1]), 'Set'],
+        ['WeakMap', () => new WeakMap(), 'WeakMap'],
+        ['WeakSet', () => new WeakSet(), 'WeakSet'],
+        ['Date', () => new Date(0), 'Date'],
+        ['RegExp', () => /abc/, 'RegExp'],
+        ['Uint8Array', () => new Uint8Array([1, 2]), 'Uint8Array'],
+        ['ArrayBuffer', () => new ArrayBuffer(4), 'ArrayBuffer'],
+        ['Error', () => new Error('boom'), 'Error'],
+        ['Promise', () => Promise.resolve(1), 'Promise'],
+        ['function', () => () => 42, 'function'],
+        ['class instance', () => new Thing(), 'Thing'],
+        ['Array subclass', () => new MyArr(1, 2), 'MyArr'],
+        ['custom prototype', customProto, 'non-plain object'],
+      ]
+
+      // 1. define() refuses non-plain values and cycles in state data (top and nested), leaving def unfrozen
+      for (const [label, make] of badKinds) {
+        const raw: Def = { data: { nested: { items: [0, make()] } } }
+        ok(
+          throws(() => define(raw)),
+          `define refuses ${label} in data`,
+        )
+        ok(!Object.isFrozen(raw), `define leaves def unfrozen after refusing ${label}`)
+      }
+      const cycDef: Def = { initial: 'a', states: { a: { data: { loop: makeCycle() } } } }
+      ok(
+        throws(() => define(cycDef)),
+        'define refuses a cycle in nested state data',
+      )
+      ok(!Object.isFrozen(cycDef), 'define leaves def unfrozen after refusing a cycle')
+
+      // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
+      const bareDefault = Object.assign(Object.create(null) as Record<string, unknown>, { k: 1 })
+      let makeBad: () => unknown = () => new Date(0)
+      const state = define({
+        data: { n: 0, bare: bareDefault, kept: null as unknown },
+        on: {
+          SET: (event) => ({ data: { kept: valueOf(event), n: 1 } }),
+          MAKE_BAD: (_event, { raise }) => {
+            raise({ type: 'SIDE' })
+            return { data: { kept: { nested: [makeBad()] }, n: 99 } }
+          },
+          SIDE: () => ({ data: { n: 55 } }),
+          RAISE_BAD: (_event, { raise }) => {
+            raise({ type: 'SIDE', bad: makeBad() } as AnyEvent)
+            return { data: { n: 77 } }
+          },
+        },
+        answers: {
+          ECHO: (args) => args,
+          BAD_DIRECT: () => ({ wrap: { bad: makeBad() } }),
+          BAD_ANSWERED: () => answered({ wrap: makeBad() }, { data: { n: 88 } }),
+          BAD_REFUSE_DATA: (_args, { refuse }) => {
+            throw refuse('bad', 'nope', { inner: makeBad() })
+          },
+          BAD_KEPT_REFUSE: (_args, { refuse }) =>
+            answered(refuse('bad', 'nope', { inner: makeBad() }), { data: { n: 88 } }),
+          TWO_PHASE_PREPARE: {
+            prepare: () => prepared({ p: makeBad() }, { data: { n: 88 } }),
+            work: () => 1,
+            done: () => 1,
+          },
+          TWO_PHASE_DONE: { work: () => 1, done: () => ({ d: makeBad() }) },
+        },
+        run: { work: () => 1, done: (outcome) => ({ data: { kept: outcome.ok ? outcome.value : outcome.failure } }) },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      const runId = only(started, 'launch').work
+      ok(
+        Object.getPrototypeOf(b.read('s')?.data['bare']) === null && Object.isFrozen(b.read('s')?.data['bare']),
+        'null-prototype default data is accepted and frozen',
+      )
+
+      // Null-prototype in event, change, ask args, and answer
+      const bareIn = Object.assign(Object.create(null) as Record<string, unknown>, { a: [1, 2] })
+      equal(of(b.event('s', carrying('SET', bareIn)), 'defect'), [], 'null-prototype in event is accepted')
+      ok(
+        Object.getPrototypeOf(b.read('s')?.data['kept']) === null && Object.isFrozen(b.read('s')?.data['kept']),
+        'null-prototype in event/data is preserved and frozen',
+      )
+      const echoBare = answersTo(b.ask('s', 'ECHO', 'eb', Object.assign(Object.create(null), { z: 3 })), 'eb')[0]
+      ok(
+        echoBare?.ok === true && Object.getPrototypeOf(echoBare.value) === null && Object.isFrozen(echoBare.value),
+        'null-prototype in ask args and answer is accepted and frozen',
+      )
+
+      // Shared acyclic value (DAG) is kept as the same frozen object
+      const sharedLeaf = { v: 7 }
+      const dag = { left: sharedLeaf, right: [sharedLeaf] }
+      equal(of(b.event('s', carrying('SET', dag)), 'defect'), [], 'shared acyclic value is accepted')
+      const keptDag = b.read('s')?.data['kept'] as { left: { v: number }; right: [{ v: number }] }
+      ok(
+        keptDag.left === keptDag.right[0] && Object.isFrozen(keptDag.left),
+        'shared acyclic value keeps object identity and is frozen',
+      )
+
+      // 2. Every refused kind at nested path in event, ask args, start given, handler change, answer, and work result
+      for (const [label, make, kindText] of badKinds) {
+        const evWrap = { a: { b: [0, make()] } }
+        const evOut = b.event('s', carrying('SET', evWrap))
+        const evDefect = only(evOut, 'defect').message
+        ok(
+          evDefect.includes('value.a.b[1]') && evDefect.includes(kindText),
+          `event refuses nested ${label} naming path: ${evDefect}`,
+        )
+        ok(!Object.isFrozen(evWrap), `event leaves refused ${label} unfrozen`)
+        equal(logOf(evOut), undefined, `event holding ${label} takes no step`)
+
+        const askWrap = { x: make() }
+        const askOut = b.ask('s', 'ECHO', `ask-${label}`, askWrap)
+        const askDefect = only(askOut, 'defect').message
+        const [askAns] = answersTo(askOut, `ask-${label}`)
+        ok(
+          askDefect.includes('x') && askDefect.includes(kindText),
+          `ask args refuses nested ${label} naming path: ${askDefect}`,
+        )
+        ok(askAns?.ok === false && askAns.failure.kind === 'failed', `ask holding ${label} answers failed`)
+        ok(!Object.isFrozen(askWrap), `ask leaves refused ${label} unfrozen`)
+
+        const startOut = b.start(`bad-${label}`, state, { kept: { inStart: make() } })
+        const startDefect = only(startOut, 'defect').message
+        ok(
+          startDefect.includes('kept.inStart') && startDefect.includes(kindText),
+          `start given refuses nested ${label} naming path: ${startDefect}`,
+        )
+        equal(b.read(`bad-${label}`), undefined, `start holding ${label} starts nothing`)
+
+        makeBad = make
+        const before = b.read('s')?.data['n']
+        const chOut = b.event('s', 'MAKE_BAD')
+        const chDefect = only(chOut, 'defect').message
+        ok(
+          chDefect.includes('kept.nested[0]') && chDefect.includes(kindText),
+          `handler change refuses nested ${label} naming path: ${chDefect}`,
+        )
+        equal(b.read('s')?.data['n'], before, `refused handler change for ${label} keeps nothing`)
+      }
+
+      // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept
+      const cycles: readonly (readonly [string, () => unknown, string])[] = [
+        ['self-cycle', makeCycle, 'value.self'],
+        ['mutual cycle', makeMutualCycle, 'value.next.back'],
+        ['array cycle', makeArrayCycle, 'value[1]'],
+      ]
+      for (const [label, make, expectedPath] of cycles) {
+        const val = make()
+        const out = b.event('s', carrying('SET', val))
+        const msg = only(out, 'defect').message
+        ok(
+          msg.includes(expectedPath) && msg.includes('holds itself'),
+          `event refuses ${label} at ${expectedPath}: ${msg}`,
+        )
+        ok(!Object.isFrozen(val), `event leaves refused ${label} unfrozen`)
+        equal(logOf(out), undefined, `event holding ${label} takes no step`)
+      }
+
+      // 4. Answers (direct, answered, refuse data thrown & kept, two-phase prepare, two-phase done) & raise
+      makeBad = () => new Date(0)
+      const beforeAns = b.read('s')?.data['n']
+      for (const [askName, expectedPath] of [
+        ['BAD_DIRECT', 'wrap.bad'],
+        ['BAD_ANSWERED', 'wrap'],
+        ['BAD_REFUSE_DATA', 'inner'],
+        ['BAD_KEPT_REFUSE', 'inner'],
+        ['TWO_PHASE_PREPARE', 'p'],
+      ] as const) {
+        const out = b.ask('s', askName, askName)
+        const msg = only(out, 'defect').message
+        const [ans] = answersTo(out, askName)
+        ok(msg.includes(expectedPath) && msg.includes('Date'), `${askName} refuses Date at ${expectedPath}: ${msg}`)
+        ok(ans?.ok === false && ans.failure.kind === 'failed', `${askName} answers failed`)
+        equal(b.read('s')?.data['n'], beforeAns, `${askName} rolls back its change`)
+      }
+      const launchedDone = only(b.ask('s', 'TWO_PHASE_DONE', 'tpd'), 'launch').work
+      const doneOut = b.settle(launchedDone, { ok: true, value: 'ok' })
+      const doneMsg = only(doneOut, 'defect').message
+      const [doneAns] = answersTo(doneOut, 'tpd')
+      ok(doneMsg.includes('d') && doneMsg.includes('Date'), `TWO_PHASE_DONE refuses Date at d: ${doneMsg}`)
+      ok(doneAns?.ok === false && doneAns.failure.kind === 'failed', 'TWO_PHASE_DONE answers failed')
+
+      const raiseOut = b.event('s', 'RAISE_BAD')
+      const raiseMsg = only(raiseOut, 'defect').message
+      ok(raiseMsg.includes('bad') && raiseMsg.includes('Date'), `raise refuses Date at bad: ${raiseMsg}`)
+      equal(b.read('s')?.data['n'], beforeAns, 'refused raise rolls back handler')
+
+      // 5. Work result holding non-plain value is refused with defect naming path and settled as failed (never left in flight)
+      const badWork = b.settle(runId, { ok: true, value: { got: new Map() } })
+      const workMsg = only(badWork, 'defect').message
+      ok(workMsg.includes('value.got') && workMsg.includes('Map'), `work result refuses Map at value.got: ${workMsg}`)
+      equal((b.read('s')?.data['kept'] as { kind?: string })?.kind, 'failed', 'work settles as failed')
     },
   },
 

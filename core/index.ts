@@ -1853,7 +1853,14 @@ const reportFailure = (w: Working, record: Omit<Handled, 'outcome'>, error: unkn
 
 /** What an ask ends with when its handler failed: the refusal it threw, or `failed` and a defect. */
 const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): Outcome => {
-  if (isRefusal(error)) return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+  if (isRefusal(error)) {
+    try {
+      freeze(error.data)
+      return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+    } catch (refused) {
+      error = refused
+    }
+  }
   reportFailure(w, record, error)
   return failure('failed', `${record.name} failed, and nothing it did was kept: ${textOf(error)}`)
 }
@@ -1926,11 +1933,15 @@ const launchAnswer = (
  * the answer waits for work, which is launched.
  */
 const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcome | undefined => {
-  if (isRefusal(value)) throw value
+  if (isRefusal(value)) {
+    freeze(value.data)
+    throw value
+  }
   if (isAwaits(value)) return void launchAnswer(w, ref, asked, value.work, value.input, undefined, value)
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
+    if (!isAwaits(told)) freeze(isRefusal(told) ? told.data : told)
     apply(w, ref, value.next)
     if (isAwaits(told)) {
       if (current(w, ref).levels[asked.depth]?.entry !== asked.entry)
@@ -1942,6 +1953,7 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
       : { ok: true, value: told }
   }
   if (thenable(value)) throw new Refused('a handler is synchronous')
+  freeze(value)
   return { ok: true, value }
 }
 
@@ -2071,11 +2083,15 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         }
         if (isPrepared(made)) {
           if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
+          freeze(made.input)
           apply(w, r.ref, made.next)
           input = made.input
         } else if (thenable(made)) {
           throw new Refused('a handler is synchronous')
-        } else input = made
+        } else {
+          freeze(made)
+          input = made
+        }
         if (current(w, r.ref).levels[depth]?.entry !== entry) {
           throw new Refused(`the prepare of ${item.name} left the state that answers it`)
         }

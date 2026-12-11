@@ -235,89 +235,125 @@ export const starting = [
   sys.start('kid', kid, { ids: shown?.data.items ?? [] }),
 ]
 
-// What a kernel leaves alone keeps its type: a value of a class with private members, a function, a map, a set, a
-// date, a pattern, a promise and an error are neither frozen nor typed as frozen
+// Non-plain kinds (Map, Set, WeakMap, WeakSet, Date, RegExp, Error, Promise, bytes, functions, class instances with
+// private members) are refused at the door in data, given, nested states, events, internal events, and asks.
 class Conn {
   #socket = 1
   send(): number {
     return this.#socket
   }
 }
-type Held = {
-  data: {
-    conn: Conn | null
-    call: () => number
-    byName: Map<string, number>
-    lookup: ReadonlyMap<string, number>
-    names: Set<string>
-    members: ReadonlySet<string>
-    weak: WeakMap<object, number>
-    seen: WeakSet<object>
-    when: Date
-    pattern: RegExp
-    later: Promise<number>
-    failure: Error
-    point: { x: number }
-  }
+type Tree = { readonly n: number; readonly children: readonly Tree[] }
+type PlainData = {
+  counts: Record<string, number>
+  tags: string[]
+  whenMs: number
+  bytesHex: string
+  tree: Tree
+  point: { x: number }
 }
-type HeldEvent = { type: 'USE' } | { type: 'WRITE' }
-const use = (_conn: Conn): void => {}
-const heldData: Held['data'] = {
-  conn: null,
-  call: () => 1,
-  byName: new Map(),
-  lookup: new Map(),
-  names: new Set(),
-  members: new Set(),
-  weak: new WeakMap(),
-  seen: new WeakSet(),
-  when: new Date(0),
-  pattern: /x/,
-  later: Promise.resolve(1),
-  failure: new Error('x'),
+const plainData: PlainData = {
+  counts: {},
+  tags: [],
+  whenMs: 0,
+  bytesHex: '',
+  tree: { n: 0, children: [] },
   point: { x: 0 },
 }
 
-// holds: data.read-only-through
-export const opaque = [
-  state<Held, HeldEvent>()({
-    data: heldData,
-    on: {
-      USE: (_event, { data }) => {
-        if (data.conn !== null) use(data.conn)
-        data.byName.set('a', data.call())
-        data.names.add('a')
-        data.weak.set(data.point, 1)
-        data.seen.add(data.point)
-        data.when.setTime(0)
-        data.pattern.lastIndex = 0
-        data.failure.message = 'changed'
-        void data.later.then((n) => n + 1)
+// holds: data.plain-values
+export const plainOnly = [
+  // Plain data, recursive plain types, branded strings, and optional fields compile cleanly
+  state<
+    { data: PlainData; initial: 'a'; states: { a: { given: { id: string } } } },
+    { type: 'PING'; at?: number },
+    { GET: { args: { key: string }; answer: PlainData } }
+  >()({
+    data: plainData,
+    initial: 'a',
+    states: { a: { data: { id: given } } },
+    answers: { GET: () => plainData },
+  }),
+  // Every refused kind in data
+  state<{ data: { byName: Map<string, number> } }>()({
+    // @ts-expect-error Map is refused in data
+    data: { byName: new Map() },
+  }),
+  state<{ data: { names: Set<string> } }>()({
+    // @ts-expect-error Set is refused in data
+    data: { names: new Set() },
+  }),
+  state<{ data: { weak: WeakMap<object, number> } }>()({
+    // @ts-expect-error WeakMap is refused in data
+    data: { weak: new WeakMap() },
+  }),
+  state<{ data: { seen: WeakSet<object> } }>()({
+    // @ts-expect-error WeakSet is refused in data
+    data: { seen: new WeakSet() },
+  }),
+  state<{ data: { when: Date } }>()({
+    // @ts-expect-error Date is refused in data
+    data: { when: new Date(0) },
+  }),
+  state<{ data: { pattern: RegExp } }>()({
+    // @ts-expect-error RegExp is refused in data
+    data: { pattern: /x/ },
+  }),
+  state<{ data: { failure: Error } }>()({
+    // @ts-expect-error Error is refused in data
+    data: { failure: new Error('x') },
+  }),
+  state<{ data: { later: Promise<number> } }>()({
+    // @ts-expect-error Promise is refused in data
+    data: { later: Promise.resolve(1) },
+  }),
+  state<{ data: { bytes: Uint8Array } }>()({
+    // @ts-expect-error Uint8Array is refused in data
+    data: { bytes: new Uint8Array(1) },
+  }),
+  state<{ data: { buf: ArrayBuffer } }>()({
+    // @ts-expect-error ArrayBuffer is refused in data
+    data: { buf: new ArrayBuffer(4) },
+  }),
+  state<{ data: { call: () => number } }>()({
+    // @ts-expect-error function is refused in data
+    data: { call: () => 1 },
+  }),
+  state<{ data: { conn: Conn | null } }>()({
+    // @ts-expect-error class instance with private member is refused in data
+    data: { conn: null },
+  }),
+  // Nested inside objects, arrays, given, and nested states
+  state<{ data: { nested: { items: Date[] } } }>()({
+    // @ts-expect-error nested Date inside array is refused in data
+    data: { nested: { items: [] } },
+  }),
+  state<{ given: { when: Date } }>()({
+    // @ts-expect-error Date in given is refused
+    data: { when: given },
+  }),
+  state<{ initial: 'a'; states: { a: { data: { m: Map<string, number> } } } }>()({
+    initial: 'a',
+    states: {
+      a: {
+        // @ts-expect-error Map in nested state data is refused
+        data: { m: new Map() },
       },
-      // @ts-expect-error what is plain is still frozen beside them
-      WRITE: (_event, { data }) => void (data.point.x = 1),
     },
   }),
-  // Each is the type it was declared, not a table of read-only fields
-  (data: Read<Held['data']>) => {
-    const kept: [
-      Same<typeof data.conn, Conn | null>,
-      Same<typeof data.call, () => number>,
-      Same<typeof data.byName, Map<string, number>>,
-      Same<typeof data.lookup, ReadonlyMap<string, number>>,
-      Same<typeof data.names, Set<string>>,
-      Same<typeof data.members, ReadonlySet<string>>,
-      Same<typeof data.weak, WeakMap<object, number>>,
-      Same<typeof data.seen, WeakSet<object>>,
-      Same<typeof data.when, Date>,
-      Same<typeof data.pattern, RegExp>,
-      Same<typeof data.later, Promise<number>>,
-      Same<typeof data.failure, Error>,
-    ] = [true, true, true, true, true, true, true, true, true, true, true, true]
-    // @ts-expect-error where a plain object is
-    const plain: Same<typeof data.point, { x: number }> = true
-    return [kept, plain]
-  },
+  // Refused in events, internal events, ask args, and ask answers
+  // @ts-expect-error function in event is refused
+  state<{}, { type: 'SET'; fn: () => number }>()({}),
+  // @ts-expect-error Date in internal event is refused
+  state<{}, never, Record<never, never>, { type: 'TICK'; when: Date }>()({}),
+  // @ts-expect-error Set in ask args is refused
+  state<{}, never, { SAVE: { args: { tags: Set<string> }; answer: number } }>()({
+    answers: { SAVE: () => 1 },
+  }),
+  // @ts-expect-error Error in ask answer is refused
+  state<{}, never, { CHECK: { args: {}; answer: Error } }>()({
+    answers: { CHECK: () => new Error('no') },
+  }),
 ]
 
 // What is declared `unknown` or `any` is read as it was declared: neither is taken to be an object
@@ -343,11 +379,8 @@ export const leftOut = [
   (): object => optional.o,
 ]
 
-/** Whether two types are one, rather than each assignable to the other. */
-type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
-
-// A class whose members are all public has the type of a table of them, so the compiler cannot tell an instance of it
-// from a plain object: it is typed as one, though a kernel leaves it as it is
+// A class whose members are all public has the structural type of a table of them, so the compiler cannot tell an
+// instance of it from a plain object; the kernel refuses it at run time
 class Open {
   x = 0
 }

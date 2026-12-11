@@ -163,7 +163,38 @@ const run = (program, scope) => {
     // A change whose data reads a field through a getter, made here: one that came in an input was not taken
     else if (op === 'reads') return { ...program.next, data: { ...program.next?.data, n: unsoundOf(b) } }
   }
-  return program.next
+  return realizeNext(program.next)
+}
+
+const makeCycle = () => {
+  const c = { ok: 1 }
+  c.self = c
+  return c
+}
+
+/** Realises symbolic tags that handlers return directly without smuggling non-plain values inside the triggering input. */
+const realizeValue = (value) => {
+  if (value === '__thenable__') return thenable
+  if (value === '__callable__') return callable
+  if (value === '__map__') return new Map([['k', 1]])
+  if (value === '__date__') return new Date(0)
+  if (value === '__box__') return new Box()
+  if (value === '__fn__') return () => 1
+  if (value === '__cycle__') return makeCycle()
+  return value
+}
+
+const realizeNext = (next) => {
+  if (next === '__thenable__') return thenable
+  if (next === '__callable__') return callable
+  if (next === '__data_map__') return { data: new Map([['n', 1]]) }
+  if (next === '__data_thenable__') return { data: thenable }
+  if (next === '__nonplain_map__') return { data: { n: new Map([['k', 1]]) } }
+  if (next === '__nonplain_date__') return { data: { n: new Date(0) } }
+  if (next === '__nonplain_box__') return { data: { n: new Box() } }
+  if (next === '__nonplain_fn__') return { data: { n: () => 1 } }
+  if (next === '__nonplain_cycle__') return { data: { n: makeCycle() } }
+  return next
 }
 
 /** Where a handler at `ref` reads: its own address, one under it, or one it may not read. */
@@ -182,12 +213,13 @@ const inside = (event, scope) => (rows.put('handled inside', `${scope.ref} ${eve
 /** Ends an ask the way `how` says, with `next` the change the program carried. */
 // holds: answer.kept-refusal
 // holds: answer.kept-refusal-with-refused-change
-const end = (how, value, next, scope, extra) => {
+const end = (how, rawValue, next, scope) => {
+  const value = realizeValue(rawValue)
   if (how === 'answered') return answered(value, next)
   if (how === 'declined') return answered(scope.refuse('declined', 'kept', { value }), next)
   if (how === 'refusal') return scope.refuse('declined', 'returned')
   if (how === 'overriding') return scope.refuse('declined', 'returned', { ...OVERRIDING, value })
-  if (how === 'thenable') return extra
+  if (how === 'thenable') return thenable
   // What it answers with once what it awaits has settled, as what that gave says
   if (how === 'awaits') return awaits(awaited, then, caught)
   if (how === 'awaits then') return awaits(awaited, then)
@@ -199,10 +231,10 @@ const end = (how, value, next, scope, extra) => {
 /** What an answer awaits: work the runtime calls, and a kernel only names. */
 const awaited = (scope) => (called++, scope)
 /** What an answer that awaited does with what its work gave, as that says, which may be to await again. */
-const then = (told, scope) => end(told?.how, told?.value, run(told?.program, scope), scope, told?.thenable)
+const then = (told, scope) => end(told?.how, told?.value, run(told?.program, scope), scope)
 const caught = (failure, scope) => then(failure.error, scope)
 
-const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program, scope), scope, args?.thenable)
+const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program, scope), scope)
 
 /** How often work, an acquire or a release was called. A kernel only says to call them, so this stays 0. */
 let called = 0
@@ -214,15 +246,23 @@ const work = (input) => (called++, input)
 const twoPhase = {
   prepare: (args, scope) => {
     const next = run(args?.program, scope)
-    if (args?.how === 'prepared') return prepared(args.value, next)
-    return end(args?.how, args?.value, next, scope, args?.thenable)
+    if (args?.how === 'prepared') return prepared(realizeValue(args.value), next)
+    return end(args?.how, args?.value, next, scope)
   },
   work,
   done: (outcome, scope) => {
     const told = outcome.ok ? outcome.value : outcome.failure.error
-    const promised = (value) => value === thenable || value === callable
-    const value = promised(told?.value) ? told.value : [told?.value, promised(scope.args?.value)]
-    return end(told?.how, value, run(told?.program, scope), scope, told?.thenable)
+    const raw = told?.value
+    const special = (v) =>
+      v === '__thenable__' ||
+      v === '__callable__' ||
+      v === '__map__' ||
+      v === '__date__' ||
+      v === '__box__' ||
+      v === '__fn__' ||
+      v === '__cycle__'
+    const value = special(raw) ? raw : [raw, special(scope.args?.value)]
+    return end(told?.how, value, run(told?.program, scope), scope)
   },
 }
 const noPrepare = { work, done: twoPhase.done }
@@ -902,7 +942,7 @@ const callable = Object.assign(() => {}, { [THEN]: (resolve) => resolve(1) })
 // A key that is no text, and values a kernel neither reads nor freezes. Nothing here changes them
 const SYM = Symbol('under a symbol')
 class Box {}
-const OPAQUE = [new Map([['k', 1]]), new Date(0), new Box()]
+const OPAQUE = [new Map([['k', 1]]), new Date(0), new Box(), new Set([1]), new Uint8Array([1]), () => 1]
 /** The values made that are not one value. A kernel takes none, and leaves each as it was: none is ever frozen. */
 let unsound = []
 /** A plain value that reads a key through a getter, at its top or below it: not one value, and taken nowhere. */
@@ -999,20 +1039,31 @@ const drawValue = (rng, field, depth, shape) => {
   if (rng.chance(0.03)) return given
   if (rng.chance(0.1)) return Object.freeze({ deep: [rng.below(3)] })
   if (rng.chance(0.04)) return { [SYM]: { deep: [rng.below(3)] } }
-  if (rng.chance(0.03)) return rng.pick(OPAQUE)
+  if (rng.chance(0.03)) return Object.assign(Object.create(null), { bare: rng.below(3) })
   return rng.pick([0, 1, 7, 9, 'text', { deep: [rng.below(3)] }])
 }
 
 /** A change: mostly one the definition at hand could take, now and then one no definition could. */
 // holds: handler.returns-a-change
 // holds: data.frozen
+// holds: data.plain-values
 const drawNext = (rng, depth, shape) => {
   const roll = rng.next()
   if (roll < 0.3) return undefined
-  if (roll < 0.33) {
-    const odd = [7, null, [1], { nope: 1 }, { at: 3 }, { data: 4 }, thenable, { at: 'a', data: [] }, plan(1)]
-    const data = [{ data: null }, { data: new Map([['n', 1]]) }, { data: thenable }, { data: unlisted() }]
-    return rng.pick([...odd, ...data, callable, { at: 'a', data: unlisted() }, { data: { n: plan(null) } }])
+  if (roll < 0.34) {
+    const odd = [7, null, [1], { nope: 1 }, { at: 3 }, { data: 4 }, '__thenable__', { at: 'a', data: [] }, plan(1)]
+    const data = [
+      { data: null },
+      '__data_map__',
+      '__data_thenable__',
+      '__nonplain_map__',
+      '__nonplain_date__',
+      '__nonplain_box__',
+      '__nonplain_fn__',
+      '__nonplain_cycle__',
+      { data: unlisted() },
+    ]
+    return rng.pick([...odd, ...data, '__callable__', { at: 'a', data: unlisted() }, { data: { n: plan(null) } }])
   }
   const next = {}
   const wild = shape === undefined || rng.chance(0.12)
@@ -1165,10 +1216,9 @@ const drawTold = (rng, shape) => {
   const told = {
     program: drawProgram(rng, 2, shape),
     how: rng.chance(0.2) ? rng.pick(AWAITS) : rng.pick(HOWS),
-    value: rng.chance(0.06)
-      ? rng.pick([thenable, callable])
+    value: rng.chance(0.08)
+      ? rng.pick(['__thenable__', '__callable__', '__map__', '__date__', '__box__', '__fn__', '__cycle__'])
       : rng.pick([1, 'two', { three: 3 }, plan('b'), plan(null)]),
-    thenable,
   }
   if (told.how === 'forward') told.value = rng.pick(FORWARDS)
   return told
@@ -1540,18 +1590,20 @@ const note = (flight, outputs) => {
 }
 
 /** An input as text, for a failure to name. A definition is not written out: one may start its own kind. */
-const show = (input) =>
-  JSON.stringify(input, (key, value) =>
-    key === 'state'
-      ? '[definition]'
-      : typeof value === 'function'
-        ? '[function]'
-        : typeof value === 'symbol'
-          ? String(value)
-          : typeof value === 'bigint'
-            ? `${value}n`
-            : value,
-  )
+const show = (input) => {
+  const seen = new Set()
+  return JSON.stringify(input, (key, value) => {
+    if (key === 'state') return '[definition]'
+    if (typeof value === 'function') return '[function]'
+    if (typeof value === 'symbol') return String(value)
+    if (typeof value === 'bigint') return `${value}n`
+    if (typeof value === 'object' && value !== null) {
+      if (seen.has(value)) return '[cycle]'
+      seen.add(value)
+    }
+    return value
+  })
+}
 
 /** Counts what the sequences reached, for `STATS=1`: each kind of output, each handler by how it ended. */
 const tally = (seen, outputs, began) => {
@@ -2090,4 +2142,53 @@ test('a two-phase answer with no done behaves identically on reference and core'
   deepStrictEqual(kinds(failStep, 'answer')[0]?.outcome.failure?.kind, 'failed')
   deepStrictEqual(kinds(leftStep, 'answer')[0]?.outcome.failure?.kind, 'abandoned')
   ok(kinds(badStart, 'defect').length > 0)
+})
+
+// holds: data.plain-values
+test('reference and core refuse every non-plain kind and cycle identically with the same path, and keep shared plain values and null-prototype objects', () => {
+  let bad = null
+  const plain = define({
+    data: { v: null },
+    on: {
+      SET: (event) => ({ data: { v: event.v } }),
+      CHANGE: () => ({ data: { v: { deep: [0, bad] } } }),
+    },
+    answers: {
+      ECHO: (args) => args,
+      MAKE: () => ({ out: bad }),
+    },
+  })
+  const shared = { x: 1 }
+  const bare = Object.assign(Object.create(null), { k: 2 })
+  const badValues = [
+    ...OPAQUE,
+    new WeakMap(),
+    new WeakSet(),
+    /re/,
+    new ArrayBuffer(4),
+    new Error('err'),
+    Promise.resolve(1),
+    makeCycle(),
+  ]
+  const inputs = [
+    { kind: 'start', ref: 's', state: plain },
+    { kind: 'event', to: 's', event: { type: 'SET', v: { a: shared, b: shared } } },
+    { kind: 'event', to: 's', event: { type: 'SET', v: bare } },
+  ]
+  for (const [i, value] of badValues.entries()) {
+    inputs.push({ kind: 'event', to: 's', event: { type: 'SET', v: { nested: [value] } } })
+    inputs.push({ kind: 'ask', to: 's', name: 'ECHO', from: `a-${i}`, args: { nested: value } })
+    inputs.push(() => {
+      bad = value
+      return { kind: 'event', to: 's', event: { type: 'CHANGE' } }
+    })
+    inputs.push(() => {
+      bad = value
+      return { kind: 'ask', to: 's', name: 'MAKE', from: `m-${i}`, args: {} }
+    })
+  }
+  const results = both('plain values and cycles', inputs)
+  for (let idx = 3; idx < results.length; idx++) {
+    ok(kinds(results[idx], 'defect').length === 1, `input ${idx} produced one defect on both kernels`)
+  }
 })

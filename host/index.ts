@@ -249,9 +249,169 @@ export interface Host {
   readonly faults: readonly unknown[]
 }
 
+const isPlainObjectOrArray = (value: object): boolean => {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
+}
+
+/** Whether `value` is plain data with no getters, no non-plain objects or functions, and no cycles. */
+const isPlainAcyclic = (value: unknown): boolean => {
+  if (typeof value === 'function') return false
+  if (typeof value !== 'object' || value === null) return true
+  try {
+    if (!isPlainObjectOrArray(value)) return false
+    const seen = new Set<object>([value])
+    const onStack = new Set<object>([value])
+    const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
+      { value, keys: Reflect.ownKeys(value), next: 0 },
+    ]
+    while (open.length > 0) {
+      const top = open[open.length - 1] as {
+        readonly value: object
+        readonly keys: readonly PropertyKey[]
+        next: number
+      }
+      if (top.next === top.keys.length) {
+        open.pop()
+        onStack.delete(top.value)
+        continue
+      }
+      const key = top.keys[top.next++] as PropertyKey
+      const held = Object.getOwnPropertyDescriptor(top.value, key)
+      if (held === undefined) continue
+      if (!('value' in held)) return false
+      const inner: unknown = held.value
+      if (typeof inner === 'function') return false
+      if (typeof inner !== 'object' || inner === null) continue
+      if (onStack.has(inner)) return false
+      if (seen.has(inner)) continue
+      if (!isPlainObjectOrArray(inner)) return false
+      seen.add(inner)
+      onStack.add(inner)
+      open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Realm-independent check for an `Error` or `Error` subclass, without invoking getters. */
+const isErrorLike = (value: unknown): value is Error => {
+  if (value instanceof Error) return true
+  if (typeof value !== 'object' || value === null) return false
+  try {
+    let proto: unknown = Object.getPrototypeOf(value)
+    while (typeof proto === 'object' && proto !== null) {
+      const name = Object.getOwnPropertyDescriptor(proto, 'name')
+      const message = Object.getOwnPropertyDescriptor(proto, 'message')
+      if (
+        name !== undefined &&
+        'value' in name &&
+        name.value === 'Error' &&
+        message !== undefined &&
+        'value' in message &&
+        message.value === ''
+      ) {
+        return true
+      }
+      proto = Object.getPrototypeOf(proto)
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+const safeText = (value: unknown): string => {
+  try {
+    return String(value)
+  } catch {
+    try {
+      return Object.prototype.toString.call(value)
+    } catch {
+      return '[unprintable]'
+    }
+  }
+}
+
+const MAX_CAUSE_DEPTH = 16
+
+/**
+ * Makes whatever work threw plain data before the kernel keeps it: an `Error` becomes `{ name, message, stack? }`
+ * with `code` where text or number and `cause` made plain the same way; a plain value with no cycle is kept as-is;
+ * anything else becomes `{ name: 'Thrown', message }`.
+ */
+const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unknown => {
+  if (isErrorLike(thrown)) {
+    if (seen.has(thrown)) return { name: 'Thrown', message: '[Circular]' }
+    if (depth >= MAX_CAUSE_DEPTH) return { name: 'Thrown', message: safeText(thrown) }
+    seen.add(thrown)
+    try {
+      let name = 'Error'
+      let message = ''
+      let stack: string | undefined
+      let code: string | number | undefined
+      let hasCause = false
+      let rawCause: unknown
+      try {
+        if (typeof thrown.name === 'string') name = thrown.name
+      } catch {
+        // Ignore throwing getter on error name
+      }
+      try {
+        if (typeof thrown.message === 'string') message = thrown.message
+      } catch {
+        // Ignore throwing getter on error message
+      }
+      try {
+        if (typeof thrown.stack === 'string') stack = thrown.stack
+      } catch {
+        // Ignore throwing getter on error stack
+      }
+      try {
+        const rawCode: unknown = (thrown as { readonly code?: unknown }).code
+        if (typeof rawCode === 'string' || typeof rawCode === 'number') code = rawCode
+      } catch {
+        // Ignore throwing getter on error code
+      }
+      try {
+        if ('cause' in thrown) {
+          rawCause = (thrown as { readonly cause?: unknown }).cause
+          if (rawCause !== undefined) hasCause = true
+        }
+      } catch {
+        // Ignore throwing getter on error cause
+      }
+      return {
+        name,
+        message,
+        ...(stack === undefined ? {} : { stack }),
+        ...(code === undefined ? {} : { code }),
+        ...(hasCause ? { cause: plainThrown(rawCause, seen, depth + 1) } : {}),
+      }
+    } finally {
+      seen.delete(thrown)
+    }
+  }
+  if (isPlainAcyclic(thrown)) return thrown
+  return { name: 'Thrown', message: safeText(thrown) }
+}
+
+const messageOf = (thrown: unknown): string => {
+  if (isErrorLike(thrown)) {
+    try {
+      if (typeof thrown.message === 'string') return thrown.message
+    } catch {
+      // Fall through to safeText
+    }
+  }
+  return safeText(thrown)
+}
+
 const failed = (error: unknown): { ok: false; failure: WorkFailure } => ({
   ok: false,
-  failure: { kind: 'failed', message: error instanceof Error ? error.message : String(error), error },
+  failure: { kind: 'failed', message: messageOf(error), error: plainThrown(error) },
 })
 
 const direct: Calls = (_what, _id, job, landed) => {
