@@ -163,6 +163,77 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'thrown plain sparse array preserves length and trailing holes',
+      () => {
+        const a = []
+        a[2] = 'x'
+        a.length = 5
+        throw a
+      },
+      (f) => {
+        equal(f.error.length, 5)
+        equal(0 in f.error, false)
+        equal(4 in f.error, false)
+        equal(f.error[2], 'x')
+      },
+    ],
+    [
+      'thrown plain DAG preserves shared object identity after cloning',
+      () => {
+        const leaf = { v: 1 }
+        throw { left: leaf, right: leaf }
+      },
+      (f) => {
+        equal(f.error.left, { v: 1 })
+        ok(f.error.left === f.error.right)
+      },
+    ],
+    [
+      'Error with cyclic cause terminates as [Circular]',
+      () => {
+        const loop = new Error('loop')
+        loop.cause = loop
+        throw loop
+      },
+      (f) => {
+        equal(f.error.name, 'Error')
+        equal(f.error.message, 'loop')
+        equal(f.error.cause, { name: 'Thrown', message: '[Circular]' })
+      },
+    ],
+    [
+      'Error with deep cause chain stops at depth 16 without stack overflow',
+      () => {
+        let cur = new Error('leaf')
+        for (let i = 0; i < 20; i++) cur = new Error(`e${i}`, { cause: cur })
+        throw cur
+      },
+      (f) => {
+        let node = f.error
+        for (let i = 0; i < 16; i++) node = node.cause
+        equal(node.name, 'Thrown')
+        ok(!('cause' in node))
+      },
+    ],
+    [
+      'Error with throwing message getter is normalised without crashing',
+      () => {
+        const err = new Error('ok')
+        Object.defineProperty(err, 'message', {
+          get() {
+            throw new Error('getter threw')
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(f.error.name, 'Error')
+        equal(f.error.message, '')
+      },
+    ],
+    [
       'lying Proxy hiding a non-plain Map on first ownKeys call',
       () => {
         let lied = false

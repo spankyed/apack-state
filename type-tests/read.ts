@@ -478,9 +478,27 @@ export const genericStateFactories = [
   <T>() =>
     // @ts-expect-error concrete Date in reports beside generic T in progress is refused
     state<{ reports: { type: 'R'; when: Date }; progress: T }>()({}),
+  <R extends { type: string }>() =>
+    // @ts-expect-error concrete Date in progress beside generic R in reports is refused
+    state<{ reports: R; progress: Date }>()({}),
   <T>() =>
     // @ts-expect-error concrete Date in ask answer beside generic T in ask args is refused
     state<{}, never, { FETCH: { args: T; answer: Date } }>()({ answers: { FETCH: () => new Date() } }),
+  <T>() =>
+    // @ts-expect-error concrete Date in ask args beside generic T in ask answer is refused
+    state<{}, never, { FETCH: { args: Date; answer: T; refuses: 'no' } }>()({
+      answers: { FETCH: (_a, { refuse }) => refuse('no', 'nope') },
+    }),
+  <T>() =>
+    // @ts-expect-error concrete Date in ask args beside generic T in ask progress is refused
+    state<{}, never, { FETCH: { args: Date; answer: number; progress: T } }>()({
+      answers: { FETCH: () => 1 },
+    }),
+  <F extends Record<string, object>>() =>
+    // @ts-expect-error concrete Date in ask args beside generic F in ask refuses is refused
+    state<{}, never, { FETCH: { args: Date; answer: number; refuses: F } }>()({
+      answers: { FETCH: () => 1 },
+    }),
   <T>() =>
     // @ts-expect-error concrete Date in ask B beside generic T in ask A is refused
     state<{}, never, { A: { args: T; answer: number }; B: { args: Date; answer: number } }>()({

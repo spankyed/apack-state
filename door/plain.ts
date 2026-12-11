@@ -115,7 +115,7 @@ type BadAsk<Q> =
   | (Q extends { readonly args: infer G } ? Definite<NonPlain<G>> : never)
   | (Q extends { readonly answer: infer R } ? Definite<NonPlain<R>> : never)
   | (Q extends { readonly progress: infer P } ? Definite<NonPlain<P>> : never)
-  | (Q extends { readonly refuses: infer F } ? (F extends string ? never : Definite<NonPlain<F>>) : never)
+  | (Q extends { readonly refuses: infer F } ? Definite<F extends string ? never : NonPlain<F>> : never)
 
 type BadAsks<A> = { [K in keyof A]-?: BadAsk<A[K]> }[keyof A]
 

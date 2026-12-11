@@ -682,7 +682,9 @@ const checkPlainData = (value: unknown, what: string): void => {
     const held = Object.getOwnPropertyDescriptor(top.value, key)
     if (held === undefined) continue
     if (!('value' in held))
-      throw new TypeError(`${what} reads ${String(key)} through a getter, so it could change after it was defined`)
+      throw new TypeError(
+        `${what} at ${pathOf(open)} reads ${String(key)} through a getter, so it could change after it was defined`,
+      )
     const inner: unknown = held.value
     if (typeof inner === 'function') throw new TypeError(`${what} at ${pathOf(open)} is not plain data (function)`)
     if (typeof inner !== 'object' || inner === null) continue

@@ -181,6 +181,26 @@ export const data: readonly Case[] = [
         throws(() => define({ data: { hidden: makeLieProto() } })),
         'define refuses a Proxy that lies about its prototype',
       )
+      {
+        let getterMsg = ''
+        try {
+          define({
+            data: {
+              nested: {
+                get g() {
+                  return 1
+                },
+              },
+            },
+          })
+        } catch (error) {
+          getterMsg = error instanceof Error ? error.message : String(error)
+        }
+        ok(
+          getterMsg.includes('at nested.g') && getterMsg.includes('reads g through a getter'),
+          `define refuses nested getter naming its path: ${getterMsg}`,
+        )
+      }
 
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
       const bareDefault = Object.assign(Object.create(null) as Record<string, unknown>, { k: 1 })
