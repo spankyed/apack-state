@@ -3346,12 +3346,33 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
-      'Error with numeric code and non-plain code omitted',
+      'Error with numeric code',
       () => {
         throw Object.assign(new Error('http'), { code: 503 })
       },
       (failure) => {
         equal(failure.error.code, 503)
+      },
+    ],
+    [
+      'Error with non-plain code omits code without a defect',
+      () => {
+        throw Object.assign(new Error('bad code'), { code: new Map() })
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'bad code')
+        ok(!('code' in failure.error))
+      },
+    ],
+    [
+      'thrown Array subclass becomes { name: Thrown, message }',
+      () => {
+        class SubArray extends Array {}
+        throw new SubArray(1, 2)
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '1,2' })
       },
     ],
     [

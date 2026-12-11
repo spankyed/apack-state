@@ -130,6 +130,27 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'Error with non-plain code omitted',
+      () => {
+        throw Object.assign(new Error('bad code'), { code: new Map() })
+      },
+      (f) => {
+        equal(f.error.name, 'Error')
+        equal(f.error.message, 'bad code')
+        ok(!('code' in f.error))
+      },
+    ],
+    [
+      'thrown Array subclass becomes { name: Thrown, message }',
+      () => {
+        class SubArray extends Array {}
+        throw new SubArray(1, 2)
+      },
+      (f) => {
+        equal(f.error, { name: 'Thrown', message: '1,2' })
+      },
+    ],
+    [
       'lying Proxy hiding a non-plain Map on first ownKeys call',
       () => {
         let lied = false

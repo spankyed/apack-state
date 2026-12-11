@@ -213,6 +213,11 @@ export const data: readonly Case[] = [
             work: () => 1,
             done: () => 1,
           },
+          TWO_PHASE_PREPARE_DIRECT: {
+            prepare: () => ({ prepDirectBad: makeBad() }),
+            work: () => 1,
+            done: () => 1,
+          },
           TWO_PHASE_DONE: { work: () => 1, done: () => ({ doneBadKey: makeBad() }) },
           TWO_PHASE_OK: { work: () => 1, done: () => 1 },
         },
@@ -335,6 +340,7 @@ export const data: readonly Case[] = [
         ['BAD_REFUSE_DATA', 'at refusal.inner'],
         ['BAD_KEPT_REFUSE', 'at refusal.inner'],
         ['TWO_PHASE_PREPARE', 'at prepared.prepBadKey'],
+        ['TWO_PHASE_PREPARE_DIRECT', 'at prepared.prepDirectBad'],
       ] as const) {
         const out = b.ask('s', askName, askName)
         const msg = only(out, 'defect').message
@@ -756,6 +762,7 @@ export const data: readonly Case[] = [
               throw makeHostile(String(args))
             },
           },
+          SETTLE_HOSTILE: { work: () => 1 },
         },
       })
       const b = bench(kernel)
@@ -782,6 +789,26 @@ export const data: readonly Case[] = [
         ok(
           doneOutcome !== undefined && !doneOutcome.ok && doneOutcome.failure.kind === 'failed',
           `done ${which} fails ask`,
+        )
+
+        // Settling live work with a hostile Proxy outcome fails the work/ask cleanly instead of leaving it in flight
+        const hostileWorkOut = b.ask('s', 'SETTLE_HOSTILE', `s-${which}`)
+        const hw = only(hostileWorkOut, 'launch').work
+        const settledOut = b.step({
+          kind: 'settled',
+          work: hw,
+          outcome: makeHostile(which) as unknown as { ok: true; value: unknown },
+        })
+        equal(
+          of(settledOut, 'defect').length,
+          1,
+          `settled with ${which} Proxy outcome produces one defect without throwing`,
+        )
+        ok(kernel.idle(b.config), `settled with ${which} Proxy outcome does not leave work in flight`)
+        const [settledAns] = answersTo(settledOut, `s-${which}`)
+        ok(
+          settledAns !== undefined && !settledAns.ok && settledAns.failure.kind === 'failed',
+          `settled with ${which} Proxy outcome fails the ask`,
         )
       }
     },
