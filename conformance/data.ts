@@ -243,28 +243,45 @@ export const data: readonly Case[] = [
           Object.isFrozen(define({ data: { diamond } })),
           'define accepts a 30-level diamond DAG without exponential walk',
         )
-        // Array index path formatting in define({ data })
-        let listMsg = ''
-        try {
-          define({ data: { list: [new Date(0)] } })
-        } catch (error) {
-          listMsg = error instanceof Error ? error.message : String(error)
+        // Array index, symbol key, and non-identifier string key path formatting in define({ data })
+        for (const [label, data, expectedPath] of [
+          ['array index', { list: [new Date(0)] }, 'at list[0]'],
+          ['symbol key', { [Symbol('k')]: new Date(0) }, 'at [Symbol(k)]'],
+          ['non-identifier key', { 'a-b': new Date(0) }, 'at ["a-b"]'],
+        ] as const) {
+          let pathMsg = ''
+          try {
+            define({ data })
+          } catch (error) {
+            pathMsg = error instanceof Error ? error.message : String(error)
+          }
+          ok(pathMsg.includes(expectedPath), `define formats ${label} path as ${expectedPath}: ${pathMsg}`)
         }
-        ok(listMsg.includes('at list[0]'), `define formats array index path as list[0]: ${listMsg}`)
         // Exotic Array and ArrayBufferView with mutated Object.prototype or null prototype are refused without freezing
-        for (const [label, makeExotic] of [
-          ['Array with Object.prototype', () => Object.setPrototypeOf([1, 2], Object.prototype)],
-          ['Array with null prototype', () => Object.setPrototypeOf([1, 2], null)],
+        for (const [label, makeExotic, expectedKind] of [
+          ['Array with Object.prototype', () => Object.setPrototypeOf([1, 2], Object.prototype), 'Array'],
+          ['Array with null prototype', () => Object.setPrototypeOf([1, 2], null), 'Array'],
           [
             'Uint8Array(4) with Object.prototype',
             () => Object.setPrototypeOf(new Uint8Array([1, 2, 3, 4]), Object.prototype),
+            'ArrayBufferView',
           ],
-          ['Uint8Array(0) with Object.prototype', () => Object.setPrototypeOf(new Uint8Array(0), Object.prototype)],
+          [
+            'Uint8Array(0) with Object.prototype',
+            () => Object.setPrototypeOf(new Uint8Array(0), Object.prototype),
+            'ArrayBufferView',
+          ],
         ] as const) {
           const defObj = { data: { v: makeExotic() } }
+          let exoticMsg = ''
+          try {
+            define(defObj)
+          } catch (error) {
+            exoticMsg = error instanceof Error ? error.message : String(error)
+          }
           ok(
-            throws(() => define(defObj)),
-            `define refuses ${label}`,
+            exoticMsg.includes('at v') && exoticMsg.includes(`(${expectedKind})`),
+            `define refuses ${label} naming path and (${expectedKind}): ${exoticMsg}`,
           )
           ok(!Object.isFrozen(defObj) && !Object.isFrozen(defObj.data), `define leaves ${label} def unfrozen`)
         }
@@ -996,6 +1013,22 @@ export const data: readonly Case[] = [
           `loads.args throwing ${which} Proxy produces one defect without throwing out of step`,
         )
       }
+
+      // Throwing an Error with a non-string Symbol message never throws out of step
+      const symErrState = define({
+        data: { n: 0 },
+        on: {
+          BOOM: () => {
+            const err = new Error('x')
+            Object.defineProperty(err, 'message', { value: Symbol('boom'), configurable: true })
+            throw err
+          },
+        },
+      })
+      b.start('sym-err', symErrState)
+      const symErrOut = b.event('sym-err', 'BOOM')
+      equal(of(symErrOut, 'defect').length, 1, 'Error with Symbol message produces one defect without throwing')
+      equal(b.read('sym-err')?.data['n'], 0, 'Error with Symbol message leaves state unchanged')
     },
   },
 ]

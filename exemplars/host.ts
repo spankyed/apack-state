@@ -227,7 +227,8 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
     let message: string
     if (isErrorLike(error)) {
       try {
-        message = typeof error.message === 'string' ? error.message : safeText(error)
+        const raw: unknown = error.message
+        message = typeof raw === 'string' ? raw : safeText(error)
       } catch {
         message = safeText(error)
       }

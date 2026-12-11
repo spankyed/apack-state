@@ -394,17 +394,20 @@ const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unkn
       let hasCause = false
       let rawCause: unknown
       try {
-        if (typeof thrown.name === 'string') name = thrown.name
+        const rawName: unknown = thrown.name
+        if (typeof rawName === 'string') name = rawName
       } catch {
         // Ignore throwing getter on error name
       }
       try {
-        if (typeof thrown.message === 'string') message = thrown.message
+        const rawMessage: unknown = thrown.message
+        if (typeof rawMessage === 'string') message = rawMessage
       } catch {
         // Ignore throwing getter on error message
       }
       try {
-        if (typeof thrown.stack === 'string') stack = thrown.stack
+        const rawStack: unknown = thrown.stack
+        if (typeof rawStack === 'string') stack = rawStack
       } catch {
         // Ignore throwing getter on error stack
       }
@@ -441,7 +444,8 @@ const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unkn
 const messageOf = (thrown: unknown): string => {
   if (isErrorLike(thrown)) {
     try {
-      if (typeof thrown.message === 'string') return thrown.message
+      const raw: unknown = thrown.message
+      if (typeof raw === 'string') return raw
     } catch {
       // Fall through to safeText
     }

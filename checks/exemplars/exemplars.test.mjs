@@ -304,6 +304,26 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'Error with stateful TOCTOU getter on message never leaks a Map into the kernel',
+      () => {
+        let reads = 0
+        const err = new Error('initial')
+        Object.defineProperty(err, 'message', {
+          get() {
+            reads += 1
+            return reads <= 3 ? 'ok-msg' : new Map()
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(typeof f.message, 'string')
+        equal(typeof f.error.message, 'string')
+      },
+    ],
+    [
       'lying Proxy hiding a non-plain Map on first ownKeys call',
       () => {
         let lied = false

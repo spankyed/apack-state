@@ -3540,6 +3540,47 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'Error with stateful TOCTOU getters on name, message, and stack never leaks a Map into the kernel',
+      () => {
+        const flip = (first) => {
+          let reads = 0
+          return () => (++reads === 1 ? first : new Map())
+        }
+        const err = new Error('initial')
+        Object.defineProperty(err, 'name', { get: flip('FlipErr'), configurable: true })
+        Object.defineProperty(err, 'message', { get: flip('first-msg'), configurable: true })
+        Object.defineProperty(err, 'stack', { get: flip('first-stack'), configurable: true })
+        throw err
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(typeof failure.message, 'string')
+        equal(typeof failure.error.name, 'string')
+        equal(typeof failure.error.message, 'string')
+        ok(failure.error.stack === undefined || typeof failure.error.stack === 'string')
+      },
+    ],
+    [
+      'Error with stateful TOCTOU getter on message flipping on third read (inside plainThrown) never leaks a Map',
+      () => {
+        let reads = 0
+        const err = new Error('initial')
+        Object.defineProperty(err, 'message', {
+          get() {
+            reads += 1
+            return reads <= 2 ? 'ok-msg' : new Map()
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(typeof failure.message, 'string')
+        equal(typeof failure.error.message, 'string')
+      },
+    ],
+    [
       'thrown cyclic plain object becomes { name: Thrown, message }',
       () => {
         const cyc = { a: 1 }

@@ -376,7 +376,10 @@ const isRefused = (error: unknown): error is Refused => {
 
 const textOf = (error: unknown): string => {
   try {
-    if (error instanceof Error) return error.message
+    if (error instanceof Error) {
+      const message: unknown = error.message
+      if (typeof message === 'string') return message
+    }
   } catch {
     // Proxy prototype/message trap threw
   }
