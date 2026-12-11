@@ -1527,6 +1527,40 @@ test('handle-form and named-form bindings avoid spurious ref tracking while swit
     'pre-registered sync watcher chained leaf.send reached new k2 leaf without reading leaf.state first',
   )
 
+  // (5) Bound.send called inside an active EffectScope leaks zero effects/scopes and unsubscribes cleanly after unmount
+  const leakKey = ref('k1')
+  let leakGetterCalls = 0
+  const leakChildScope = effectScope()
+  const leakBinding = leakChildScope.run(() =>
+    app.runWithContext(() =>
+      useState(() => {
+        leakGetterCalls += 1
+        return topBound.child('mid', leakKey.value)
+      }),
+    ),
+  )
+  const callerScope = effectScope()
+  const effectsBefore = callerScope.effects.length
+  callerScope.run(() => {
+    for (let i = 0; i < 10; i++) void leakBinding.send({ type: 'INC' })
+  })
+  await sys.settled()
+  equal(callerScope.effects.length, effectsBefore, 'Bound.send inside active EffectScope leaks zero ReactiveEffects')
+  equal(
+    callerScope.scopes,
+    undefined,
+    'Bound.send inside active EffectScope never attaches child scopes to callerScope',
+  )
+  leakChildScope.stop()
+  const callsAfterStop = leakGetterCalls
+  leakKey.value = 'k2'
+  equal(
+    leakGetterCalls,
+    callsAfterStop,
+    'Bound.send probe is stopped cleanly so target mutations after unmount do not re-invoke the handle getter',
+  )
+  callerScope.stop()
+
   // Re-entrant target redirects: both k1 -> k2 -> k1 and one-shot k1 -> k2 -> k3 followed later by k2 stay consistent
   const redirTop = state()({
     data: { keys: ['k1', 'k2', 'k3'] },

@@ -26,6 +26,7 @@
 import {
   ReactiveEffect,
   computed,
+  effectScope,
   inject,
   onScopeDispose,
   shallowRef,
@@ -589,8 +590,9 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
     // Derive the address through a pull-based `computed` so `Bound.child` and `Bound.state` share one glitch-free
     // reactive node (zero torn reads or duplicate sync runs even for chained `useState(() => mid.child(...))` regardless
     // of mount order, no extraneous getter deps when the address stays the same, and no `watch` `oldValue` clobbering
-    // on re-entrant redirects). `Bound.send` peeks `resolved.value` inside an isolated `ReactiveEffect` that stops in
-    // `finally`, so it always sends to the live target regardless of subscriber order while tracking zero Vue refs.
+    // on re-entrant redirects). `Bound.send` peeks `resolved.value` inside a detached `effectScope(true)` + isolated
+    // `ReactiveEffect` stopped in `finally`, so it always sends to the live target regardless of subscriber order
+    // while tracking zero Vue refs and leaking nothing into any active caller `EffectScope`.
     const resolved = computed(() => toValue(source).ref)
     let currentRef = ''
     let currentBox: ShallowRef<Value | undefined> | undefined
@@ -608,11 +610,11 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       return next.box
     }
     const peekRef = (): string => {
-      const probe = new ReactiveEffect(() => resolved.value)
+      const detached = effectScope(true)
       try {
-        return probe.run()
+        return detached.run(() => new ReactiveEffect(() => resolved.value).run())!
       } finally {
-        probe.stop()
+        detached.stop()
       }
     }
     watchEffect(
