@@ -263,6 +263,20 @@ export const forwardingUntyped = [
       }),
     }),
   }),
+  // Without done, prepare may also return forward(...) or answered(forward(...), next)
+  define({
+    ...base,
+    answers: (answer) => ({
+      GET: answer({
+        prepare: (args, { forward }) => (args.by > 0 ? forward('other') : args.by),
+        work: async (input) => input + 1,
+      }),
+      SAVE: answer({
+        prepare: (args, { forward }) => (args.text === '' ? answered(forward('other'), { data: { n: 1 } }) : args.text),
+        work: async (input) => input.length > 0,
+      }),
+    }),
+  }),
   // Extracted two-phase answer whose done returns forward(...) or answered(forward(...), next)
   define({
     ...base,

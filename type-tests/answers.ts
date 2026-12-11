@@ -661,6 +661,47 @@ export const optionalDone = [
       closed,
     },
   }),
+  // Without done, prepare may still return bare refuse(...) beside prepared(...) or alone
+  state<Counter, never, { PREP: { args: { after: string }; answer: 'added'; refuses: 'empty' } }>()({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: ({ after }, { data, refuse }) => {
+              if (after === '') return refuse('empty', 'need text')
+              return prepared({ label: after, before: data.count }, { data: { count: data.count + 1 } })
+            },
+            work: async (input) => {
+              const label: string = input.label
+              void label
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  state<Counter, never, { PREP: { args: { after: string }; answer: 'added'; refuses: 'empty' } }>()({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: (_args, { refuse }) => refuse('empty', 'always refused'),
+            work: async (input) => {
+              const impossible: never = input
+              return impossible
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
 ]
 
 // holds: answer.done-input
