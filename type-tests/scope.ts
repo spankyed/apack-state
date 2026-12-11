@@ -263,6 +263,21 @@ export const forwardingUntyped = [
       }),
     }),
   }),
+  // Extracted two-phase answer whose done returns forward(...) or answered(forward(...), next)
+  define({
+    ...base,
+    answers: (answer) => {
+      const getShared = answer({
+        work: async () => 1,
+        done: (outcome, { forward }) => (outcome.ok ? outcome.value : forward('other')),
+      })
+      const saveShared = answer({
+        work: async () => true,
+        done: (outcome, { forward }) => (outcome.ok ? outcome.value : answered(forward('other'), { data: { n: 1 } })),
+      })
+      return { GET: getShared, SAVE: saveShared }
+    },
+  }),
   define({
     ...base,
     answers: (answer) => ({

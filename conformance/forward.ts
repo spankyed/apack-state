@@ -144,6 +144,8 @@ export const forwarding: readonly Case[] = [
       })
       equal(asked, ['other', 'GET', { id: 1 }], 'its work asks the same name with the same args')
       equal(launch.input, { to: 'other', ask: 'GET', args: { id: 1 } }, 'its launch input is plain forward data')
+      equal(Object.isFrozen(launch.input), true, 'the forward target itself is frozen')
+      equal(Reflect.ownKeys(launch.input as object), ['to', 'ask', 'args'], 'forward target holds only to, ask, args')
       equal(
         answersTo(b.settle(launch.work, { ok: true, value: { ok: true, value: 7 } }), 'a'),
         [{ ok: true, value: 7 }],
@@ -154,6 +156,7 @@ export const forwarding: readonly Case[] = [
       const told: unknown[] = []
       call(peer, (to) => (told.push(to), unanswered))
       equal(told, [{ peer: 'far' }], 'a peer is asked as one')
+      equal(Object.isFrozen(peer.input), true, 'peer forward target is frozen')
       equal(Object.isFrozen((peer.input as { to: unknown }).to), true, 'whom it asks is frozen, as what it tells is')
       equal(
         answersTo(
@@ -311,6 +314,14 @@ export const forwarding: readonly Case[] = [
               args: {},
             }),
           INHERITED: () => Object.create(makeForward('other', 'GET', {})),
+          MISSING_ARGS: () => ({ [FWD_SYM]: true, to: 'other', ask: 'GET' }),
+          EXTRA_PLAIN: () => ({
+            [FWD_SYM]: true,
+            to: { peer: 'far', extra: 1 },
+            ask: 'GET',
+            args: 1,
+            junk: 42,
+          }),
           MUTABLE: () => makeForward('other', 'GET', mutableArgs),
         },
       })
@@ -335,6 +346,7 @@ export const forwarding: readonly Case[] = [
         'THENABLE_ANSWERED',
         'NON_PLAIN',
         'INHERITED',
+        'MISSING_ARGS',
       ] as const
       for (const bad of badCases) {
         const out = b.ask('raw', bad, bad, undefined)
@@ -358,7 +370,35 @@ export const forwarding: readonly Case[] = [
         0,
         'no runtime function enters config from a refused Forwarded',
       )
+      const extraLaunch = only(b.ask('raw', 'EXTRA_PLAIN', 'extra', undefined), 'launch')
+      equal(Object.isFrozen(extraLaunch.input), true, 'normalized Forwarded target is frozen')
+      equal(
+        Reflect.ownKeys(extraLaunch.input as object),
+        ['to', 'ask', 'args'],
+        'forwardTarget strips the Forwarded brand symbol and extra keys from launch.input',
+      )
+      equal(
+        Reflect.ownKeys((extraLaunch.input as { to: object }).to),
+        ['peer'],
+        'forwardTarget strips extra fields from a peer target',
+      )
+      const extraEntry = workEntryIn(b.config, extraLaunch.work)
+      ok(extraEntry !== undefined, 'WorkEntry for EXTRA_PLAIN exists in config')
+      if (extraEntry !== undefined) {
+        equal(Object.isFrozen(extraEntry.forward), true, 'WorkEntry.forward is frozen')
+        equal(
+          Reflect.ownKeys(extraEntry.forward as object),
+          ['to', 'ask', 'args'],
+          'WorkEntry.forward holds only normalized to, ask, args',
+        )
+        equal(
+          Reflect.ownKeys((extraEntry.forward as { to: object }).to),
+          ['peer'],
+          'WorkEntry.forward.to holds only the normalized peer key',
+        )
+      }
       const mutLaunch = only(b.ask('raw', 'MUTABLE', 'mut', undefined), 'launch')
+      equal(Object.isFrozen(mutLaunch.input), true, 'valid Forwarded launches with a frozen target wrapper')
       equal(Object.isFrozen(mutableArgs), true, 'plain args on a valid Forwarded are frozen through')
       equal(mutLaunch.input, { to: 'other', ask: 'GET', args: { x: 1 } }, 'valid Forwarded launches with frozen target')
     },
