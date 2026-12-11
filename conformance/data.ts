@@ -208,6 +208,17 @@ export const data: readonly Case[] = [
           },
           BAD_KEPT_REFUSE: (_args, { refuse }) =>
             answered(refuse('bad', 'nope', { inner: makeBad() }), { data: { n: 88 } }),
+          BAD_REFUSE_KIND_THROWN: (_args, { refuse }) => {
+            throw refuse(makeBad() as unknown as string, 'nope')
+          },
+          BAD_REFUSE_KIND_RETURNED: (_args, { refuse }) => refuse(makeBad() as unknown as string, 'nope'),
+          BAD_REFUSE_KIND_KEPT: (_args, { refuse }) =>
+            answered(refuse(makeBad() as unknown as string, 'nope'), { data: { n: 88 } }),
+          BAD_REFUSE_MSG: (_args, { refuse }) => {
+            const r = refuse('bad', 'ok')
+            Object.defineProperty(r, 'message', { value: makeBad(), configurable: true })
+            return answered(r, { data: { n: 88 } })
+          },
           TWO_PHASE_PREPARE: {
             prepare: () => prepared({ prepBadKey: makeBad() }, { data: { n: 88 } }),
             work: () => 1,
@@ -339,6 +350,10 @@ export const data: readonly Case[] = [
         ['BAD_ANSWERED', 'at answer.wrap'],
         ['BAD_REFUSE_DATA', 'at refusal.inner'],
         ['BAD_KEPT_REFUSE', 'at refusal.inner'],
+        ['BAD_REFUSE_KIND_THROWN', 'at refusal.kind'],
+        ['BAD_REFUSE_KIND_RETURNED', 'at refusal.kind'],
+        ['BAD_REFUSE_KIND_KEPT', 'at refusal.kind'],
+        ['BAD_REFUSE_MSG', 'at refusal.message'],
         ['TWO_PHASE_PREPARE', 'at prepared.prepBadKey'],
         ['TWO_PHASE_PREPARE_DIRECT', 'at prepared.prepDirectBad'],
       ] as const) {
@@ -652,14 +667,14 @@ export const data: readonly Case[] = [
       equal(cEvent.counts, EXPECTED_ONCE, 're-entering already-frozen value calls zero traps')
 
       // Ask args -> answer returning the exact same value:
-      // - Top-level answer runs `isRefusal(told)` (`instanceof Error`) on the top answer object, adding 3 prototype
-      //   checks identically in both kernels and 0 ownKeys/getOwnPropertyDescriptor calls.
+      // - Top-level answer runs `isRefusal(told)` (`instanceof Error`) once on the top answer object, adding 1 prototype
+      //   check identically in both kernels and 0 ownKeys/getOwnPropertyDescriptor calls.
       // - Wrapped inside an answer object, the already-frozen value incurs 0 additional calls on all 3 traps.
       const echoOut = b.ask('s', 'ECHO', 'a1', { v: cAsk.proxy })
       equal(of(echoOut, 'defect'), [], 'ask + top-level answer returning same value accepted')
       equal(
         cAsk.counts,
-        { getPrototypeOf: 6, ownKeys: 3, getOwnPropertyDescriptor: 3 },
+        { getPrototypeOf: 4, ownKeys: 3, getOwnPropertyDescriptor: 3 },
         'ask args + top-level answer returning same frozen value has exact identical trap counts in both kernels',
       )
       const echoWrappedOut = b.ask('s', 'ECHO_WRAPPED', 'a1w', { v: cAskNested.proxy })

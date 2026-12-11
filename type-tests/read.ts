@@ -354,6 +354,20 @@ export const plainOnly = [
   state<{}, never, { CHECK: { args: {}; answer: Error } }>()({
     answers: { CHECK: () => new Error('no') },
   }),
+  // @ts-expect-error Date in shape progress is refused
+  state<{ progress: Date }>()({}),
+  // @ts-expect-error Date in ask progress is refused
+  state<{}, never, { STREAM: { args: {}; answer: number; progress: Date } }>()({
+    answers: { STREAM: () => 1 },
+  }),
+  // @ts-expect-error Date in ask refuses payload is refused
+  state<{}, never, { DENY: { args: {}; answer: number; refuses: { no: { when: Date } } } }>()({
+    answers: { DENY: () => 1 },
+  }),
+  stateIn<{ here: {}; peers: {}; views: {} }>()<{ data: { d: Date } }>()({
+    // @ts-expect-error Date in stateIn data is refused
+    data: { d: new Date() },
+  }),
   // Strict Error identity (under required `lib: es2022`): Error, TypeError, RangeError, EvalError, SyntaxError,
   // and mutable { name; message; stack?; cause? } are refused; AggregateError, Error & { code }, Readonly<Error>,
   // Partial<Error>, and { name; message; stack? } records compile and are checked at run time.

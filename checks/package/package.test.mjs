@@ -3423,6 +3423,65 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'thrown plain sparse array preserves length and holes',
+      () => {
+        const a = []
+        a[2] = 'x'
+        a.length = 5
+        throw a
+      },
+      (failure) => {
+        equal(failure.error.length, 5)
+        equal(0 in failure.error, false)
+        equal(4 in failure.error, false)
+        equal(failure.error[2], 'x')
+        ok(Object.isFrozen(failure.error))
+      },
+    ],
+    [
+      'thrown plain DAG preserves shared object identity after cloning',
+      () => {
+        const leaf = { v: 1 }
+        throw { left: leaf, right: leaf }
+      },
+      (failure) => {
+        equal(failure.error.left, { v: 1 })
+        ok(failure.error.left === failure.error.right)
+      },
+    ],
+    [
+      'Error with deep cause chain stops at MAX_CAUSE_DEPTH without stack overflow',
+      () => {
+        let cur = new Error('leaf')
+        for (let i = 0; i < 20; i++) cur = new Error(`e${i}`, { cause: cur })
+        throw cur
+      },
+      (failure) => {
+        let node = failure.error
+        for (let i = 0; i < 16; i++) node = node.cause
+        equal(node.name, 'Thrown')
+        ok(!('cause' in node))
+      },
+    ],
+    [
+      'Error with throwing message getter is normalised without crashing',
+      () => {
+        const err = new Error('ok')
+        Object.defineProperty(err, 'message', {
+          get() {
+            throw new Error('getter threw')
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+      },
+    ],
+    [
       'thrown cyclic plain object becomes { name: Thrown, message }',
       () => {
         const cyc = { a: 1 }

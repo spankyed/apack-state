@@ -3,6 +3,7 @@
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
+import vm from 'node:vm'
 import { define } from '../../contract/index.ts'
 import { state, stateIn } from '../../door/index.ts'
 import { host } from '../../exemplars/host.ts'
@@ -148,6 +149,17 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
       (f) => {
         equal(f.error, { name: 'Thrown', message: '1,2' })
+      },
+    ],
+    [
+      'cross-realm Error is normalised as Error',
+      () => {
+        throw vm.runInNewContext('Object.assign(new TypeError("cross"), { code: "E_CROSS" })')
+      },
+      (f) => {
+        equal(f.error.name, 'TypeError')
+        equal(f.error.message, 'cross')
+        equal(f.error.code, 'E_CROSS')
       },
     ],
     [

@@ -1871,12 +1871,20 @@ const reportFailure = (w: Working, record: Omit<Handled, 'outcome'>, error: unkn
   )
 }
 
+/** Freezes a refusal's data, kind, and message and assembles its failure outcome. */
+const refusalOutcome = (r: Refusal): Outcome => {
+  const { data, kind, message } = r
+  freeze(data, 'refusal')
+  freeze(kind, 'refusal.kind')
+  freeze(message, 'refusal.message')
+  return { ok: false, failure: { ...data, kind, message } }
+}
+
 /** What an ask ends with when its handler failed: the refusal it threw, or `failed` and a defect. */
 const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): Outcome => {
   if (isRefusal(error)) {
     try {
-      freeze(error.data, 'refusal')
-      return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+      return refusalOutcome(error)
     } catch (refused) {
       error = refused
     }
@@ -1953,24 +1961,24 @@ const launchAnswer = (
  * the answer waits for work, which is launched.
  */
 const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcome | undefined => {
-  if (isRefusal(value)) {
-    freeze(value.data, 'refusal')
-    throw value
-  }
+  if (isRefusal(value)) throw value
   if (isAwaits(value)) return void launchAnswer(w, ref, asked, value.work, value.input, undefined, value)
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
-    if (!isAwaits(told)) freeze(isRefusal(told) ? told.data : told, isRefusal(told) ? 'refusal' : 'answer')
+    if (isRefusal(told)) {
+      const outcome = refusalOutcome(told)
+      apply(w, ref, value.next)
+      return outcome
+    }
+    if (!isAwaits(told)) freeze(told, 'answer')
     apply(w, ref, value.next)
     if (isAwaits(told)) {
       if (current(w, ref).levels[asked.depth]?.entry !== asked.entry)
         throw new Refused(`the change beside what the answer to ${asked.name} awaits left the state that answers it`)
       return void launchAnswer(w, ref, asked, told.work, told.input, undefined, told)
     }
-    return isRefusal(told)
-      ? { ok: false, failure: { ...told.data, kind: told.kind, message: told.message } }
-      : { ok: true, value: told }
+    return { ok: true, value: told }
   }
   if (thenable(value)) throw new Refused('a handler is synchronous')
   freeze(value, 'answer')
