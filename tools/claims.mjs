@@ -327,9 +327,15 @@ export const CLAIMS = [
   },
   {
     id: 'data.plain-values',
-    says: 'A value kept by a kernel is plain data with no cycle: null, undefined, booleans, numbers, text, plain arrays and plain objects (including null-prototype objects). A Map, a Set, a Date, bytes, an Error, a function, an instance of a class or a cycle is refused at any depth in state data, events, ask arguments, answers and work results, naming the path and leaving the step unkept (and a definition holding one in its data is not defined). A plain value reached twice without holding itself is kept as the same frozen object. The door’s types refuse non-plain kinds where declared (an Error is refused at run time, and by the types only where declared as Error), and the host normalises whatever work threw into plain data before the kernel sees it.',
+    says: 'A value kept by a kernel is plain data with no cycle: null, undefined, booleans, numbers, text, plain arrays and plain objects (including null-prototype objects). A Map, a Set, a Date, bytes, an Error, a function, an instance of a class or a cycle is refused at any depth in state data, events, ask arguments, answers and work results, naming the path and leaving the step unkept (and a definition holding one in its data is not defined). A plain value reached twice without holding itself is kept as the same frozen object. The door’s types refuse concrete non-plain kinds up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array hops; deeper positions and unresolved type parameters are checked at run time). Under the required `lib: es2022` floor, strict identity refuses `Error` and built-ins with the exact `Error` shape (`TypeError`, `RangeError`, `EvalError`, `SyntaxError`, `ReferenceError`, `URIError`, and mutable `{ name: string; message: string; stack?: string; cause?: unknown }`), leaving `AggregateError`, `DOMException`, subclasses with extra fields, `Error & { ... }`, `Readonly<Error>`, `Partial<Error>`, and `{ name; message; stack? }` records to compile (with runtime prototype checks refusing actual Error instances). The host normalises whatever work threw into plain data (cloning acyclic plain values into fresh plain objects so no lying Proxy enters the kernel).',
     from: 'held-at-the-edge RFC §5.3, decisions 3 and 4',
     needs: { ...BEHAVIOUR, ...TYPES, ...PACKAGE },
+  },
+  {
+    id: 'data.checked-once',
+    says: 'A value is read for plainness once when it first enters a kernel, and a value the kernel has already frozen is not read again (its `getPrototypeOf`, `ownKeys`, and `getOwnPropertyDescriptor` traps are called identically on first entry in both kernels and zero additional times when the frozen value re-enters through another event, change, ask, or answer). A Proxy that is honest until accepted and frozen, and later throws when a handler reads it, is not caught at entry; instead the handler throws and is rolled back with a defect.',
+    from: 'held-at-the-edge RFC §5.3',
+    needs: BEHAVIOUR,
   },
   {
     id: 'data.read-only-through',

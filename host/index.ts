@@ -249,25 +249,44 @@ export interface Host {
   readonly faults: readonly unknown[]
 }
 
-const isPlainObjectOrArray = (value: object): boolean => {
+const makePlainContainer = (value: object): object | undefined => {
   const proto: unknown = Object.getPrototypeOf(value)
-  return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
+  if (Array.isArray(value) && proto === Array.prototype) {
+    const lengthDesc = Object.getOwnPropertyDescriptor(value, 'length')
+    const len: unknown = lengthDesc !== undefined && 'value' in lengthDesc ? lengthDesc.value : undefined
+    if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 0xffffffff) return undefined
+    const arr: unknown[] = []
+    arr.length = len
+    return arr
+  }
+  if (proto === null) return Object.create(null) as object
+  if (proto === Object.prototype) return {}
+  return undefined
 }
 
-/** Whether `value` is plain data with no getters, no non-plain objects or functions, and no cycles. */
-const isPlainAcyclic = (value: unknown): boolean => {
-  if (typeof value === 'function') return false
-  if (typeof value !== 'object' || value === null) return true
+/**
+ * Clones a thrown plain acyclic value into fresh plain objects and arrays (preserving DAG sharing, null prototypes,
+ * sparse arrays, and own keys), or returns `{ ok: false }` if it contains any getter, non-plain object, function,
+ * cycle, or throwing proxy trap. Cloning ensures a lying Proxy never crosses into the kernel.
+ */
+const clonePlainAcyclic = (value: unknown): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
+  if (typeof value === 'function') return { ok: false }
+  if (typeof value !== 'object' || value === null) return { ok: true, value }
   try {
-    if (!isPlainObjectOrArray(value)) return false
-    const seen = new Set<object>([value])
+    const rootClone = makePlainContainer(value)
+    if (rootClone === undefined) return { ok: false }
+    const seen = new Map<object, object>([[value, rootClone]])
     const onStack = new Set<object>([value])
-    const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
-      { value, keys: Reflect.ownKeys(value), next: 0 },
-    ]
+    const open: {
+      readonly value: object
+      readonly clone: object
+      readonly keys: readonly PropertyKey[]
+      next: number
+    }[] = [{ value, clone: rootClone, keys: Reflect.ownKeys(value), next: 0 }]
     while (open.length > 0) {
       const top = open[open.length - 1] as {
         readonly value: object
+        readonly clone: object
         readonly keys: readonly PropertyKey[]
         next: number
       }
@@ -279,20 +298,38 @@ const isPlainAcyclic = (value: unknown): boolean => {
       const key = top.keys[top.next++] as PropertyKey
       const held = Object.getOwnPropertyDescriptor(top.value, key)
       if (held === undefined) continue
-      if (!('value' in held)) return false
+      if (!('value' in held)) return { ok: false }
       const inner: unknown = held.value
-      if (typeof inner === 'function') return false
-      if (typeof inner !== 'object' || inner === null) continue
-      if (onStack.has(inner)) return false
-      if (seen.has(inner)) continue
-      if (!isPlainObjectOrArray(inner)) return false
-      seen.add(inner)
-      onStack.add(inner)
-      open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
+      if (typeof inner === 'function') return { ok: false }
+      let copied: unknown
+      if (typeof inner !== 'object' || inner === null) {
+        copied = inner
+      } else if (onStack.has(inner)) {
+        return { ok: false }
+      } else {
+        const existing = seen.get(inner)
+        if (existing !== undefined) {
+          copied = existing
+        } else {
+          const innerClone = makePlainContainer(inner)
+          if (innerClone === undefined) return { ok: false }
+          seen.set(inner, innerClone)
+          onStack.add(inner)
+          open.push({ value: inner, clone: innerClone, keys: Reflect.ownKeys(inner), next: 0 })
+          copied = innerClone
+        }
+      }
+      if (Array.isArray(top.clone) && key === 'length') continue
+      Object.defineProperty(top.clone, key, {
+        value: copied,
+        writable: true,
+        enumerable: Boolean(held.enumerable),
+        configurable: true,
+      })
     }
-    return true
+    return { ok: true, value: rootClone }
   } catch {
-    return false
+    return { ok: false }
   }
 }
 
@@ -394,7 +431,8 @@ const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unkn
       seen.delete(thrown)
     }
   }
-  if (isPlainAcyclic(thrown)) return thrown
+  const cloned = clonePlainAcyclic(thrown)
+  if (cloned.ok) return cloned.value
   return { name: 'Thrown', message: safeText(thrown) }
 }
 

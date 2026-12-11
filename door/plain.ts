@@ -22,6 +22,13 @@ type SeenIn<T, Seen> = [Seen] extends [never]
 type NoneOf<Bad> = [Bad] extends [never] ? true : never
 
 /**
+ * Strips unresolved generic deferrals at each field/element node (`never` where `Bad` hangs on an unresolved type
+ * parameter, `Bad` where a concrete non-plain kind was found) so a concrete non-plain sibling beside a generic `T`
+ * (e.g. `{ cur: T | null; when: Date | null }`) is still refused.
+ */
+type Definite<Bad> = [NoneOf<Bad>] extends [never] ? Bad & string : never
+
+/**
  * `Refusal` where a concrete non-plain kind is found, and `unknown` where none is found or where the type hangs on an
  * unresolved generic parameter (matching `HeldToFix` in `door/index.ts` so generic state factories compile).
  */
@@ -58,18 +65,26 @@ type LeafBad<T> = unknown extends T
                             : 'a class instance'
     : never
 
-/** What is not plain data in `T` at any depth; stops on recursive types via `SeenIn`. */
-export type NonPlain<T, Seen = never> = unknown extends T
+/**
+ * What is not plain data in `T` up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array hops;
+ * deeper positions are left to run time). Stops on regular recursive types via `SeenIn` and on expanding recursive
+ * types (such as `type Grow<T> = { v: T; next: Grow<T[]> | null }`) at depth 16 without TS2589.
+ */
+export type NonPlain<T, Seen = never, Depth extends readonly unknown[] = []> = unknown extends T
   ? never
   : T extends unknown
     ? T extends Whole
       ? never
       : [LeafBad<T>] extends [never]
-        ? SeenIn<T, Seen> extends true
+        ? Depth['length'] extends 16
           ? never
-          : T extends readonly (infer U)[]
-            ? NonPlain<U, Seen | T>
-            : { [K in keyof T & (string | number)]-?: NonPlain<T[K], Seen | T> }[keyof T & (string | number)]
+          : SeenIn<T, Seen> extends true
+            ? never
+            : T extends readonly (infer U)[]
+              ? Definite<NonPlain<U, Seen | T, [...Depth, 0]>>
+              : {
+                  [K in keyof T & (string | number)]-?: Definite<NonPlain<T[K], Seen | T, [...Depth, 0]>>
+                }[keyof T & (string | number)]
         : LeafBad<T>
     : never
 

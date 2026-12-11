@@ -51,21 +51,37 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
   const hearing = new Map<string, (updates: readonly unknown[]) => void>()
   const flying = new Set<Promise<void>>()
 
-  const isPlainObj = (value: object): boolean => {
+  const makePlainContainer = (value: object): object | undefined => {
     const proto: unknown = Object.getPrototypeOf(value)
-    return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
+    if (Array.isArray(value) && proto === Array.prototype) {
+      const lengthDesc = Object.getOwnPropertyDescriptor(value, 'length')
+      const len: unknown = lengthDesc !== undefined && 'value' in lengthDesc ? lengthDesc.value : undefined
+      if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 0xffffffff) return undefined
+      const arr: unknown[] = []
+      arr.length = len
+      return arr
+    }
+    if (proto === null) return Object.create(null) as object
+    if (proto === Object.prototype) return {}
+    return undefined
   }
 
-  const isPlainAcyclic = (root: unknown): boolean => {
-    if (typeof root === 'function') return false
-    if (typeof root !== 'object' || root === null) return true
+  const clonePlainAcyclic = (
+    root: unknown,
+  ): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
+    if (typeof root === 'function') return { ok: false }
+    if (typeof root !== 'object' || root === null) return { ok: true, value: root }
     try {
-      if (!isPlainObj(root)) return false
-      const seen = new Set<object>([root])
+      const rootClone = makePlainContainer(root)
+      if (rootClone === undefined) return { ok: false }
+      const seen = new Map<object, object>([[root, rootClone]])
       const onStack = new Set<object>([root])
-      const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
-        { value: root, keys: Reflect.ownKeys(root), next: 0 },
-      ]
+      const open: {
+        readonly value: object
+        readonly clone: object
+        readonly keys: readonly PropertyKey[]
+        next: number
+      }[] = [{ value: root, clone: rootClone, keys: Reflect.ownKeys(root), next: 0 }]
       while (open.length > 0) {
         const top = open[open.length - 1]!
         if (top.next === top.keys.length) {
@@ -76,20 +92,38 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
         const key = top.keys[top.next++]!
         const desc = Object.getOwnPropertyDescriptor(top.value, key)
         if (desc === undefined) continue
-        if (!('value' in desc)) return false
+        if (!('value' in desc)) return { ok: false }
         const inner: unknown = desc.value
-        if (typeof inner === 'function') return false
-        if (typeof inner !== 'object' || inner === null) continue
-        if (onStack.has(inner)) return false
-        if (seen.has(inner)) continue
-        if (!isPlainObj(inner)) return false
-        seen.add(inner)
-        onStack.add(inner)
-        open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
+        if (typeof inner === 'function') return { ok: false }
+        let copied: unknown
+        if (typeof inner !== 'object' || inner === null) {
+          copied = inner
+        } else if (onStack.has(inner)) {
+          return { ok: false }
+        } else {
+          const existing = seen.get(inner)
+          if (existing !== undefined) {
+            copied = existing
+          } else {
+            const innerClone = makePlainContainer(inner)
+            if (innerClone === undefined) return { ok: false }
+            seen.set(inner, innerClone)
+            onStack.add(inner)
+            open.push({ value: inner, clone: innerClone, keys: Reflect.ownKeys(inner), next: 0 })
+            copied = innerClone
+          }
+        }
+        if (Array.isArray(top.clone) && key === 'length') continue
+        Object.defineProperty(top.clone, key, {
+          value: copied,
+          writable: true,
+          enumerable: Boolean(desc.enumerable),
+          configurable: true,
+        })
       }
-      return true
+      return { ok: true, value: rootClone }
     } catch {
-      return false
+      return { ok: false }
     }
   }
 
@@ -181,7 +215,8 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
         seen.delete(thrown)
       }
     }
-    if (isPlainAcyclic(thrown)) return thrown
+    const cloned = clonePlainAcyclic(thrown)
+    if (cloned.ok) return cloned.value
     return { name: 'Thrown', message: safeText(thrown) }
   }
 

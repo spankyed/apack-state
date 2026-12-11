@@ -488,7 +488,26 @@ const must = <T>(value: T | undefined): T => {
   return value
 }
 
-const textOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const isRefused = (error: unknown): error is Refused => {
+  try {
+    return error instanceof Refused
+  } catch {
+    return false
+  }
+}
+
+const textOf = (error: unknown): string => {
+  try {
+    if (error instanceof Error) return error.message
+  } catch {
+    // Proxy prototype/message trap threw
+  }
+  try {
+    return String(error)
+  } catch {
+    return '[unprintable]'
+  }
+}
 
 const nextId = (w: Working): number => ++w.s.ids
 
@@ -1832,7 +1851,7 @@ const run = (
     w.reloads.length = saved.reloads
     w.finished.length = saved.finished
     w.calling.length = saved.calling
-    const refused = error instanceof Refused || isRefusal(error)
+    const refused = isRefused(error) || isRefusal(error)
     w.handled.push({ ...record, outcome: refused ? 'refused' : 'threw' })
     if (failed !== undefined) failed(error)
     else reportFailure(w, record, error)
@@ -1843,11 +1862,12 @@ const run = (
 }
 
 const reportFailure = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): void => {
-  const how = error instanceof Refused ? 'returned a change that was refused' : 'threw'
+  const refused = isRefused(error)
+  const how = refused ? 'returned a change that was refused' : 'threw'
   defect(
     w,
     `${record.ref}: the handler of ${record.kind} ${record.name} ${how}, and nothing it did was kept: ${textOf(error)}`,
-    { ref: record.ref, inStep: true, ...(error instanceof Refused ? {} : { error }) },
+    { ref: record.ref, inStep: true, ...(refused ? {} : { error }) },
   )
 }
 
@@ -2720,7 +2740,7 @@ const unasked = (w: Working, d: Decl, { kind, name }: Declaration, where: string
     {
       ref: d.ref,
       inStep: true,
-      ...(error instanceof Refused ? {} : { error }),
+      ...(isRefused(error) ? {} : { error }),
     },
   )
 

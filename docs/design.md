@@ -426,14 +426,25 @@ Settled in it, each a claim in [claims.md](claims.md):
   ask answered `failed`; and work that ended with one has still ended, so it is settled as `failed` and never left in
   flight. The host normalises whatever work threw into plain data before handing it to the kernel: an `Error` becomes
   `{ name, message, stack? }` with its `code` (text or number) and `cause` normalised the same way, an acyclic plain
-  value is kept, and anything else becomes `{ name: 'Thrown', message }`. An acquire or a release gives the kernel
+  value is cloned into fresh plain objects and arrays (so no lying Proxy enters the kernel), and anything else becomes
+  `{ name: 'Thrown', message }`. An acquire or a release gives the kernel
   nothing but whether it went well, so one that does not say it failed is taken to have gone well, whatever else it
   says or fails to say: that is the reading that leaks nothing, since what may be held is then released when its state
   is left. What it could not read is a defect. A value is read whole before any of it is frozen, so what is not taken
   is left as it was. An input's own fields are read once each, through no getter; an input that reads one through a
   getter is a defect and nothing else. A value can be made to say a key is a field once and read it through a getter or
-  hide a non-plain child after; once frozen it cannot, so each key is looked at again as its value is frozen, and a
-  violation found then is refused. That value is left partly frozen, which only a value made to lie is.
+  hide a non-plain child after; once frozen it cannot, so each key and prototype is looked at again as its value is
+  frozen, and a violation found then is refused. That value is left partly frozen, which only a value made to lie is. A
+  value is read for plainness once when it first enters a kernel, and a value the kernel has already frozen is not read
+  again when it re-enters; a Proxy that is honest until accepted and frozen and throws later when a handler reads it is
+  not caught at entry, and instead throws inside the handler, rolling the handler back with a defect. At the door, the
+  types refuse concrete non-plain kinds up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array
+  hops; deeper positions and unresolved type parameters are checked at run time). Under the required TypeScript 5.7+
+  and `lib: es2022` floor (also required by source use of `Object.hasOwn`), strict identity refuses `Error` and
+  built-ins with the exact `Error` shape (`TypeError`, `RangeError`, `EvalError`, `SyntaxError`, `ReferenceError`,
+  `URIError`, and mutable `{ name: string; message: string; stack?: string; cause?: unknown }`), while
+  `AggregateError`, `DOMException`, subclasses with extra fields, `Error & { ... }`, `Readonly<Error>`,
+  `Partial<Error>`, and `{ name; message; stack? }` records compile and are checked by prototype at run time.
 - **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.
@@ -1129,8 +1140,9 @@ and, when asked, a system told or asked that is not in the set and an event or a
 validators are built on it.
 
 It is a layer that sees none of the others: it imports Node and `typescript`, and reads the door only as the types a
-program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7, a peer
-dependency, since TypeScript 7 has none. It loads the one beside the files it reads, then the one the working
+program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7 (with `lib` at
+least `es2022`, the package's compiler floor, matching `Object.hasOwn` in source and ES2022 `Error` in the door), a
+peer dependency, since TypeScript 7 has none. It loads the one beside the files it reads, then the one the working
 directory resolves, then its own, and passes over one with no compiler API; a program handed to it has to be one the
 TypeScript it loaded made.
 

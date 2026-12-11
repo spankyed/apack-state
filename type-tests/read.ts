@@ -354,20 +354,42 @@ export const plainOnly = [
   state<{}, never, { CHECK: { args: {}; answer: Error } }>()({
     answers: { CHECK: () => new Error('no') },
   }),
-  // Strict Error identity: Error and Error | null are refused, while plain records with name/message/stack compile
+  // Strict Error identity (under required `lib: es2022`): Error, TypeError, RangeError, EvalError, SyntaxError,
+  // and mutable { name; message; stack?; cause? } are refused; AggregateError, Error & { code }, Readonly<Error>,
+  // Partial<Error>, and { name; message; stack? } records compile and are checked at run time.
   state<{ data: { failure: Error | null } }>()({
     // @ts-expect-error Error | null is refused in data
     data: { failure: null },
   }),
-  // Deeply nested non-plain (> 5 levels deep) is still refused without a fixed depth cap
-  state<{ data: { a: { b: { c: { d: { e: { f: { g: { h: Map<string, number> } } } } } } } } }>()({
-    // @ts-expect-error Map 8 levels deep is refused in data
-    data: { a: { b: { c: { d: { e: { f: { g: { h: new Map() } } } } } } } },
+  state<{ data: { failure: TypeError | null } }>()({
+    // @ts-expect-error TypeError is refused in data (identical shape to Error)
+    data: { failure: null },
+  }),
+  state<{ data: { failure: RangeError | null } }>()({
+    // @ts-expect-error RangeError is refused in data
+    data: { failure: null },
+  }),
+  state<{ data: { failure: EvalError | null } }>()({
+    // @ts-expect-error EvalError is refused in data
+    data: { failure: null },
+  }),
+  state<{ data: { failure: SyntaxError | null } }>()({
+    // @ts-expect-error SyntaxError is refused in data
+    data: { failure: null },
+  }),
+  state<{ data: { failure: { name: string; message: string; stack?: string; cause?: unknown } | null } }>()({
+    // @ts-expect-error mutable { name; message; stack?; cause? } is identical to ES2022 Error
+    data: { failure: null },
+  }),
+  // Depth cap boundary: depth 16 (16 nested hops from declared root) is refused; depth 17 is accepted (caught at run time)
+  state<{ data: Depth16Date }>()({
+    // @ts-expect-error Date at depth 16 (just inside cap) is refused
+    data: null as unknown as Depth16Date,
   }),
 ]
 
-// Plain records that structurally resemble Error (name, message, stack?) are NOT refused by the types;
-// only fields explicitly declared as Error are refused at the type level, while real Error instances are refused at run time
+// Plain records that structurally resemble Error (name, message, stack?) and Error variants outside strict identity
+// are NOT refused by the types (runtime prototype checks still refuse real Error instances)
 interface Contact {
   id: string
   name: string
@@ -385,6 +407,10 @@ type NormalizedWorkError = {
 }
 type PlainTree = { readonly value: number; readonly children: readonly PlainTree[] }
 type PlainJson = null | boolean | number | string | readonly PlainJson[] | { readonly [k: string]: PlainJson }
+type Grow<T> = { readonly v: T; readonly next: Grow<readonly T[]> | null }
+type Nest4<X> = { a: { b: { c: { d: X } } } }
+type Depth16Date = Nest4<Nest4<Nest4<Nest4<Date | null>>>>
+type Depth17Date = { a: Depth16Date }
 
 // holds: data.plain-values
 export const plainErrorLikeAndRecursive = [
@@ -394,17 +420,44 @@ export const plainErrorLikeAndRecursive = [
   }),
   state<{ data: { err: MutableErrorRecord | null } }>()({ data: { err: null } }),
   state<{ data: { lastError: NormalizedWorkError | null } }>()({ data: { lastError: null } }),
+  // Error variants outside strict identity compile and are checked by prototype at run time:
+  state<{ data: { agg: AggregateError | null } }>()({ data: { agg: null } }),
+  state<{ data: { coded: (Error & { code: number }) | null } }>()({ data: { coded: null } }),
+  state<{ data: { ro: Readonly<Error> | null } }>()({ data: { ro: null } }),
+  state<{ data: { part: Partial<Error> | null } }>()({ data: { part: null } }),
+  // Regular recursive and expanding recursive types compile with no TS2589 and no wrong refusal:
   state<{ data: { tree: PlainTree; json: PlainJson } }>()({
     data: { tree: { value: 1, children: [] }, json: { ok: [1, 'two', null] } },
   }),
+  state<
+    { data: { g: Grow<number> } },
+    { type: 'GROW'; g: Grow<string> },
+    { ECHO: { args: { g: Grow<number> }; answer: Grow<string> } }
+  >()({
+    data: { g: { v: 1, next: null } },
+    answers: { ECHO: () => ({ v: 'ok', next: null }) },
+  }),
+  // Depth 17 (just outside depth cap 16) compiles and is caught at run time:
+  state<{ data: Depth17Date }>()({
+    data: null as unknown as Depth17Date,
+  }),
 ]
 
-// Generic state factories compile cleanly without getting stuck on deferred PlainDeclared checks
+// Generic state factories: unresolved type parameters compile cleanly (V-10 includes generic event forms),
+// while concrete non-plain siblings beside a generic T are still refused (V-3).
 // holds: data.plain-values
 export const genericStateFactories = [
   <T extends { id: string }>() => state<{ data: { items: T[] } }>()({ data: { items: [] } }),
   <T>() => state<{ data: { current: T | null } }>()({ data: { current: null } }),
   <T extends string>() => state<{ data: { tags: T[] } }>()({ data: { tags: [] } }),
+  <E extends { type: string }>() => state<{ data: { n: number } }, E>()({ data: { n: 0 } }),
+  <E extends { type: 'PING' } | { type: 'PONG' }>() => state<{ data: { n: number } }, E>()({ data: { n: 0 } }),
+  <T>() =>
+    // @ts-expect-error concrete Date sibling beside generic T is refused
+    state<{ data: { cur: T | null; when: Date | null } }>()({ data: { cur: null, when: null } }),
+  <T>() =>
+    // @ts-expect-error concrete nested Date sibling beside generic T is refused
+    state<{ data: { w: { x: T; d: Date } | null } }>()({ data: { w: null } }),
 ]
 
 // What is declared `unknown` or `any` is read as it was declared: neither is taken to be an object

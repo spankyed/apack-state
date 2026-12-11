@@ -195,7 +195,13 @@ export class Refusal extends Error {
  * Whether a value is a refusal: an `Error` that carries a refusal's mark. What carries the mark and is no `Error` is
  * none, so every value this accepts is an `Error`, and it narrows to one.
  */
-export const isRefusal = (value: unknown): value is Refusal => value instanceof Error && REFUSAL in value
+export const isRefusal = (value: unknown): value is Refusal => {
+  try {
+    return value instanceof Error && REFUSAL in value
+  } catch {
+    return false
+  }
+}
 
 /** An answer with the change to make beside it. */
 export interface Answered {

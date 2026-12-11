@@ -2,7 +2,10 @@
 //
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, rejects, throws } from 'node:assert'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { setImmediate as turn } from 'node:timers/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -3465,6 +3468,28 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
         ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
       },
     ],
+    [
+      'thrown lying Proxy hiding a non-plain Map on first ownKeys call is cloned plain without a defect',
+      () => {
+        let lied = false
+        throw new Proxy(
+          { a: 1, hid: new Map() },
+          {
+            ownKeys(t) {
+              if (!lied) {
+                lied = true
+                return ['a']
+              }
+              return Reflect.ownKeys(t)
+            },
+          },
+        )
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error, { a: 1 })
+      },
+    ],
   ]
 
   const unhandled = []
@@ -3506,4 +3531,73 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
     }
   }
   equal(unhandled, [], 'no unhandled rejections from hostile thrown work values')
+})
+
+// holds: data.plain-values
+test('emitted declarations enforce strict Error identity under the required lib: es2022 floor (and show why es2021 is below the floor)', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+  const distDoor = path.join(root, 'dist', 'door', 'index.d.ts')
+  if (!fs.existsSync(distDoor)) {
+    execFileSync(process.execPath, [tsc, '-b'], { cwd: root, encoding: 'utf8' })
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apack-state-es2022-floor-'))
+  try {
+    const probe = path.join(dir, 'probe.ts')
+    const importPath = path.join(root, 'dist', 'package', 'index.js').replaceAll('\\', '/')
+    fs.writeFileSync(
+      probe,
+      [
+        `import { state } from '${importPath}'`,
+        'type MutableErrorRecord = { name: string; message: string; stack?: string }',
+        'export const recOk = state<{ data: { err: MutableErrorRecord | null } }>()({ data: { err: null } })',
+        'export const errRefused = state<{ data: { err: Error | null } }>()({',
+        '  // @ts-expect-error real Error is refused under strict identity',
+        '  data: { err: null },',
+        '})',
+      ].join('\n'),
+    )
+    const runTsc = (lib) => {
+      try {
+        execFileSync(
+          process.execPath,
+          [
+            tsc,
+            '--ignoreConfig',
+            '--noEmit',
+            '--strict',
+            '--module',
+            'nodenext',
+            '--moduleResolution',
+            'nodenext',
+            '--target',
+            'es2022',
+            '--lib',
+            lib,
+            '--skipLibCheck',
+            'false',
+            probe,
+          ],
+          { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        )
+        return { ok: true, output: '' }
+      } catch (error) {
+        const out = `${String(error.stdout ?? '')}\n${String(error.stderr ?? '')}`
+        return { ok: false, output: out }
+      }
+    }
+    const es2022 = runTsc('es2022')
+    ok(es2022.ok, `emitted .d.ts must compile cleanly with --lib es2022:\n${es2022.output}`)
+
+    // Under --lib es2021 (below the declared floor), ES2021 Error lacks `cause?: unknown`, so MutableErrorRecord is
+    // structurally identical to ES2021 Error and is refused — pinning why `lib: es2022` is required.
+    const es2021 = runTsc('es2021')
+    ok(!es2021.ok, 'emitted .d.ts must reject MutableErrorRecord under --lib es2021 (below es2022 floor)')
+    ok(
+      es2021.output.includes('data holds an Error, which is not plain data'),
+      `expected ES2021 Error-shape refusal under --lib es2021, got:\n${es2021.output}`,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

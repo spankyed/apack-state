@@ -560,4 +560,230 @@ export const data: readonly Case[] = [
       ok(Object.isFrozen(kernel.snapshot(b.config)), 'and a snapshot is frozen as each state in it is')
     },
   },
+
+  // holds: data.checked-once
+  {
+    name: 'a value is read for plainness once on entry, not re-read once frozen by the kernel, and a post-accept throwing Proxy rolls back the handler with a defect',
+    run: (kernel) => {
+      const counted = (target: Record<string, unknown>) => {
+        const counts = { getPrototypeOf: 0, ownKeys: 0, getOwnPropertyDescriptor: 0 }
+        const proxy = new Proxy(target, {
+          getPrototypeOf(t) {
+            counts.getPrototypeOf += 1
+            return Reflect.getPrototypeOf(t)
+          },
+          ownKeys(t) {
+            counts.ownKeys += 1
+            return Reflect.ownKeys(t)
+          },
+          getOwnPropertyDescriptor(t, k) {
+            counts.getOwnPropertyDescriptor += 1
+            return Reflect.getOwnPropertyDescriptor(t, k)
+          },
+        })
+        return { proxy, counts }
+      }
+      // Single-key plain object { a: 1 }:
+      // - Kernel freeze (Pass 1: proto 1, ownKeys 1, desc 1; Pass 2: proto 1 + Object.freeze internal ownKeys 1/desc 1 +
+      //   post-freeze proto 1 + ownKeys 1 + desc 1) -> exact { 3, 3, 3 }, identical in both reference and core.
+      // - contract.define() walks and freezes definition data once before any kernel runs -> { 4, 5, 5 }, and start adds 0.
+      const EXPECTED_DEFINE = { getPrototypeOf: 4, ownKeys: 5, getOwnPropertyDescriptor: 5 }
+      const EXPECTED_ONCE = { getPrototypeOf: 3, ownKeys: 3, getOwnPropertyDescriptor: 3 }
+
+      const cDefine = counted({ a: 1 })
+      const cGiven = counted({ a: 1 })
+      const cEvent = counted({ a: 1 })
+      const cAsk = counted({ a: 1 })
+      const cAskNested = counted({ a: 1 })
+      const cChange = counted({ a: 1 })
+      const cAnswer = counted({ a: 1 })
+      const cWorkOk = counted({ a: 1 })
+      const cWorkErr = counted({ a: 1 })
+      const cProgress = counted({ a: 1 })
+      const cRefusal = counted({ a: 1 })
+
+      const state = define({
+        data: { init: cDefine.proxy, g: given, kept: null, n: 0 },
+        on: {
+          KEEP: (event) => ({ data: { kept: valueOf(event), n: 1 } }),
+          CHANGE: () => ({ data: { kept: cChange.proxy, n: 2 } }),
+          READ_TRAP: (_event, { data }) => {
+            const v = (data['kept'] as { readonly x: number }).x
+            return { data: { n: v + 100 } }
+          },
+        },
+        answers: {
+          ECHO: (args) => answered((args as { readonly v: unknown }).v),
+          ECHO_WRAPPED: (args) => answered({ wrapped: (args as { readonly v: unknown }).v }),
+          FRESH_ANS: () => answered({ wrapped: cAnswer.proxy }),
+          REFUSE: (_args, { refuse }) => refuse('declined', 'no', { payload: cRefusal.proxy }),
+          WORK: {
+            work: () => 1,
+            done: (outcome) => answered({ wrapped: outcome.ok ? outcome.value : outcome.failure }),
+          },
+        },
+        run: {
+          work: () => 1,
+          progress: (u) => ({ data: { kept: u } }),
+          done: () => ({ data: { n: 3 } }),
+        },
+      })
+      equal(cDefine.counts, EXPECTED_DEFINE, 'define reads data once with exact trap counts')
+
+      const b = bench(kernel)
+      const started = b.start('s', state, { g: cGiven.proxy })
+      equal(of(started, 'defect'), [], 'start accepted counted given')
+      equal(cDefine.counts, EXPECTED_DEFINE, 'start does not re-read definition data')
+      equal(cGiven.counts, EXPECTED_ONCE, 'start reads given once with exact trap counts')
+      const runWork = only(started, 'launch').work
+
+      // Event -> change keeping the exact same value: zero additional trap calls on change or on a second event
+      const keepOut = b.event('s', carrying('KEEP', cEvent.proxy))
+      equal(of(keepOut, 'defect'), [], 'event + change keeping same value accepted')
+      equal(cEvent.counts, EXPECTED_ONCE, 'event + change keeping same frozen value reads traps only once')
+      const reenterOut = b.event('s', carrying('KEEP', cEvent.proxy))
+      equal(of(reenterOut, 'defect'), [], 're-entering already-frozen value in second event accepted')
+      equal(cEvent.counts, EXPECTED_ONCE, 're-entering already-frozen value calls zero traps')
+
+      // Ask args -> answer returning the exact same value:
+      // - Top-level answer runs `isRefusal(told)` (`instanceof Error`) on the top answer object, adding 3 prototype
+      //   checks identically in both kernels and 0 ownKeys/getOwnPropertyDescriptor calls.
+      // - Wrapped inside an answer object, the already-frozen value incurs 0 additional calls on all 3 traps.
+      const echoOut = b.ask('s', 'ECHO', 'a1', { v: cAsk.proxy })
+      equal(of(echoOut, 'defect'), [], 'ask + top-level answer returning same value accepted')
+      equal(
+        cAsk.counts,
+        { getPrototypeOf: 6, ownKeys: 3, getOwnPropertyDescriptor: 3 },
+        'ask args + top-level answer returning same frozen value has exact identical trap counts in both kernels',
+      )
+      const echoWrappedOut = b.ask('s', 'ECHO_WRAPPED', 'a1w', { v: cAskNested.proxy })
+      equal(of(echoWrappedOut, 'defect'), [], 'ask + wrapped answer returning same value accepted')
+      equal(
+        cAskNested.counts,
+        EXPECTED_ONCE,
+        'ask args + wrapped answer returning same frozen value calls zero extra traps',
+      )
+
+      // Fresh change, answer, refusal, progress, work result, work error each read once
+      equal(of(b.event('s', 'CHANGE'), 'defect'), [], 'fresh change accepted')
+      equal(cChange.counts, EXPECTED_ONCE, 'fresh change reads traps once')
+
+      equal(of(b.ask('s', 'FRESH_ANS', 'a2'), 'defect'), [], 'fresh answer accepted')
+      equal(cAnswer.counts, EXPECTED_ONCE, 'fresh answer reads traps once')
+
+      equal(of(b.ask('s', 'REFUSE', 'a3'), 'defect'), [], 'refusal carrying counted payload accepted')
+      equal(cRefusal.counts, EXPECTED_ONCE, 'refusal payload reads traps once')
+
+      equal(
+        of(b.step({ kind: 'progress', work: runWork, updates: [cProgress.proxy] }), 'defect'),
+        [],
+        'progress carrying counted value accepted',
+      )
+      equal(cProgress.counts, EXPECTED_ONCE, 'progress update reads traps once')
+
+      const wOk = only(b.ask('s', 'WORK', 'a4'), 'launch').work
+      equal(of(b.settle(wOk, { ok: true, value: cWorkOk.proxy }), 'defect'), [], 'work result accepted')
+      equal(cWorkOk.counts, EXPECTED_ONCE, 'work result reads traps once')
+
+      const wErr = only(b.ask('s', 'WORK', 'a5'), 'launch').work
+      equal(
+        of(b.settle(wErr, { ok: false, failure: { kind: 'failed', message: 'm', error: cWorkErr.proxy } }), 'defect'),
+        [],
+        'work error accepted',
+      )
+      equal(cWorkErr.counts, EXPECTED_ONCE, 'work error reads traps once')
+
+      // Honest until accepted and frozen, then throws when a handler later reads it: rolled back with a defect
+      let armed = false
+      const delayedTrap = new Proxy(
+        { x: 7 },
+        {
+          get(t, k, r) {
+            if (armed && k === 'x') throw new Error('post-accept trap')
+            return Reflect.get(t, k, r)
+          },
+        },
+      )
+      equal(of(b.event('s', carrying('KEEP', delayedTrap)), 'defect'), [], 'accepted before armed')
+      armed = true
+      const readOut = b.event('s', 'READ_TRAP')
+      const defects = of(readOut, 'defect')
+      equal(defects.length, 1, 'post-accept throwing Proxy produces one defect when read by a handler')
+      ok(defects[0]?.message.includes('post-accept trap'), 'defect names the thrown error')
+      equal(b.read('s')?.data['n'], 1, 'handler was rolled back and kept prior state')
+    },
+  },
+
+  // holds: data.plain-values
+  {
+    name: 'a handler, prepare, or done that throws a revoked Proxy or throwing-getPrototypeOf Proxy is a defect and never throws out of step',
+    run: (kernel) => {
+      const makeRevoked = () => {
+        const { proxy, revoke } = Proxy.revocable({}, {})
+        revoke()
+        return proxy
+      }
+      const makeThrowingProto = () =>
+        new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('proto trap threw')
+            },
+          },
+        )
+      const makeHostile = (which: string) => (which === 'revoked' ? makeRevoked() : makeThrowingProto())
+
+      const state = define({
+        data: { n: 0 },
+        on: {
+          THROW: (event) => {
+            throw makeHostile(String(valueOf(event)))
+          },
+        },
+        answers: {
+          PREP_THROW: {
+            prepare: (args) => {
+              throw makeHostile(String(args))
+            },
+            work: () => 1,
+            done: () => answered(1),
+          },
+          DONE_THROW: {
+            prepare: (args) => prepared(args),
+            work: () => 1,
+            done: (_outcome, { args }) => {
+              throw makeHostile(String(args))
+            },
+          },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+
+      for (const which of ['revoked', 'throwing-proto']) {
+        const evOut = b.event('s', carrying('THROW', which))
+        equal(of(evOut, 'defect').length, 1, `on handler throwing ${which} Proxy produces a defect without throwing`)
+        equal(b.read('s')?.data['n'], 0, `on handler throwing ${which} Proxy leaves state unchanged`)
+
+        const prepOut = b.ask('s', 'PREP_THROW', `p-${which}`, which)
+        equal(of(prepOut, 'defect').length, 1, `prepare throwing ${which} Proxy produces a defect without throwing`)
+        const [prepOutcome] = answersTo(prepOut, `p-${which}`)
+        ok(
+          prepOutcome !== undefined && !prepOutcome.ok && prepOutcome.failure.kind === 'failed',
+          `prepare ${which} fails ask`,
+        )
+
+        const launchOut = b.ask('s', 'DONE_THROW', `d-${which}`, which)
+        const w = only(launchOut, 'launch').work
+        const doneOut = b.settle(w, { ok: true, value: 1 })
+        equal(of(doneOut, 'defect').length, 1, `done throwing ${which} Proxy produces a defect without throwing`)
+        const [doneOutcome] = answersTo(doneOut, `d-${which}`)
+        ok(
+          doneOutcome !== undefined && !doneOutcome.ok && doneOutcome.failure.kind === 'failed',
+          `done ${which} fails ask`,
+        )
+      }
+    },
+  },
 ]

@@ -129,6 +129,28 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
         equal(f.error.cause.name, 'Thrown')
       },
     ],
+    [
+      'lying Proxy hiding a non-plain Map on first ownKeys call',
+      () => {
+        let lied = false
+        throw new Proxy(
+          { a: 1, hid: new Map() },
+          {
+            ownKeys(t) {
+              if (!lied) {
+                lied = true
+                return ['a']
+              }
+              return Reflect.ownKeys(t)
+            },
+          },
+        )
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(f.error, { a: 1 })
+      },
+    ],
   ]
   for (const [label, fn, check] of cases) {
     thrower = fn

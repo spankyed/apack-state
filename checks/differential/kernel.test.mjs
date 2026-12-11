@@ -945,6 +945,8 @@ class Box {}
 const OPAQUE = [new Map([['k', 1]]), new Date(0), new Box(), new Set([1]), new Uint8Array([1]), () => 1]
 /** The values made that are not one value. A kernel takes none, and leaves each as it was: none is ever frozen. */
 let unsound = []
+/** Counts of plainness/liar spoiling shapes drawn across the random differential run. */
+const drawnCounts = { nonPlain: 0, lieProto: 0, lieOwnKeys: 0, lieDesc: 0 }
 /** A plain value that reads a key through a getter, at its top or below it: not one value, and taken nowhere. */
 const reads = (deep) => {
   const top = Object.defineProperty({ first: 1 }, 'second', { get: () => 2, enumerable: !deep })
@@ -979,21 +981,49 @@ const lieProtoOnce = () => {
     },
   })
 }
-/** A non-plain value or cycle drawn for random input spoiling (plain wrappers tracked in `unsound`). */
-const drawNonPlain = (rng) => {
+/** A Proxy that hides a non-plain key on its first ownKeys trap and reveals it on the second. */
+const lieOwnKeysOnce = () => {
+  let lied = false
+  return new Proxy(
+    { ok: 1, hidden: new Map([['k', 1]]) },
+    {
+      ownKeys: (target) => {
+        if (!lied) {
+          lied = true
+          return ['ok']
+        }
+        return Reflect.ownKeys(target)
+      },
+    },
+  )
+}
+/** Draws a non-plain or cyclic spoiling factory from `rng` so each kernel gets its own fresh instance tracked in `unsound`. */
+const drawNonPlainFactory = (rng) => {
   const roll = rng.next()
   if (roll < 0.25) {
-    const cyc = makeCycle()
-    unsound.push(cyc)
-    return cyc
+    return () => {
+      const cyc = makeCycle()
+      unsound.push(cyc)
+      return cyc
+    }
   }
-  const inner = rng.pick([...OPAQUE, new WeakMap(), new Error('x'), Promise.resolve(1)])
-  if (rng.chance(0.5)) {
-    const wrap = { bad: [inner] }
-    unsound.push(wrap)
-    return wrap
+  const kind = rng.below(OPAQUE.length + 3)
+  const wrapIt = rng.chance(0.5)
+  const makeInner = () => {
+    if (kind < OPAQUE.length) return OPAQUE[kind]
+    if (kind === OPAQUE.length) return new WeakMap()
+    if (kind === OPAQUE.length + 1) return new Error('x')
+    return Promise.resolve(1)
   }
-  return inner
+  return () => {
+    const inner = makeInner()
+    if (wrapIt) {
+      const wrap = { bad: [inner] }
+      unsound.push(wrap)
+      return wrap
+    }
+    return inner
+  }
 }
 /** What is not one value, made where it is used: `how` is whether it lies, or else how deep its getter is. */
 const unsoundOf = (how) => (how === 'lies' ? liar() : reads(how))
@@ -1760,31 +1790,46 @@ const sequence = (seed, seen) => {
     unsound = []
     const odd = rng.next()
     const top = rng.chance(0.5)
-    // A value made to lie is used up by the first look at it, so each kernel is handed one of its own
+    // A value made to lie is used up by the first look at it, so each kernel is handed one of its own;
+    // non-liar spoiled values (`reads` / `drawNonPlainFactory`) also build fresh copies per kernel so `unsound`
+    // checks the exact objects passed to `ours.step` and `theirs.step`, not discarded pre-copy originals.
     let lies
+    let fresh
     let input = drawn
     if (odd < 0.012) {
-      input = spoil(drawn, top, reads(rng.chance(0.5)), rng.chance(0.25))
-    } else if (odd < 0.018) {
+      const deep = rng.chance(0.5)
       const onOrigin = rng.chance(0.25)
-      lies = () => spoil(drawn, top, liar(), onOrigin)
+      fresh = () => spoil(copy(drawn), top, reads(deep), onOrigin)
+    } else if (odd < 0.016) {
+      const onOrigin = rng.chance(0.25)
+      drawnCounts.lieDesc += 1
+      lies = () => spoil(copy(drawn), top, liar(), onOrigin)
+      input = lies()
+    } else if (odd < 0.02) {
+      const onOrigin = rng.chance(0.25)
+      const makeLieProto = rng.chance(0.5) ? lieProto : lieProtoOnce
+      drawnCounts.lieProto += 1
+      lies = () => spoil(copy(drawn), top, makeLieProto(), onOrigin)
       input = lies()
     } else if (odd < 0.024) {
       const onOrigin = rng.chance(0.25)
-      const makeLieProto = rng.chance(0.5) ? lieProto : lieProtoOnce
-      lies = () => spoil(drawn, top, makeLieProto(), onOrigin)
+      drawnCounts.lieOwnKeys += 1
+      lies = () => spoil(copy(drawn), top, lieOwnKeysOnce(), onOrigin)
       input = lies()
     } else if (odd < 0.036) {
-      input = spoil(drawn, top, drawNonPlain(rng), rng.chance(0.25))
+      const makeNonPlain = drawNonPlainFactory(rng)
+      const onOrigin = rng.chance(0.25)
+      drawnCounts.nonPlain += 1
+      fresh = () => spoil(copy(drawn), top, makeNonPlain(), onOrigin)
     } else if (odd < 0.044) {
       input = unreadable(rng, drawn)
     } else if (odd < 0.06) {
       input = malformed(rng, drawn)
     }
-    const where = `seed ${seed}, input ${index}: ${show(input)}`
     // holds: step.input-frozen
     // One copy for each kernel and one for a step taken again, all made before either kernel freezes its own
-    const [forOurs, forTheirs, forAgain] = [0, 1, 2].map(() => lies?.() ?? copy(input))
+    const [forOurs, forTheirs, forAgain] = [0, 1, 2].map(() => lies?.() ?? fresh?.() ?? copy(input))
+    const where = `seed ${seed}, input ${index}: ${show(forOurs)}`
     const [ours, theirs] = [
       [sides[1], forOurs],
       [sides[0], forTheirs],
@@ -1874,6 +1919,11 @@ test(`the kernel and the reference agree over ${SEQUENCES} sequences drawn from 
     )
   // A sequence that takes no step compares nothing: most inputs here must be steps
   ok(steps > SEQUENCES * (LENGTH / 3), `only ${steps} steps were taken in ${SEQUENCES * LENGTH} inputs`)
+  // Non-plain values and call-counting liars for every trap must actually be drawn across the sequences
+  ok(drawnCounts.nonPlain > 0, `expected non-plain draws > 0, got ${drawnCounts.nonPlain}`)
+  ok(drawnCounts.lieProto > 0, `expected getPrototypeOf liar draws > 0, got ${drawnCounts.lieProto}`)
+  ok(drawnCounts.lieOwnKeys > 0, `expected ownKeys liar draws > 0, got ${drawnCounts.lieOwnKeys}`)
+  ok(drawnCounts.lieDesc > 0, `expected getOwnPropertyDescriptor liar draws > 0, got ${drawnCounts.lieDesc}`)
 })
 
 // ---- Sequences written by hand, for what a seed rarely draws ----
@@ -2234,10 +2284,13 @@ test('reference and core refuse every non-plain kind and cycle identically with 
     ok(kinds(results[idx], 'defect').length === 1, `input ${idx} produced one defect on both kernels`)
   }
 
-  // Lying-prototype Proxies (always-lies and lies-once) get identical verdicts in reference and core at every entry point
+  // holds: data.checked-once
+  // Lying Proxies across all 3 traps (getPrototypeOf, ownKeys, getOwnPropertyDescriptor) get identical verdicts in reference and core at every entry point
   for (const [label, makeProxy] of [
     ['always-lies prototype Proxy', lieProto],
     ['lies-once prototype Proxy', lieProtoOnce],
+    ['lies-once ownKeys Proxy', lieOwnKeysOnce],
+    ['lies-once getOwnPropertyDescriptor Proxy', liar],
   ]) {
     let makeForHandler = makeProxy
     const proxyDef = define({
@@ -2291,11 +2344,12 @@ test('reference and core refuse every non-plain kind and cycle identically with 
       ['progress', () => ({ kind: 'progress', work: runWork, updates: [makeProxy()] })],
       ['raise', () => ({ kind: 'event', to: 's', event: { type: 'RAISE' } })],
     ]
+    const refusedMsg = /is not plain data|reads .* through a getter/
     for (const [tag, makeInput] of cases) {
       const out = stepBoth(tag, makeInput)
       ok(
-        kinds(out, 'defect').length === 1 && kinds(out, 'defect')[0].message.includes('is not plain data'),
-        `${label} / ${tag}: refused with plain-data defect`,
+        kinds(out, 'defect').length === 1 && refusedMsg.test(kinds(out, 'defect')[0].message),
+        `${label} / ${tag}: refused with plain-data/getter defect`,
       )
     }
     const w1 = launched(stepBoth('launch w1', () => ({ kind: 'ask', to: 's', name: 'WORK', from: 'w1', args: {} })))
@@ -2305,8 +2359,8 @@ test('reference and core refuse every non-plain kind and cycle identically with 
       outcome: { ok: true, value: makeProxy() },
     }))
     ok(
-      kinds(w1Out, 'defect').length === 1 && kinds(w1Out, 'defect')[0].message.includes('is not plain data'),
-      `${label} / work result: refused with plain-data defect`,
+      kinds(w1Out, 'defect').length === 1 && refusedMsg.test(kinds(w1Out, 'defect')[0].message),
+      `${label} / work result: refused with plain-data/getter defect`,
     )
     const w2 = launched(stepBoth('launch w2', () => ({ kind: 'ask', to: 's', name: 'WORK', from: 'w2', args: {} })))
     const w2Out = stepBoth('work error', () => ({
@@ -2315,8 +2369,8 @@ test('reference and core refuse every non-plain kind and cycle identically with 
       outcome: { ok: false, failure: { kind: 'failed', message: 'err', error: makeProxy() } },
     }))
     ok(
-      kinds(w2Out, 'defect').length === 1 && kinds(w2Out, 'defect')[0].message.includes('is not plain data'),
-      `${label} / work error: refused with plain-data defect`,
+      kinds(w2Out, 'defect').length === 1 && refusedMsg.test(kinds(w2Out, 'defect')[0].message),
+      `${label} / work error: refused with plain-data/getter defect`,
     )
     deepStrictEqual(core.read(sides[1].config, 's')?.data.n, 0, `${label}: state data was never mutated`)
   }
