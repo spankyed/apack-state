@@ -837,7 +837,25 @@ test('checkStore Case 7 passes an epoch-compare store that only suspects tail lo
   )
 })
 
-test('checkStore has a firing lying store for every kit assertion in Cases 1, 3, 4, 6, and 7', async () => {
+test('checkStore has a firing lying store for every store-contract assertion in Cases 1 through 7', async () => {
+  // Case 1: committed() changes on read without a step (before first write)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          let reads = 0
+          return {
+            store: { ...s.store, committed: () => s.store.committed() + ++reads },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /committed\(\) changed without a step/,
+  )
+
   // Case 1: committed() never advances after a writing step
   await rejects(
     () =>
@@ -853,6 +871,143 @@ test('checkStore has a firing lying store for every kit assertion in Cases 1, 3,
         },
       }),
     /committed\(\) did not advance after a writing step \(0 -> 0\)/,
+  )
+
+  // Case 1: second committed() read after a write changes without a step
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          let afterWrite = 0
+          return {
+            store: {
+              ...s.store,
+              committed: () => (s.store.committed() > 0 ? s.store.committed() + ++afterWrite : 0),
+            },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /second committed\(\) read changed without a step/,
+  )
+
+  // Case 1: committed() goes back after a read-only step
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          let steps = 0
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                steps += 1
+                return s.store.step(run)
+              },
+              committed: () => (steps >= 3 ? 0 : s.store.committed()),
+            },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /committed\(\) went back after read-only step \(1 -> 0\)/,
+  )
+
+  // Case 1: committed row k1 does not match written value
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: s.store,
+            put: (k) => s.store.put(k, 'wrong'),
+            get: s.store.get,
+          }
+        },
+      }),
+    /expected row k1 to equal 'a', got wrong/,
+  )
+
+  // Case 2: nested handler failure rolls back outer transaction (wipes handler 1 row 'kept')
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          let rows = new Map()
+          let commit = 0
+          return {
+            store: {
+              watermark: false,
+              step: (run) => {
+                const before = new Map(rows)
+                run((inner) => {
+                  try {
+                    return inner()
+                  } catch (error) {
+                    rows = new Map(before)
+                    throw error
+                  }
+                })
+                commit += 1
+                return { kind: 'committed', commit }
+              },
+              committed: () => commit,
+              durable: () => commit,
+              watch: () => () => {},
+            },
+            put: (k, v) => void rows.set(k, v),
+            get: (k) => rows.get(k),
+          }
+        },
+      }),
+    /expected handler 1 row 'kept' === 1, got undefined/,
+  )
+
+  // Case 3: host startup read of observedStore.durable() sees a regression below initial durable()
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let case3DurableReads = 0
+          let inCase3 = false
+          return {
+            store: {
+              ...s.store,
+              committed: () => s.store.committed() + 1,
+              durable: () => {
+                if (!inCase3) {
+                  inCase3 = true
+                  case3DurableReads = 1
+                  return 1
+                }
+                case3DurableReads += 1
+                // Second read happens inside host() startup via observedStore.durable()
+                if (case3DurableReads === 2) return 0
+                return s.store.durable() + 1
+              },
+              watch: (t) =>
+                s.store.watch({
+                  durable: (upTo) => t.durable(upTo + 1),
+                  lost: (d, why) => t.lost(d, why),
+                }),
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+          }
+        },
+      }),
+    /store\.durable\(\) went back from 1 to 0$/,
   )
 
   // Case 3: store.durable() exceeds store.committed()
@@ -935,6 +1090,73 @@ test('checkStore has a firing lying store for every kit assertion in Cases 1, 3,
         },
       }),
     /peer output PUT\(1\) left while row r1 was undefined/,
+  )
+
+  // Case 5: synced row k1 lost on crash
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let wiped = false
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: (k) => (wiped ? undefined : s.store.get(k)),
+            sync: () => s.store.sync(),
+            crash: () => {
+              const rec = s.store.crash()
+              wiped = true
+              return rec.durable
+            },
+          }
+        },
+      }),
+    /synced row k1 did not survive crash \(got undefined\)/,
+  )
+
+  // Case 5: row k2 survived crash despite recovered durable < commit2
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            // Reports recovered durable 1 without discarding k2
+            crash: () => 1,
+          }
+        },
+      }),
+    /row k2 survived crash despite recovered durable \(1\) < commit2 \(2\)/,
+  )
+
+  // Case 6: mid-step crash wipes previously synced base row
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let wipedBase = false
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: (k) => (wipedBase && k === 'base' ? undefined : s.store.get(k)),
+            sync: () => s.store.sync(),
+            crashBetweenHandlers: () => {
+              s.store.failNext({ kind: 'crash-between-handlers', after: 1 })
+              wipedBase = true
+            },
+          }
+        },
+      }),
+    /expected base row === 1 after mid-step crash, got undefined/,
   )
 
   // Case 6: crashed multi-handler step emits outputs and advances reader when store fails to abort
