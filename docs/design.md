@@ -545,11 +545,11 @@ Settled in it, each a claim in [claims.md](claims.md):
   address, a root nor a peer fails the handler.
 - **The log says where each handler's input came from.** An entry names, by its place, the entry of the handler that
   raised, told or reported what it handled in the same step (`cause`). An event or an ask may be given an `origin`,
-  which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: a
-  plain object or array frozen through with the input, and any other value as it was given, never read. What
-  handles work's result or a timer's expiry says the step the work was launched or the timer set in (`since`). And a
-  step's log lists what the step sent and answered, in the order of its outputs, with no payload (`sent`). Progress
-  handed to an asker is no step, so no step's log lists it.
+  which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: plain
+  data frozen through with the input (a non-plain or cyclic `origin` is refused with the input). What handles work's
+  result or a timer's expiry says the step the work was launched or the timer set in (`since`). And a step's log lists
+  what the step sent and answered, in the order of its outputs, with no payload (`sent`). Progress handed to an asker
+  is no step, so no step's log lists it.
 
 Reconciling, in the contract and the reference:
 
@@ -652,17 +652,13 @@ contract's definition back, having checked it. The shape says the fields of each
   in. A list further in than a field keeps the type it was declared with, as legacy's did, and is frozen when it
   runs. Wherever a value is handed on, as a change, an event, an ask, a view's args, an answer, progress or what a
   state is started with, the door takes what was read as it is, so nothing read needs a copy to be passed along.
-- **`Read` types as frozen only what a kernel freezes**, a plain object or an array. What a kernel leaves alone
-  keeps its own type: a `Map`, a `Set`, a `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, a promise and an `Error`,
-  which `door/read.ts` names (a map by the set, since the compiler takes a read-only map as a read-only set of its
-  entries), and two kinds told apart because a table of their fields is not assignable to them: a function, which a
-  table cannot call, and an instance of a class with private members. A field declared `unknown` or `any` is read as
-  declared: neither is taken to be an object, since one may hold `null`. Two cases the compiler cannot tell apart,
-  since its types are structural: an instance of a class whose members are all public has the type of a table of
-  them, so `Read` types its fields as frozen though the kernel leaves it alone, and it is still taken wherever the
-  class is; and a plain object whose type has every member of one of the kinds above, an `Error`'s `name` and
-  `message` for one, is typed as that kind and left writable in its type though the kernel freezes it. Legacy's
-  `Read` mapped every object, and lost a class's private members.
+- **What the kernel keeps is plain data, so `Read` types plain objects and arrays as frozen.** A `Map`, a `Set`, a
+  `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, bytes, a `Promise`, an `Error`, a function, an instance of a class,
+  and a cycle are refused at run time naming the path; the door's types refuse non-plain kinds where declared (and
+  `Error` only where declared as `Error`, since plain records may carry `name`, `message`, and `stack`). A field
+  declared `unknown` or `any` is read as declared: neither is taken to be an object, since one may hold `null`. An
+  instance of a class whose members are all public has the structural type of a table of them, so the compiler cannot
+  tell it from a plain object; the kernel refuses it at run time.
 - **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
   `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
   local, so none is called as a method of the table it was declared in. So is what a step gives as it runs: what
@@ -841,15 +837,14 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each
-  sharing every part the edit did not touch with the value it had. What is not plain, a class instance, a map, a
-  date, is held as the very value. The copy and the comparison walk a list and never the stack. An edit that gives
-  something back, a promise included, or removes a field, fails its handler. In a move, what the edit made of a
-  field of a state the move leaves is gone with that state. A draft's fields are typed writable at every depth,
-  maps, sets and dates whole, so a list that was read, which is not, is not assigned into one; a change given as
-  fields takes it, as `Givable` says, so the two forms sit side by side. An object that was read is assigned, since
-  a read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the
-  handler, and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it
-  cannot write, and a load that asks is given the fields its `from` names, as every other load is.
+  sharing every part the edit did not touch with the value it had. The copy and the comparison walk a list and never
+  the stack. An edit that gives something back, a promise included, or removes a field, fails its handler. In a move,
+  what the edit made of a field of a state the move leaves is gone with that state. A draft's fields are typed
+  writable at every depth, so a list that was read, which is not, is not assigned into one; a change given as fields
+  takes it, as `Givable` says, so the two forms sit side by side. An object that was read is assigned, since a
+  read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the handler,
+  and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it cannot write,
+  and a load that asks is given the fields its `from` names, as every other load is.
 - **An `effect` is a hold**: one named `@apackdev/state/effect` on its state, which a definition may not declare
   itself. It runs after the step that enters the state, with the data the state was entered with, `raise`, which is
   the hold's `report`, `tell` and `report`, a signal of its own, and `onExit(fn)` and `defer(fn)`, which gives a way

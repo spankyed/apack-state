@@ -327,7 +327,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.plain-values',
-    says: 'A value kept by a kernel is plain data with no cycle: null, undefined, booleans, numbers, text, plain arrays and plain objects (including null-prototype objects). A Map, a Set, a Date, bytes, an Error, a function, an instance of a class or a cycle is refused at any depth in state data, events, ask arguments, answers and work results, naming the path and leaving the step unkept (and a definition holding one in its data is not defined). A plain value reached twice without holding itself is kept as the same frozen object. The door’s types refuse non-plain kinds where declared, and the host normalises whatever work threw into plain data before the kernel sees it.',
+    says: 'A value kept by a kernel is plain data with no cycle: null, undefined, booleans, numbers, text, plain arrays and plain objects (including null-prototype objects). A Map, a Set, a Date, bytes, an Error, a function, an instance of a class or a cycle is refused at any depth in state data, events, ask arguments, answers and work results, naming the path and leaving the step unkept (and a definition holding one in its data is not defined). A plain value reached twice without holding itself is kept as the same frozen object. The door’s types refuse non-plain kinds where declared (an Error is refused at run time, and by the types only where declared as Error), and the host normalises whatever work threw into plain data before the kernel sees it.',
     from: 'held-at-the-edge RFC §5.3, decisions 3 and 4',
     needs: { ...BEHAVIOUR, ...TYPES, ...PACKAGE },
   },

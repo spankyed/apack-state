@@ -9,7 +9,7 @@ It was written from the contract, the design, the claims, the cases and the refe
 | `index.ts` | The configuration, the step, and the five functions of a kernel |
 | `definition.ts` | A definition, checked whole and read into the tables a step looks names up in |
 | `gate.ts` | The gate: the steps that committed, let go as the store says how far it is durable |
-| `value.ts` | What is plain and so read and frozen, what is opaque and left alone, and what is not one value |
+| `value.ts` | What is plain and so read and frozen, and what is refused (non-plain values, cycles, and getters) |
 | `map.ts` | The map every index is: a hash trie that shares what it does not change |
 
 ## What each structure costs
@@ -108,9 +108,9 @@ that changes no field a declaration is asked from, and enters no state, reconcil
 - **What is due again goes on a stack.** What was kept is handled before anything queued, so it is pushed where the
   next item is taken from, and nothing queued is moved to make room.
 - **A value is walked without the stack.** Reading a value through and freezing it keep what is still to walk on a
-  list, in the order a walk into each field as it met it would take, so how deep a value goes is no limit on it.
-  Comparing what a declaration was given does the same, and meets each pair of objects once, so two values that
-  hold themselves are compared to an end.
+  list, in the order a walk into each field as it met it would take, so how deep a value goes is no limit on it, and
+  cycles are refused on the way. Comparing what a declaration was given does the same, and meets each pair of objects
+  once, so shared plain subgraphs are compared without re-walking them.
 - **What comes in is frozen once, where it comes in.** What a step is handed, and the data a handler hands back, is
   walked and frozen through there, whether or not its top is frozen and whether or not the change is made. A
   definition was frozen when it was defined. So a move, which only puts such values in their places, walks nothing.

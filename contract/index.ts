@@ -16,11 +16,11 @@ export type Time = number
  */
 export type AnyEvent = { readonly type: string }
 /**
- * A state's fields. A kernel reads into and freezes plain objects and arrays, through every own key. Any other
- * value, a class instance, a `Map`, a date, bytes, an error, is opaque to it: never frozen and never read, and
- * whoever hands it over keeps it unchanged. The same holds for what an input carries. A plain object that reads a
- * field through a getter is not one value: `define` throws for it, a change that holds it is refused, and an input
- * that holds it is not taken, as a defect.
+ * A state's fields. A kernel keeps only plain data with no cycle: null, undefined, booleans, numbers, text, plain
+ * arrays, and plain objects (`Object.prototype` or `Object.create(null)`), read and frozen through every own key.
+ * Any non-plain value (a class instance, `Map`, `Set`, `Date`, `RegExp`, bytes, `Error`, `Promise`, function), any
+ * cycle, or any plain object that reads a field through a getter is refused naming the path: `define` throws for it,
+ * a change or answer that holds it is refused with nothing kept, and an input that holds it is not taken, as a defect.
  */
 export type Data = Readonly<Record<string, unknown>>
 
@@ -628,6 +628,30 @@ const pathOf = (
   return out
 }
 
+const safeCheckPlain = (
+  value: object,
+  what: string,
+  open?: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[],
+): void => {
+  let ok: boolean
+  try {
+    ok = isPlain(value)
+  } catch {
+    throw new TypeError(
+      `${open !== undefined ? `${what} at ${pathOf(open)}` : what} is not plain data (non-plain object)`,
+    )
+  }
+  if (!ok) {
+    let kind = 'non-plain object'
+    try {
+      kind = kindOf(value)
+    } catch {
+      // Proxy prototype trap threw
+    }
+    throw new TypeError(`${open !== undefined ? `${what} at ${pathOf(open)}` : what} is not plain data (${kind})`)
+  }
+}
+
 /**
  * Checks iteratively that a definition's `data` table holds only plain data with no getters and no cycles. Shared
  * acyclic references are allowed, and `given` (a symbol) is allowed as a required-field mark.
@@ -635,7 +659,7 @@ const pathOf = (
 const checkPlainData = (value: unknown, what: string): void => {
   if (typeof value === 'function') throw new TypeError(`${what} is not plain data (function)`)
   if (typeof value !== 'object' || value === null) return
-  if (!isPlain(value)) throw new TypeError(`${what} is not plain data (${kindOf(value)})`)
+  safeCheckPlain(value, what)
   const seen = new Set<object>([value])
   const onStack = new Set<object>([value])
   const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
@@ -658,7 +682,7 @@ const checkPlainData = (value: unknown, what: string): void => {
     if (typeof inner !== 'object' || inner === null) continue
     if (onStack.has(inner)) throw new TypeError(`${what} at ${pathOf(open)} holds itself, so it is not plain data`)
     if (seen.has(inner)) continue
-    if (!isPlain(inner)) throw new TypeError(`${what} at ${pathOf(open)} is not plain data (${kindOf(inner)})`)
+    safeCheckPlain(inner, what, open)
     seen.add(inner)
     onStack.add(inner)
     open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
@@ -702,7 +726,13 @@ const TABLES = ['data', 'on', 'internal', 'invariants', 'write', 'run', ...NESTE
  */
 const settle = (value: unknown, what: string): void => {
   if (typeof value !== 'object' || value === null) return
-  if (!isPlain(value)) throw new TypeError(`${what} is not a plain object, so it could change after it was defined`)
+  let ok: boolean
+  try {
+    ok = isPlain(value)
+  } catch {
+    ok = false
+  }
+  if (!ok) throw new TypeError(`${what} is not a plain object, so it could change after it was defined`)
   for (const key of Reflect.ownKeys(value)) {
     const held = Object.getOwnPropertyDescriptor(value, key)
     if (held !== undefined && !('value' in held))
@@ -826,8 +856,8 @@ export type Input = {
     /** The rows of a view a `follow` named. */
     | { readonly kind: 'view'; readonly follow: number; readonly rows: unknown }
     /**
-     * `origin` is where it came from, which the runtime gives, copied to what handles it in the log. A plain object or
-     * array is frozen through with the input, and any other value is carried as it was given and never read.
+     * `origin` is where it came from, which the runtime gives, copied to what handles it in the log. It must be plain
+     * data with no cycle and is frozen through with the input; a non-plain or cyclic `origin` is refused with the input.
      */
     | { readonly kind: 'event'; readonly to: string; readonly event: AnyEvent; readonly origin?: unknown }
     | {

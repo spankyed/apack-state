@@ -296,11 +296,11 @@ const isPlainAcyclic = (value: unknown): boolean => {
   }
 }
 
-/** Realm-independent check for an `Error` or `Error` subclass, without invoking getters. */
+/** Realm-independent check for an `Error` or `Error` subclass, without invoking getters or throwing on proxies. */
 const isErrorLike = (value: unknown): value is Error => {
-  if (value instanceof Error) return true
   if (typeof value !== 'object' || value === null) return false
   try {
+    if (value instanceof Error) return true
     let proto: unknown = Object.getPrototypeOf(value)
     while (typeof proto === 'object' && proto !== null) {
       const name = Object.getOwnPropertyDescriptor(proto, 'name')

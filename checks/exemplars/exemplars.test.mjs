@@ -72,3 +72,69 @@ test('the host the exemplars run on refuses a root that is no text, and asks a p
     'a root that is no text fails the work that asked it, which ends, and a peer is asked before a root',
   )
 })
+
+test('the host the exemplars run on normalises non-plain, cyclic, and hostile thrown work values without a defect', async () => {
+  const h = host(reference)
+  let thrower = () => {
+    throw { bad: new Map() }
+  }
+  h.start(
+    'w',
+    state()({
+      data: { last: null },
+      calls: (call) => ({
+        run: call.single({
+          work: async () => thrower(),
+          done: (outcome) => ({ data: { last: outcome.ok ? null : outcome.failure } }),
+        }),
+      }),
+      on: { GO: (_e, { call }) => void call('run') },
+    }),
+  )
+  const cases = [
+    [
+      'plain object holding Map',
+      () => {
+        throw { bad: new Map() }
+      },
+      (f) => equal(f.error.name, 'Thrown'),
+    ],
+    [
+      'cyclic plain object',
+      () => {
+        const c = { a: 1 }
+        c.self = c
+        throw c
+      },
+      (f) => equal(f.error.name, 'Thrown'),
+    ],
+    [
+      'revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {})
+        revoke()
+        throw proxy
+      },
+      (f) => equal(f.error.name, 'Thrown'),
+    ],
+    [
+      'Error with code and non-plain cause',
+      () => {
+        throw Object.assign(new Error('boom', { cause: new Map() }), { code: 'E_EX' })
+      },
+      (f) => {
+        equal(f.error.name, 'Error')
+        equal(f.error.message, 'boom')
+        equal(f.error.code, 'E_EX')
+        equal(f.error.cause.name, 'Thrown')
+      },
+    ],
+  ]
+  for (const [label, fn, check] of cases) {
+    thrower = fn
+    h.send('w', { type: 'GO' })
+    await h.settled()
+    equal(h.defects(), [], `${label}: zero defects`)
+    check(h.read('w')?.data.last)
+  }
+})

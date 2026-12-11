@@ -354,6 +354,57 @@ export const plainOnly = [
   state<{}, never, { CHECK: { args: {}; answer: Error } }>()({
     answers: { CHECK: () => new Error('no') },
   }),
+  // Strict Error identity: Error and Error | null are refused, while plain records with name/message/stack compile
+  state<{ data: { failure: Error | null } }>()({
+    // @ts-expect-error Error | null is refused in data
+    data: { failure: null },
+  }),
+  // Deeply nested non-plain (> 5 levels deep) is still refused without a fixed depth cap
+  state<{ data: { a: { b: { c: { d: { e: { f: { g: { h: Map<string, number> } } } } } } } } }>()({
+    // @ts-expect-error Map 8 levels deep is refused in data
+    data: { a: { b: { c: { d: { e: { f: { g: { h: new Map() } } } } } } } },
+  }),
+]
+
+// Plain records that structurally resemble Error (name, message, stack?) are NOT refused by the types;
+// only fields explicitly declared as Error are refused at the type level, while real Error instances are refused at run time
+interface Contact {
+  id: string
+  name: string
+  email: string
+  message: string
+}
+type NamedMessage = { name: string; message: string }
+type MutableErrorRecord = { name: string; message: string; stack?: string }
+type NormalizedWorkError = {
+  readonly name: string
+  readonly message: string
+  readonly stack?: string
+  readonly code?: string | number
+  readonly cause?: unknown
+}
+type PlainTree = { readonly value: number; readonly children: readonly PlainTree[] }
+type PlainJson = null | boolean | number | string | readonly PlainJson[] | { readonly [k: string]: PlainJson }
+
+// holds: data.plain-values
+export const plainErrorLikeAndRecursive = [
+  state<{ data: { contacts: Contact[] } }>()({ data: { contacts: [] } }),
+  state<{ data: { note: NamedMessage } }, { type: 'LOG'; note: NamedMessage }>()({
+    data: { note: { name: 'a', message: 'b' } },
+  }),
+  state<{ data: { err: MutableErrorRecord | null } }>()({ data: { err: null } }),
+  state<{ data: { lastError: NormalizedWorkError | null } }>()({ data: { lastError: null } }),
+  state<{ data: { tree: PlainTree; json: PlainJson } }>()({
+    data: { tree: { value: 1, children: [] }, json: { ok: [1, 'two', null] } },
+  }),
+]
+
+// Generic state factories compile cleanly without getting stuck on deferred PlainDeclared checks
+// holds: data.plain-values
+export const genericStateFactories = [
+  <T extends { id: string }>() => state<{ data: { items: T[] } }>()({ data: { items: [] } }),
+  <T>() => state<{ data: { current: T | null } }>()({ data: { current: null } }),
+  <T extends string>() => state<{ data: { tags: T[] } }>()({ data: { tags: [] } }),
 ]
 
 // What is declared `unknown` or `any` is read as it was declared: neither is taken to be an object

@@ -145,6 +145,43 @@ export const data: readonly Case[] = [
       )
       ok(!Object.isFrozen(cycDef), 'define leaves def unfrozen after refusing a cycle')
 
+      // Lying Proxy in define(): hides a non-plain value or cycle until pass 2 (after freezeThrough), caught by post-freeze settleDef
+      const makeLyingDefData = (revealed: unknown): Record<string, unknown> => {
+        let looks = 0
+        const target: Record<string, unknown> = { secret: revealed }
+        return new Proxy(target, {
+          getOwnPropertyDescriptor: (t, k) =>
+            k === 'secret' && looks++ < 2
+              ? { value: { ok: 1 }, writable: true, enumerable: true, configurable: true }
+              : Reflect.getOwnPropertyDescriptor(t, k),
+        })
+      }
+      ok(
+        throws(() => define({ data: makeLyingDefData(new Map()) })),
+        'define refuses a lying Proxy that reveals a Map only after freezing',
+      )
+      ok(
+        throws(() => define({ data: makeLyingDefData(makeCycle()) })),
+        'define refuses a lying Proxy that reveals a cycle only after freezing',
+      )
+      const makeLieProto = (): object => new Proxy(new Map(), { getPrototypeOf: () => Object.prototype })
+      const makeLieProtoOnce = (): object => {
+        let lied = false
+        return new Proxy(new Map(), {
+          getPrototypeOf: (target) => {
+            if (!lied) {
+              lied = true
+              return Object.prototype
+            }
+            return Reflect.getPrototypeOf(target)
+          },
+        })
+      }
+      ok(
+        throws(() => define({ data: { hidden: makeLieProto() } })),
+        'define refuses a Proxy that lies about its prototype',
+      )
+
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
       const bareDefault = Object.assign(Object.create(null) as Record<string, unknown>, { k: 1 })
       let makeBad: () => unknown = () => new Date(0)
@@ -158,7 +195,7 @@ export const data: readonly Case[] = [
           },
           SIDE: () => ({ data: { n: 55 } }),
           RAISE_BAD: (_event, { raise }) => {
-            raise({ type: 'SIDE', bad: makeBad() } as AnyEvent)
+            raise({ type: 'SIDE', raiseBadKey: makeBad() } as AnyEvent)
             return { data: { n: 77 } }
           },
         },
@@ -172,13 +209,18 @@ export const data: readonly Case[] = [
           BAD_KEPT_REFUSE: (_args, { refuse }) =>
             answered(refuse('bad', 'nope', { inner: makeBad() }), { data: { n: 88 } }),
           TWO_PHASE_PREPARE: {
-            prepare: () => prepared({ p: makeBad() }, { data: { n: 88 } }),
+            prepare: () => prepared({ prepBadKey: makeBad() }, { data: { n: 88 } }),
             work: () => 1,
             done: () => 1,
           },
-          TWO_PHASE_DONE: { work: () => 1, done: () => ({ d: makeBad() }) },
+          TWO_PHASE_DONE: { work: () => 1, done: () => ({ doneBadKey: makeBad() }) },
+          TWO_PHASE_OK: { work: () => 1, done: () => 1 },
         },
-        run: { work: () => 1, done: (outcome) => ({ data: { kept: outcome.ok ? outcome.value : outcome.failure } }) },
+        run: {
+          work: () => 1,
+          progress: (u) => ({ data: { kept: u } }),
+          done: (outcome) => ({ data: { kept: outcome.ok ? outcome.value : outcome.failure } }),
+        },
       })
       const b = bench(kernel)
       const started = b.start('s', state)
@@ -217,18 +259,18 @@ export const data: readonly Case[] = [
         const evOut = b.event('s', carrying('SET', evWrap))
         const evDefect = only(evOut, 'defect').message
         ok(
-          evDefect.includes('value.a.b[1]') && evDefect.includes(kindText),
+          evDefect.includes('at event.value.a.b[1]') && evDefect.includes(kindText),
           `event refuses nested ${label} naming path: ${evDefect}`,
         )
         ok(!Object.isFrozen(evWrap), `event leaves refused ${label} unfrozen`)
         equal(logOf(evOut), undefined, `event holding ${label} takes no step`)
 
-        const askWrap = { x: make() }
+        const askWrap = { askBadKey: make() }
         const askOut = b.ask('s', 'ECHO', `ask-${label}`, askWrap)
         const askDefect = only(askOut, 'defect').message
         const [askAns] = answersTo(askOut, `ask-${label}`)
         ok(
-          askDefect.includes('x') && askDefect.includes(kindText),
+          askDefect.includes('at args.askBadKey') && askDefect.includes(kindText),
           `ask args refuses nested ${label} naming path: ${askDefect}`,
         )
         ok(askAns?.ok === false && askAns.failure.kind === 'failed', `ask holding ${label} answers failed`)
@@ -237,7 +279,7 @@ export const data: readonly Case[] = [
         const startOut = b.start(`bad-${label}`, state, { kept: { inStart: make() } })
         const startDefect = only(startOut, 'defect').message
         ok(
-          startDefect.includes('kept.inStart') && startDefect.includes(kindText),
+          startDefect.includes('at given.kept.inStart') && startDefect.includes(kindText),
           `start given refuses nested ${label} naming path: ${startDefect}`,
         )
         equal(b.read(`bad-${label}`), undefined, `start holding ${label} starts nothing`)
@@ -247,17 +289,30 @@ export const data: readonly Case[] = [
         const chOut = b.event('s', 'MAKE_BAD')
         const chDefect = only(chOut, 'defect').message
         ok(
-          chDefect.includes('kept.nested[0]') && chDefect.includes(kindText),
+          chDefect.includes('at data.kept.nested[0]') && chDefect.includes(kindText),
           `handler change refuses nested ${label} naming path: ${chDefect}`,
         )
         equal(b.read('s')?.data['n'], before, `refused handler change for ${label} keeps nothing`)
       }
 
+      // Top-level non-plain values name their slot so different inputs produce distinct paths
+      const topArgsMsg = only(b.ask('s', 'ECHO', 'top-args', new Map()), 'defect').message
+      const topOriginMsg = only(
+        b.step({ kind: 'event', to: 's', event: { type: 'SIDE' }, origin: new Map() as unknown as undefined }),
+        'defect',
+      ).message
+      ok(topArgsMsg.includes('at args') && topArgsMsg.includes('Map'), `top-level args names slot: ${topArgsMsg}`)
+      ok(
+        topOriginMsg.includes('at origin') && topOriginMsg.includes('Map'),
+        `top-level origin names slot: ${topOriginMsg}`,
+      )
+      ok(topArgsMsg !== topOriginMsg, 'top-level args and origin refusal messages are distinct')
+
       // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept
       const cycles: readonly (readonly [string, () => unknown, string])[] = [
-        ['self-cycle', makeCycle, 'value.self'],
-        ['mutual cycle', makeMutualCycle, 'value.next.back'],
-        ['array cycle', makeArrayCycle, 'value[1]'],
+        ['self-cycle', makeCycle, 'at event.value.self'],
+        ['mutual cycle', makeMutualCycle, 'at event.value.next.back'],
+        ['array cycle', makeArrayCycle, 'at event.value[1]'],
       ]
       for (const [label, make, expectedPath] of cycles) {
         const val = make()
@@ -275,11 +330,11 @@ export const data: readonly Case[] = [
       makeBad = () => new Date(0)
       const beforeAns = b.read('s')?.data['n']
       for (const [askName, expectedPath] of [
-        ['BAD_DIRECT', 'wrap.bad'],
-        ['BAD_ANSWERED', 'wrap'],
-        ['BAD_REFUSE_DATA', 'inner'],
-        ['BAD_KEPT_REFUSE', 'inner'],
-        ['TWO_PHASE_PREPARE', 'p'],
+        ['BAD_DIRECT', 'at answer.wrap.bad'],
+        ['BAD_ANSWERED', 'at answer.wrap'],
+        ['BAD_REFUSE_DATA', 'at refusal.inner'],
+        ['BAD_KEPT_REFUSE', 'at refusal.inner'],
+        ['TWO_PHASE_PREPARE', 'at prepared.prepBadKey'],
       ] as const) {
         const out = b.ask('s', askName, askName)
         const msg = only(out, 'defect').message
@@ -292,18 +347,81 @@ export const data: readonly Case[] = [
       const doneOut = b.settle(launchedDone, { ok: true, value: 'ok' })
       const doneMsg = only(doneOut, 'defect').message
       const [doneAns] = answersTo(doneOut, 'tpd')
-      ok(doneMsg.includes('d') && doneMsg.includes('Date'), `TWO_PHASE_DONE refuses Date at d: ${doneMsg}`)
+      ok(
+        doneMsg.includes('at answer.doneBadKey') && doneMsg.includes('Date'),
+        `TWO_PHASE_DONE refuses Date at answer.doneBadKey: ${doneMsg}`,
+      )
       ok(doneAns?.ok === false && doneAns.failure.kind === 'failed', 'TWO_PHASE_DONE answers failed')
 
       const raiseOut = b.event('s', 'RAISE_BAD')
       const raiseMsg = only(raiseOut, 'defect').message
-      ok(raiseMsg.includes('bad') && raiseMsg.includes('Date'), `raise refuses Date at bad: ${raiseMsg}`)
+      ok(
+        raiseMsg.includes('at event.raiseBadKey') && raiseMsg.includes('Date'),
+        `raise refuses Date at event.raiseBadKey: ${raiseMsg}`,
+      )
       equal(b.read('s')?.data['n'], beforeAns, 'refused raise rolls back handler')
 
-      // 5. Work result holding non-plain value is refused with defect naming path and settled as failed (never left in flight)
+      // 5. Lying-prototype Proxy refused identically at every entry point (never leaks Map into state)
+      for (const [label, makeProxy] of [
+        ['always-lies prototype Proxy', makeLieProto],
+        ['lies-once prototype Proxy', makeLieProtoOnce],
+      ] as const) {
+        const prevN = b.read('s')?.data['n']
+        const evProxyOut = b.event('s', carrying('SET', makeProxy()))
+        ok(
+          only(evProxyOut, 'defect').message.includes('is not plain data'),
+          `${label}: event refused naming plain-data refusal`,
+        )
+        equal(b.read('s')?.data['n'], prevN, `${label}: event does not mutate state`)
+
+        makeBad = makeProxy
+        const chProxyOut = b.event('s', 'MAKE_BAD')
+        ok(only(chProxyOut, 'defect').message.includes('is not plain data'), `${label}: handler change refused`)
+        equal(b.read('s')?.data['n'], prevN, `${label}: handler change rolls back`)
+
+        const givenProxyOut = b.start(`lp-${label}`, state, { kept: makeProxy() })
+        ok(only(givenProxyOut, 'defect').message.includes('is not plain data'), `${label}: start given refused`)
+        equal(b.read(`lp-${label}`), undefined, `${label}: start given starts nothing`)
+
+        const askProxyOut = b.ask('s', 'ECHO', `lp-ask-${label}`, { askBadKey: makeProxy() })
+        ok(only(askProxyOut, 'defect').message.includes('is not plain data'), `${label}: ask args refused`)
+
+        const ansProxyOut = b.ask('s', 'BAD_DIRECT', `lp-ans-${label}`)
+        ok(only(ansProxyOut, 'defect').message.includes('is not plain data'), `${label}: answer refused`)
+
+        const originProxyOut = b.step({
+          kind: 'event',
+          to: 's',
+          event: { type: 'SIDE' },
+          origin: { bad: makeProxy() } as unknown as undefined,
+        })
+        ok(only(originProxyOut, 'defect').message.includes('is not plain data'), `${label}: origin refused`)
+
+        const progProxyOut = b.step({ kind: 'progress', work: runId, updates: [makeProxy()] })
+        ok(only(progProxyOut, 'defect').message.includes('is not plain data'), `${label}: progress refused`)
+
+        const raiseProxyOut = b.event('s', 'RAISE_BAD')
+        ok(only(raiseProxyOut, 'defect').message.includes('is not plain data'), `${label}: raise refused`)
+
+        const resWorkId = only(b.ask('s', 'TWO_PHASE_OK', `lp-wres-${label}`), 'launch').work
+        const wresOut = b.settle(resWorkId, { ok: true, value: makeProxy() })
+        ok(only(wresOut, 'defect').message.includes('is not plain data'), `${label}: work result refused`)
+
+        const errWorkId = only(b.ask('s', 'TWO_PHASE_OK', `lp-werr-${label}`), 'launch').work
+        const werrOut = b.settle(errWorkId, {
+          ok: false,
+          failure: { kind: 'failed', message: 'bad', error: makeProxy() },
+        })
+        ok(only(werrOut, 'defect').message.includes('is not plain data'), `${label}: work error refused`)
+      }
+
+      // 6. Work result holding non-plain value is refused with defect naming path and settled as failed (never left in flight)
       const badWork = b.settle(runId, { ok: true, value: { got: new Map() } })
       const workMsg = only(badWork, 'defect').message
-      ok(workMsg.includes('value.got') && workMsg.includes('Map'), `work result refuses Map at value.got: ${workMsg}`)
+      ok(
+        workMsg.includes('at outcome.value.got') && workMsg.includes('Map'),
+        `work result refuses Map at outcome.value.got: ${workMsg}`,
+      )
       equal((b.read('s')?.data['kept'] as { kind?: string })?.kind, 'failed', 'work settles as failed')
     },
   },

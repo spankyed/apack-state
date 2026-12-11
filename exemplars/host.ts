@@ -51,43 +51,161 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
   const hearing = new Map<string, (updates: readonly unknown[]) => void>()
   const flying = new Set<Promise<void>>()
 
+  const isPlainObj = (value: object): boolean => {
+    const proto: unknown = Object.getPrototypeOf(value)
+    return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
+  }
+
+  const isPlainAcyclic = (root: unknown): boolean => {
+    if (typeof root === 'function') return false
+    if (typeof root !== 'object' || root === null) return true
+    try {
+      if (!isPlainObj(root)) return false
+      const seen = new Set<object>([root])
+      const onStack = new Set<object>([root])
+      const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
+        { value: root, keys: Reflect.ownKeys(root), next: 0 },
+      ]
+      while (open.length > 0) {
+        const top = open[open.length - 1]!
+        if (top.next === top.keys.length) {
+          open.pop()
+          onStack.delete(top.value)
+          continue
+        }
+        const key = top.keys[top.next++]!
+        const desc = Object.getOwnPropertyDescriptor(top.value, key)
+        if (desc === undefined) continue
+        if (!('value' in desc)) return false
+        const inner: unknown = desc.value
+        if (typeof inner === 'function') return false
+        if (typeof inner !== 'object' || inner === null) continue
+        if (onStack.has(inner)) return false
+        if (seen.has(inner)) continue
+        if (!isPlainObj(inner)) return false
+        seen.add(inner)
+        onStack.add(inner)
+        open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const isErrorLike = (value: unknown): value is Error => {
+    if (typeof value !== 'object' || value === null) return false
+    try {
+      if (value instanceof Error) return true
+      let proto: unknown = Object.getPrototypeOf(value)
+      while (typeof proto === 'object' && proto !== null) {
+        const name = Object.getOwnPropertyDescriptor(proto, 'name')
+        const message = Object.getOwnPropertyDescriptor(proto, 'message')
+        if (
+          name !== undefined &&
+          'value' in name &&
+          name.value === 'Error' &&
+          message !== undefined &&
+          'value' in message &&
+          message.value === ''
+        ) {
+          return true
+        }
+        proto = Object.getPrototypeOf(proto)
+      }
+    } catch {
+      return false
+    }
+    return false
+  }
+
+  const safeText = (value: unknown): string => {
+    try {
+      return String(value)
+    } catch {
+      try {
+        return Object.prototype.toString.call(value)
+      } catch {
+        return '[unprintable]'
+      }
+    }
+  }
+
   const plainError = (thrown: unknown, seen = new Set<object>(), depth = 0): unknown => {
-    if (thrown instanceof Error) {
-      if (seen.has(thrown) || depth >= 16) return { name: 'Thrown', message: '[Circular]' }
+    if (isErrorLike(thrown)) {
+      if (seen.has(thrown)) return { name: 'Thrown', message: '[Circular]' }
+      if (depth >= 16) return { name: 'Thrown', message: safeText(thrown) }
       seen.add(thrown)
       try {
-        const code: unknown = (thrown as { readonly code?: unknown }).code
-        const cause: unknown = (thrown as { readonly cause?: unknown }).cause
+        const readStr = (key: string, fallback: string): string => {
+          try {
+            const v: unknown = (thrown as unknown as Record<string, unknown>)[key]
+            return typeof v === 'string' ? v : fallback
+          } catch {
+            return fallback
+          }
+        }
+        let stack: string | undefined
+        try {
+          const s: unknown = thrown.stack
+          if (typeof s === 'string') stack = s
+        } catch {
+          // ignore throwing stack getter
+        }
+        let code: string | number | undefined
+        try {
+          const c: unknown = (thrown as { readonly code?: unknown }).code
+          if (typeof c === 'string' || typeof c === 'number') code = c
+        } catch {
+          // ignore throwing code getter
+        }
+        let hasCause = false
+        let cause: unknown
+        try {
+          const rawCause: unknown = (thrown as { readonly cause?: unknown }).cause
+          if (rawCause !== undefined) {
+            hasCause = true
+            cause = plainError(rawCause, seen, depth + 1)
+          }
+        } catch {
+          // ignore throwing cause getter
+        }
         return {
-          name: thrown.name,
-          message: thrown.message,
-          ...(typeof thrown.stack === 'string' ? { stack: thrown.stack } : {}),
-          ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
-          ...(cause !== undefined ? { cause: plainError(cause, seen, depth + 1) } : {}),
+          name: readStr('name', 'Error'),
+          message: readStr('message', ''),
+          ...(stack === undefined ? {} : { stack }),
+          ...(code === undefined ? {} : { code }),
+          ...(hasCause ? { cause } : {}),
         }
       } finally {
         seen.delete(thrown)
       }
     }
-    if (typeof thrown !== 'function' && (typeof thrown !== 'object' || thrown === null)) return thrown
-    if (typeof thrown === 'object' && thrown !== null) {
-      const proto: unknown = Object.getPrototypeOf(thrown)
-      if (proto === null || proto === Object.prototype || (Array.isArray(thrown) && proto === Array.prototype)) {
-        return thrown
-      }
-    }
-    return { name: 'Thrown', message: String(thrown) }
+    if (isPlainAcyclic(thrown)) return thrown
+    return { name: 'Thrown', message: safeText(thrown) }
   }
 
-  const failed = (error: unknown) =>
-    ({
+  const failed = (error: unknown) => {
+    const plain = plainError(error)
+    let message: string
+    if (isErrorLike(error)) {
+      try {
+        message = typeof error.message === 'string' ? error.message : safeText(error)
+      } catch {
+        message = safeText(error)
+      }
+    } else {
+      message = safeText(error)
+    }
+    return {
       ok: false,
       failure: {
         kind: 'failed',
-        message: error instanceof Error ? error.message : String(error),
-        error: plainError(error),
+        message,
+        error: plain,
       },
-    }) as const
+    } as const
+  }
 
   /** Runs `job` later, and takes what it gives or throws as an input. */
   const later = (job: () => unknown, then: (value: unknown) => Body, otherwise: (error: unknown) => Body): void => {

@@ -965,6 +965,36 @@ const liar = () => {
       key === 'second' && looks++ === 0 ? told : Reflect.getOwnPropertyDescriptor(held, key),
   })
 }
+/** A Proxy over a Map that lies about its prototype before freezing, or once before freezing. */
+const lieProto = () => new Proxy(new Map(), { getPrototypeOf: () => Object.prototype })
+const lieProtoOnce = () => {
+  let lied = false
+  return new Proxy(new Map(), {
+    getPrototypeOf: (target) => {
+      if (!lied) {
+        lied = true
+        return Object.prototype
+      }
+      return Reflect.getPrototypeOf(target)
+    },
+  })
+}
+/** A non-plain value or cycle drawn for random input spoiling (plain wrappers tracked in `unsound`). */
+const drawNonPlain = (rng) => {
+  const roll = rng.next()
+  if (roll < 0.25) {
+    const cyc = makeCycle()
+    unsound.push(cyc)
+    return cyc
+  }
+  const inner = rng.pick([...OPAQUE, new WeakMap(), new Error('x'), Promise.resolve(1)])
+  if (rng.chance(0.5)) {
+    const wrap = { bad: [inner] }
+    unsound.push(wrap)
+    return wrap
+  }
+  return inner
+}
 /** What is not one value, made where it is used: `how` is whether it lies, or else how deep its getter is. */
 const unsoundOf = (how) => (how === 'lies' ? liar() : reads(how))
 /** A change's data with a field that is not listed, which is no field of it. */
@@ -1394,7 +1424,10 @@ const drawInput = (rng, flight, index) => {
  * Puts a value that is not one value somewhere in what an input carries: at its top where `top`, or under it. No
  * handler is to see such an input: an event, an ask or a start is not taken, and work that ended with one failed.
  */
-const spoil = (input, top, bad) => {
+const spoil = (input, top, bad, onOrigin = false) => {
+  if (onOrigin && (input.kind === 'event' || input.kind === 'ask')) {
+    return { ...input, origin: top ? bad : { nested: bad } }
+  }
   if (input.kind === 'event' || input.kind === 'reported') {
     if (input.event === null || typeof input.event !== 'object') return input
     return { ...input, event: { ...input.event, held: bad } }
@@ -1728,17 +1761,26 @@ const sequence = (seed, seen) => {
     const odd = rng.next()
     const top = rng.chance(0.5)
     // A value made to lie is used up by the first look at it, so each kernel is handed one of its own
-    const lies = odd >= 0.02 && odd < 0.028 ? () => spoil(drawn, top, liar()) : undefined
-    const input =
-      odd < 0.02
-        ? spoil(drawn, top, reads(rng.chance(0.5)))
-        : lies !== undefined
-          ? lies()
-          : odd < 0.038
-            ? unreadable(rng, drawn)
-            : odd < 0.06
-              ? malformed(rng, drawn)
-              : drawn
+    let lies
+    let input = drawn
+    if (odd < 0.012) {
+      input = spoil(drawn, top, reads(rng.chance(0.5)), rng.chance(0.25))
+    } else if (odd < 0.018) {
+      const onOrigin = rng.chance(0.25)
+      lies = () => spoil(drawn, top, liar(), onOrigin)
+      input = lies()
+    } else if (odd < 0.024) {
+      const onOrigin = rng.chance(0.25)
+      const makeLieProto = rng.chance(0.5) ? lieProto : lieProtoOnce
+      lies = () => spoil(drawn, top, makeLieProto(), onOrigin)
+      input = lies()
+    } else if (odd < 0.036) {
+      input = spoil(drawn, top, drawNonPlain(rng), rng.chance(0.25))
+    } else if (odd < 0.044) {
+      input = unreadable(rng, drawn)
+    } else if (odd < 0.06) {
+      input = malformed(rng, drawn)
+    }
     const where = `seed ${seed}, input ${index}: ${show(input)}`
     // holds: step.input-frozen
     // One copy for each kernel and one for a step taken again, all made before either kernel freezes its own
@@ -2190,5 +2232,92 @@ test('reference and core refuse every non-plain kind and cycle identically with 
   const results = both('plain values and cycles', inputs)
   for (let idx = 3; idx < results.length; idx++) {
     ok(kinds(results[idx], 'defect').length === 1, `input ${idx} produced one defect on both kernels`)
+  }
+
+  // Lying-prototype Proxies (always-lies and lies-once) get identical verdicts in reference and core at every entry point
+  for (const [label, makeProxy] of [
+    ['always-lies prototype Proxy', lieProto],
+    ['lies-once prototype Proxy', lieProtoOnce],
+  ]) {
+    let makeForHandler = makeProxy
+    const proxyDef = define({
+      data: { n: 0, kept: null },
+      on: {
+        SET: (event) => ({ data: { kept: event.value, n: 1 } }),
+        CHANGE: () => ({ data: { kept: makeForHandler(), n: 2 } }),
+        RAISE: (_event, { raise }) => {
+          raise({ type: 'SIDE', bad: makeForHandler() })
+          return { data: { n: 3 } }
+        },
+        SIDE: () => ({ data: { n: 4 } }),
+      },
+      answers: {
+        ECHO: (args) => args,
+        ANS: () => ({ bad: makeForHandler() }),
+        WORK: { work: () => 1, done: () => 1 },
+      },
+      run: {
+        work: () => 1,
+        progress: (u) => ({ data: { kept: u } }),
+        done: (outcome) => ({ data: { kept: outcome.ok ? outcome.value : outcome.failure } }),
+      },
+    })
+    const sides = [reference, core].map((kernel) => ({ kernel, config: kernel.create() }))
+    let at = 0
+    const stepBoth = (tag, makeInput) => {
+      at += 1
+      const [theirs, ours] = sides.map((side) => {
+        const stepped = untouched(() => side.kernel.step(side.config, { at, ...makeInput() }))
+        side.config = stepped.config
+        return stepped
+      })
+      deepStrictEqual(ours.outputs, theirs.outputs, `${label} / ${tag}: outputs differ`)
+      deepStrictEqual(
+        core.snapshot(ours.config),
+        reference.snapshot(theirs.config),
+        `${label} / ${tag}: snapshots differ`,
+      )
+      return ours.outputs
+    }
+    const started = stepBoth('start', () => ({ kind: 'start', ref: 's', state: proxyDef }))
+    const runWork = launched(started)
+    const cases = [
+      ['event', () => ({ kind: 'event', to: 's', event: { type: 'SET', value: makeProxy() } })],
+      ['change', () => ({ kind: 'event', to: 's', event: { type: 'CHANGE' } })],
+      ['given', () => ({ kind: 'start', ref: 'g', state: proxyDef, given: { kept: makeProxy() } })],
+      ['ask args', () => ({ kind: 'ask', to: 's', name: 'ECHO', from: 'a1', args: { v: makeProxy() } })],
+      ['answer', () => ({ kind: 'ask', to: 's', name: 'ANS', from: 'a2', args: {} })],
+      ['origin', () => ({ kind: 'event', to: 's', event: { type: 'SIDE' }, origin: { v: makeProxy() } })],
+      ['progress', () => ({ kind: 'progress', work: runWork, updates: [makeProxy()] })],
+      ['raise', () => ({ kind: 'event', to: 's', event: { type: 'RAISE' } })],
+    ]
+    for (const [tag, makeInput] of cases) {
+      const out = stepBoth(tag, makeInput)
+      ok(
+        kinds(out, 'defect').length === 1 && kinds(out, 'defect')[0].message.includes('is not plain data'),
+        `${label} / ${tag}: refused with plain-data defect`,
+      )
+    }
+    const w1 = launched(stepBoth('launch w1', () => ({ kind: 'ask', to: 's', name: 'WORK', from: 'w1', args: {} })))
+    const w1Out = stepBoth('work result', () => ({
+      kind: 'settled',
+      work: w1,
+      outcome: { ok: true, value: makeProxy() },
+    }))
+    ok(
+      kinds(w1Out, 'defect').length === 1 && kinds(w1Out, 'defect')[0].message.includes('is not plain data'),
+      `${label} / work result: refused with plain-data defect`,
+    )
+    const w2 = launched(stepBoth('launch w2', () => ({ kind: 'ask', to: 's', name: 'WORK', from: 'w2', args: {} })))
+    const w2Out = stepBoth('work error', () => ({
+      kind: 'settled',
+      work: w2,
+      outcome: { ok: false, failure: { kind: 'failed', message: 'err', error: makeProxy() } },
+    }))
+    ok(
+      kinds(w2Out, 'defect').length === 1 && kinds(w2Out, 'defect')[0].message.includes('is not plain data'),
+      `${label} / work error: refused with plain-data defect`,
+    )
+    deepStrictEqual(core.read(sides[1].config, 's')?.data.n, 0, `${label}: state data was never mutated`)
   }
 })

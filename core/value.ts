@@ -53,8 +53,8 @@ interface Open {
   next: number
 }
 
-const pathOf = (open: readonly Open[]): string => {
-  let out = ''
+const pathOf = (open: readonly Open[], root?: string): string => {
+  let out = root ?? ''
   for (let i = 0; i < open.length; i++) {
     const frame = open[i] as Open
     const key = frame.keys[frame.next - 1] as PropertyKey
@@ -71,6 +71,26 @@ const pathOf = (open: readonly Open[]): string => {
   return out
 }
 
+const safePlain = (value: object, open: readonly Open[] | undefined, root?: string): void => {
+  let ok: boolean
+  try {
+    ok = plain(value)
+  } catch {
+    const at = open !== undefined ? ` at ${pathOf(open, root)}` : root === undefined ? '' : ` at ${root}`
+    throw new Refused(`a value${at} is not plain data (non-plain object)`)
+  }
+  if (!ok) {
+    let kind = 'non-plain object'
+    try {
+      kind = kindOf(value)
+    } catch {
+      // Proxy prototype trap threw
+    }
+    const at = open !== undefined ? ` at ${pathOf(open, root)}` : root === undefined ? '' : ` at ${root}`
+    throw new Refused(`a value${at} is not plain data (${kind})`)
+  }
+}
+
 /**
  * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
  * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is looked at,
@@ -79,13 +99,16 @@ const pathOf = (open: readonly Open[]): string => {
  * walked once and kept. Plain values already frozen and verified by `freeze` are skipped in O(1). What is still to
  * walk is kept on a list and not on the stack, so how deep a value goes is no limit on it.
  */
-const walk = (value: unknown, enter: (value: object) => void, collect?: object[]): void => {
-  if (typeof value === 'function') throw new Refused('a value is not plain data (function)')
+const walk = (value: unknown, enter: (value: object) => void, root?: string, collect?: object[]): void => {
+  if (typeof value === 'function')
+    throw new Refused(`a value${root === undefined ? '' : ` at ${root}`} is not plain data (function)`)
   if (typeof value !== 'object' || value === null || verifiedFrozen.has(value)) return
-  if (!plain(value)) throw new Refused(`a value is not plain data (${kindOf(value)})`)
+  safePlain(value, undefined, root)
   const seen = new Set<object>([value])
   const onStack = new Set<object>([value])
   enter(value)
+  // Re-check prototype after freezing so a Proxy over a non-plain target that lied before freeze is refused before caching
+  if (enter !== nothing) safePlain(value, undefined, root)
   collect?.push(value)
   const open: Open[] = [{ value, keys: Reflect.ownKeys(value), next: 0 }]
   while (open.length > 0) {
@@ -100,17 +123,20 @@ const walk = (value: unknown, enter: (value: object) => void, collect?: object[]
     if (held === undefined) continue
     // A getter may answer differently each time it is read, which freezing does not end
     if (!('value' in held))
-      throw new Refused(`a value at ${pathOf(open)} reads ${String(key)} through a getter, so it is not one value`)
+      throw new Refused(
+        `a value at ${pathOf(open, root)} reads ${String(key)} through a getter, so it is not one value`,
+      )
     const inner: unknown = held.value
-    if (typeof inner === 'function') throw new Refused(`a value at ${pathOf(open)} is not plain data (function)`)
+    if (typeof inner === 'function') throw new Refused(`a value at ${pathOf(open, root)} is not plain data (function)`)
     if (typeof inner !== 'object' || inner === null) continue
     if (verifiedFrozen.has(inner)) continue
-    if (onStack.has(inner)) throw new Refused(`a value at ${pathOf(open)} holds itself, so it is not plain data`)
+    if (onStack.has(inner)) throw new Refused(`a value at ${pathOf(open, root)} holds itself, so it is not plain data`)
     if (seen.has(inner)) continue
-    if (!plain(inner)) throw new Refused(`a value at ${pathOf(open)} is not plain data (${kindOf(inner)})`)
+    safePlain(inner, open, root)
     seen.add(inner)
     onStack.add(inner)
     enter(inner)
+    if (enter !== nothing) safePlain(inner, open, root)
     collect?.push(inner)
     open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
   }
@@ -121,18 +147,19 @@ const nothing = (): void => {}
 /**
  * Freezes a value through its plain objects and arrays, or throws `Refused` for one that reads a key through a
  * getter, holds a non-plain object or function, or holds itself in a cycle at any depth, leaving it as it was: all
- * of it is read before any of it is frozen. Each key is looked at again as its value is frozen, so a value made to
- * hide a getter, non-plain value, or cycle from the first look is refused then, in exact depth-first order. Plain
+ * of it is read before any of it is frozen. Each key and prototype is looked at again once frozen, so a Proxy made
+ * to hide a getter, non-plain target, or cycle from the first look is refused then, in exact depth-first order. Plain
  * values previously frozen and verified by this function are skipped in O(1), while externally frozen values are
  * still walked so unfrozen or non-plain children inside them are checked and frozen too.
  */
-export const freeze = (value: unknown): void => {
-  if (typeof value === 'function') throw new Refused('a value is not plain data (function)')
+export const freeze = (value: unknown, root?: string): void => {
+  const atRoot = root === undefined ? '' : ` at ${root}`
+  if (typeof value === 'function') throw new Refused(`a value${atRoot} is not plain data (function)`)
   if (typeof value !== 'object' || value === null || verifiedFrozen.has(value)) return
-  walk(value, nothing)
-  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter or non-plain value until now is found
+  walk(value, nothing, root)
+  // Once it is frozen a value cannot say of a key or prototype what is not so, so a liar is found here
   const frozen: object[] = []
-  walk(value, Object.freeze, frozen)
+  walk(value, Object.freeze, root, frozen)
   for (let i = 0; i < frozen.length; i++) verifiedFrozen.add(frozen[i] as object)
 }
 

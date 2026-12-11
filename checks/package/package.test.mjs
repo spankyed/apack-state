@@ -2974,37 +2974,76 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
         equal(failure.error.code, 'E_CROSS')
       },
     ],
+    [
+      'thrown revoked Proxy is normalised as Thrown without rejecting',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {})
+        revoke()
+        throw proxy
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+    [
+      'thrown Proxy with throwing getPrototypeOf trap is normalised as Thrown without rejecting',
+      () => {
+        throw new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('proto trap threw')
+            },
+          },
+        )
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
   ]
+
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
 
   for (const [kname, kernel] of [
     ['reference', reference],
     ['core', core],
   ]) {
-    const kdefects = []
-    const ksys = runtime(kernel)({ clock: manualClock(), onDefect: (d) => void kdefects.push(d.message) })
-    t.after(() => ksys.close())
-    let thrower = () => {
-      throw new Error('x')
-    }
-    const wh = ksys.start(
-      'w',
-      state()({
-        data: { last: null },
-        calls: (call) => ({
-          run: call.single({
-            work: async () => thrower(),
-            done: (outcome) => ({ data: { last: outcome.ok ? null : outcome.failure } }),
+    for (const mode of ['async', 'sync']) {
+      const kdefects = []
+      const ksys = runtime(kernel)({ clock: manualClock(), onDefect: (d) => void kdefects.push(d.message) })
+      t.after(() => ksys.close())
+      let thrower = () => {
+        throw new Error('x')
+      }
+      const wh = ksys.start(
+        'w',
+        state()({
+          data: { last: null },
+          calls: (call) => ({
+            run: call.single({
+              work: mode === 'async' ? async () => thrower() : () => thrower(),
+              done: (outcome) => ({ data: { last: outcome.ok ? null : outcome.failure } }),
+            }),
           }),
+          on: { GO: (_e, { call }) => void call('run') },
         }),
-        on: { GO: (_e, { call }) => void call('run') },
-      }),
-    )
-    for (const [label, fn, check] of cases) {
-      thrower = fn
-      await ksys.send(wh, { type: 'GO' })
-      await ksys.settled()
-      equal(kdefects, [], `${kname} / ${label}: throwing from work produces zero defects`)
-      check(ksys.read(wh)?.data.last)
+      )
+      for (const [label, fn, check] of cases) {
+        thrower = fn
+        await ksys.send(wh, { type: 'GO' })
+        await ksys.settled()
+        equal(kdefects, [], `${kname} (${mode}) / ${label}: throwing from work produces zero defects`)
+        check(ksys.read(wh)?.data.last)
+      }
     }
   }
+  equal(unhandled, [], 'no unhandled rejections from hostile thrown work values')
 })
