@@ -3376,6 +3376,34 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'thrown root function becomes { name: Thrown, message }',
+      () => {
+        throw () => 42
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+        ok(failure.error.message.includes('42'))
+      },
+    ],
+    [
+      'thrown plain object holding a function becomes { name: Thrown, message }',
+      () => {
+        throw { fn: () => 42 }
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '[object Object]' })
+      },
+    ],
+    [
+      'thrown plain object holding a getter becomes { name: Thrown, message }',
+      () => {
+        throw Object.defineProperty({}, 'g', { get: () => 1, enumerable: true })
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '[object Object]' })
+      },
+    ],
+    [
       'Error with nested cause (Error -> CustomFailure)',
       () => {
         const inner = new Error('inner', { cause: new CustomFailure('root') })

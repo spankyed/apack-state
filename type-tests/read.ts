@@ -2,6 +2,7 @@
 // refusal is under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
 import { answered, state, stateIn, type Read } from '../door/index.ts'
+import type { PlainDeclared } from '../door/plain.ts'
 import type { Handle, System } from '../runtime/index.ts'
 import { vueBinding } from '../package/vue.ts'
 
@@ -475,6 +476,19 @@ export const genericStateFactories = [
   <T>() =>
     // @ts-expect-error concrete Date in given beside generic T in data is refused
     state<{ data: { cur: T | null }; given: { when: Date | null } }>()({ data: { cur: null, when: given } }),
+  <T>() =>
+    // @ts-expect-error concrete Date inside nested array union beside generic T[] is refused
+    state<{ data: { x: (T[] | Date)[] } }>()({ data: { x: [] } }),
+  <D extends object>(x: {
+    readonly data: unknown
+  }): PlainDeclared<{ data: D; given: { when: Date } }, never, Record<never, never>, never> =>
+    // @ts-expect-error concrete Date in given beside bare generic D in data is refused
+    x,
+  <G extends object>(x: {
+    readonly data: unknown
+  }): PlainDeclared<{ data: { when: Date }; given: G }, never, Record<never, never>, never> =>
+    // @ts-expect-error concrete Date in data beside bare generic G in given is refused
+    x,
   <T>() =>
     // @ts-expect-error concrete Date in reports beside generic T in progress is refused
     state<{ reports: { type: 'R'; when: Date }; progress: T }>()({}),

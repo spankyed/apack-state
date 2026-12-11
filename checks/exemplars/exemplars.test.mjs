@@ -152,6 +152,34 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'thrown root function becomes { name: Thrown, message }',
+      () => {
+        throw () => 42
+      },
+      (f) => {
+        equal(f.error.name, 'Thrown')
+        ok(f.error.message.includes('42'))
+      },
+    ],
+    [
+      'thrown plain object holding a function becomes { name: Thrown, message }',
+      () => {
+        throw { fn: () => 42 }
+      },
+      (f) => {
+        equal(f.error, { name: 'Thrown', message: '[object Object]' })
+      },
+    ],
+    [
+      'thrown plain object holding a getter becomes { name: Thrown, message }',
+      () => {
+        throw Object.defineProperty({}, 'g', { get: () => 1, enumerable: true })
+      },
+      (f) => {
+        equal(f.error, { name: 'Thrown', message: '[object Object]' })
+      },
+    ],
+    [
       'cross-realm Error is normalised as Error',
       () => {
         throw vm.runInNewContext('Object.assign(new TypeError("cross"), { code: "E_CROSS" })')

@@ -201,6 +201,37 @@ export const data: readonly Case[] = [
           `define refuses nested getter naming its path: ${getterMsg}`,
         )
       }
+      {
+        const throwRawProto = () =>
+          new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                throw 'raw-boom'
+              },
+            },
+          )
+        let dataProtoErr: unknown
+        try {
+          define({ data: { bad: throwRawProto() } })
+        } catch (error) {
+          dataProtoErr = error
+        }
+        ok(
+          dataProtoErr instanceof TypeError && dataProtoErr.message.includes('at bad'),
+          `define wraps throwing getPrototypeOf in data as TypeError naming path: ${String(dataProtoErr)}`,
+        )
+        let tableProtoErr: unknown
+        try {
+          define({ on: throwRawProto() as never })
+        } catch (error) {
+          tableProtoErr = error
+        }
+        ok(
+          tableProtoErr instanceof TypeError,
+          `define wraps throwing getPrototypeOf in table as TypeError: ${String(tableProtoErr)}`,
+        )
+      }
 
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
       const bareDefault = Object.assign(Object.create(null) as Record<string, unknown>, { k: 1 })
@@ -343,6 +374,28 @@ export const data: readonly Case[] = [
         `top-level origin names slot: ${topOriginMsg}`,
       )
       ok(topArgsMsg !== topOriginMsg, 'top-level args and origin refusal messages are distinct')
+
+      // Root-level Proxy hiding a Map until preventExtensions/freeze runs is refused on Pass 2 in both kernels
+      const makeRootPostFreezeLieProto = (): object => {
+        let frozen = false
+        return new Proxy(new Map([['a', 1]]), {
+          preventExtensions(t) {
+            frozen = true
+            return Reflect.preventExtensions(t)
+          },
+          getPrototypeOf(t) {
+            return frozen ? Reflect.getPrototypeOf(t) : Object.prototype
+          },
+        })
+      }
+      const rootLieOut = b.ask('s', 'ECHO', 'root-lie-proto', makeRootPostFreezeLieProto())
+      const rootLieMsg = only(rootLieOut, 'defect').message
+      const [rootLieAns] = answersTo(rootLieOut, 'root-lie-proto')
+      ok(
+        rootLieMsg.includes('at args') && rootLieMsg.includes('Map'),
+        `root post-freeze lying-proto Proxy refused at args naming Map: ${rootLieMsg}`,
+      )
+      ok(rootLieAns?.ok === false && rootLieAns.failure.kind === 'failed', 'root post-freeze lying-proto ask failed')
 
       // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept
       const cycles: readonly (readonly [string, () => unknown, string])[] = [
@@ -844,6 +897,26 @@ export const data: readonly Case[] = [
         ok(
           settledAns !== undefined && !settledAns.ok && settledAns.failure.kind === 'failed',
           `settled with ${which} Proxy outcome fails the ask`,
+        )
+
+        // loads.args throwing a hostile Proxy produces a defect cleanly without throwing out of step
+        const loadState = define({
+          data: { n: 0 },
+          loads: {
+            l: {
+              args: () => {
+                throw makeHostile(which)
+              },
+              work: () => 1,
+              done: () => {},
+            },
+          },
+        })
+        const loadOut = b.start(`load-${which}`, loadState)
+        equal(
+          of(loadOut, 'defect').length,
+          1,
+          `loads.args throwing ${which} Proxy produces one defect without throwing out of step`,
         )
       }
     },
