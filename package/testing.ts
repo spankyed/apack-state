@@ -451,6 +451,22 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
   /** Safety bound against pathological non-converging progress (e.g. fractional increments or 2^32-step loops). */
   const MAX_SYNC_ROUNDS = 1024
 
+  const checkEndedCommit = (
+    ended: ReturnType<Store['step']>,
+    rawStore: Store,
+    record: (message: string) => void,
+  ): void => {
+    if (ended.kind !== 'committed') return
+    if (!Number.isFinite(ended.commit)) {
+      record(`store.step() returned non-finite commit (${String(ended.commit)})`)
+      return
+    }
+    const com = rawStore.committed()
+    if (Number.isFinite(com) && ended.commit !== com) {
+      record(`store.step() returned commit ${ended.commit} but store.committed() is ${com}`)
+    }
+  }
+
   const finish = async <T>(promise: Promise<T>, harness: StoreHarness, what = 'step'): Promise<T> => {
     const { sync, store } = harness
     let settled = false
@@ -531,7 +547,26 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
   await runCase('commit advances monotonically and committed() only reads', async (harness) => {
     const { put, get } = harness
     const defects: Defect[] = []
-    const sys = openSystem(harness, { onDefect: (d) => void defects.push(d) })
+    const stepViolations: string[] = []
+    const rawStore = harness.store
+    const observedStore: Store | undefined =
+      rawStore === undefined
+        ? undefined
+        : {
+            watermark: rawStore.watermark,
+            step: (run) => {
+              const ended = rawStore.step(run)
+              checkEndedCommit(ended, rawStore, (m) => void stepViolations.push(m))
+              return ended
+            },
+            committed: () => rawStore.committed(),
+            durable: () => rawStore.durable(),
+            watch: (told) => rawStore.watch(told),
+          }
+    const sys = openSystem(harness, {
+      ...(observedStore === undefined ? {} : { store: observedStore }),
+      onDefect: (d) => void defects.push(d),
+    })
     try {
       const h = sys.start(
         's',
@@ -566,6 +601,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         assertThat(Number.isFinite(c2), `committed() after read-only step returned non-finite number (${String(c2)})`)
         assertThat(c2 >= c1, `committed() went back after read-only step (${c1} -> ${c2})`)
       }
+      assertThat(stepViolations.length === 0, stepViolations.join('; '))
       assertThat(get('k1') === 'a', `expected row k1 to equal 'a', got ${String(get('k1'))}`)
       assertThat(defects.length === 0, `unexpected defects: ${defects.map((d) => d.message).join('; ')}`)
       return 'passed'
@@ -726,6 +762,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
               step: (run) => {
                 activeN = undefined
                 const ended = rawStore.step(run)
+                checkEndedCommit(ended, rawStore, (m) => void violations.push(m))
                 if (ended.kind === 'committed' && activeN !== undefined) commitByN.set(activeN, ended.commit)
                 return ended
               },
@@ -791,6 +828,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     const defects: Defect[] = []
     const traces: { readonly about: string; readonly line: string }[] = []
     const peerKeys: string[] = []
+    const stepViolations: string[] = []
     const commitByKey = new Map<string, number>()
     let activeKey: string | undefined
     let maxToldDurable: number | undefined
@@ -803,6 +841,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
             step: (run) => {
               activeKey = undefined
               const ended = rawStore.step(run)
+              checkEndedCommit(ended, rawStore, (m) => void stepViolations.push(m))
               if (ended.kind === 'committed' && activeKey !== undefined) commitByKey.set(activeKey, ended.commit)
               return ended
             },
@@ -887,7 +926,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       const recovered = typeof crashedAt === 'number' ? crashedAt : rawStore?.durable()
       const commit1 = commitByKey.get('k1')
       const commit2 = commitByKey.get('k2')
-      const violations: string[] = []
+      const violations: string[] = [...stepViolations]
       if (durableBeforeCrash !== undefined && !Number.isFinite(durableBeforeCrash)) {
         violations.push(`store.durable() returned non-finite number before crash (${String(durableBeforeCrash)})`)
       }

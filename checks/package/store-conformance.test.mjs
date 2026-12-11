@@ -1355,6 +1355,10 @@ test('checkStore has a firing lying store for every store-reachable contract ass
           return {
             store: {
               ...s.store,
+              step: (run) => {
+                const ended = s.store.step(run)
+                return ended.kind === 'committed' ? { kind: 'committed', commit: ended.commit + 1 } : ended
+              },
               committed: () => s.store.committed() + 1,
               durable: () => {
                 if (!inCase3) {
@@ -2247,16 +2251,21 @@ test('checkStore has a firing lying store for every store-reachable contract ass
         create: () => {
           const { schedule } = manualSchedule()
           const s = sim(schedule, { watermark: false })
-          let afterWriteReads = 0
+          let steps = 0
+          let inStep = false
           return {
             store: {
               ...s.store,
-              committed: () => {
-                const c = s.store.committed()
-                if (c === 0) return 0
-                afterWriteReads += 1
-                return afterWriteReads <= 2 ? Number.POSITIVE_INFINITY : c
+              step: (run) => {
+                inStep = true
+                try {
+                  steps += 1
+                  return s.store.step(run)
+                } finally {
+                  inStep = false
+                }
               },
+              committed: () => (steps === 2 && !inStep ? Number.POSITIVE_INFINITY : s.store.committed()),
             },
             put: s.store.put,
             get: s.store.get,
@@ -2271,16 +2280,21 @@ test('checkStore has a firing lying store for every store-reachable contract ass
         create: () => {
           const { schedule } = manualSchedule()
           const s = sim(schedule, { watermark: false })
-          let afterWriteReads = 0
+          let steps = 0
+          let inStep = false
           return {
             store: {
               ...s.store,
-              committed: () => {
-                const c = s.store.committed()
-                if (c === 0) return 0
-                afterWriteReads += 1
-                return afterWriteReads >= 3 ? Number.POSITIVE_INFINITY : c
+              step: (run) => {
+                inStep = true
+                try {
+                  steps += 1
+                  return s.store.step(run)
+                } finally {
+                  inStep = false
+                }
               },
+              committed: () => (steps === 3 && !inStep ? Number.POSITIVE_INFINITY : s.store.committed()),
             },
             put: s.store.put,
             get: s.store.get,
@@ -2445,6 +2459,361 @@ test('checkStore has a firing lying store for every store-reachable contract ass
         )
         return true
       },
+    )
+  }
+
+  // Case 1, Case 4, Case 5: ended.commit from store.step() must be finite and match store.committed() (R2-1)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                const ended = s.store.step(run)
+                return ended.kind === 'committed' ? { kind: 'committed', commit: 0 } : ended
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+          }
+        },
+      }),
+    /store check "commit advances monotonically.*failed: store\.step\(\) returned commit 0 but store\.committed\(\) is 1/,
+  )
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                const ended = s.store.step(run)
+                return ended.kind === 'committed' ? { kind: 'committed', commit: Number.NaN } : ended
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /store check "commit advances monotonically.*failed: store\.step\(\) returned non-finite commit \(NaN\)/,
+  )
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  const ended = s.store.step(run)
+                  if (c === 4 && ended.kind === 'committed') return { kind: 'committed', commit: 0 }
+                  return ended
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+            }
+          },
+        }),
+      /store check "with a watermark.*failed: .*store\.step\(\) returned commit 0 but store\.committed\(\) is 1/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let steps = 0
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  const ended = s.store.step(run)
+                  steps += 1
+                  if (c === 5 && steps >= 2 && ended.kind === 'committed') {
+                    return { kind: 'committed', commit: Number.NaN }
+                  }
+                  return ended
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+              crash: () => 1,
+            }
+          },
+        }),
+      /store check "crash between commit and sync.*failed: prefix equivalence violated: store\.step\(\) returned non-finite commit \(NaN\)/,
+    )
+  }
+
+  // finish(): non-finite committed() before sync() and during sync() (R2-2)
+  {
+    let syncCalls = 0
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let steps = 0
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  const ended = s.store.step(run)
+                  steps += 1
+                  return ended
+                },
+                committed: () => (steps >= 2 ? Number.NaN : s.store.committed()),
+                watch: () => () => {},
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => {
+                syncCalls += 1
+              },
+            }
+          },
+        }),
+      /non-finite store numbers before sync\(\)/,
+    )
+    equal(syncCalls, 0, 'NaN committed() before sync() failed before invoking sync()')
+  }
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let inSync = false
+          return {
+            store: {
+              ...s.store,
+              committed: () => (inSync ? Number.NaN : s.store.committed()),
+              durable: () => 0,
+              watch: () => () => {},
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              inSync = true
+            },
+          }
+        },
+      }),
+    /non-finite store numbers during sync\(\)/,
+  )
+
+  // Case 3: every non-finite guard in checkRead, observedStore.durable, and watch.durable (R2-2)
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: false })
+            let reads = 0
+            return {
+              store: {
+                ...s.store,
+                durable: () => {
+                  if (c !== 3) return s.store.durable()
+                  reads += 1
+                  // read 1 = initial maxDurable, read 2 = checkRead('after start') (watermark: false skips startup read)
+                  return reads === 2 ? Number.NaN : s.store.durable()
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+            }
+          },
+        }),
+      /store check "what a store calls durable never goes back" failed: non-finite store numbers \(after start\): durable=NaN/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: false })
+            let started = false
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  const ended = s.store.step(run)
+                  started = true
+                  return ended
+                },
+                committed: () => (c === 3 && started ? Number.NaN : s.store.committed()),
+              },
+              put: s.store.put,
+              get: s.store.get,
+            }
+          },
+        }),
+      /store check "what a store calls durable never goes back" failed: non-finite store numbers \(after start\): durable=0, committed=NaN/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let reads = 0
+            return {
+              store: {
+                ...s.store,
+                durable: () => {
+                  if (c !== 3) return s.store.durable()
+                  reads += 1
+                  // read 1 = initial maxDurable (finite 0); read 2 = observedStore.durable() during openSystem()
+                  return reads === 2 ? Number.NaN : s.store.durable()
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+            }
+          },
+        }),
+      /store check "what a store calls durable never goes back" failed: store\.durable\(\) returned non-finite number \(NaN\)/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let told
+            let fired = false
+            return {
+              store: {
+                ...s.store,
+                watch: (t) => {
+                  told = t
+                  return s.store.watch(t)
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => {
+                s.store.sync()
+                if (c === 3 && !fired) {
+                  fired = true
+                  told?.durable(Number.NaN)
+                }
+              },
+            }
+          },
+        }),
+      /store check "what a store calls durable never goes back" failed: watch durable\(NaN\) saw non-finite number/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let inWatch = false
+            return {
+              store: {
+                ...s.store,
+                committed: () => (inWatch ? Number.NaN : s.store.committed()),
+                watch: (t) =>
+                  s.store.watch({
+                    durable: (upTo) => {
+                      if (c === 3) inWatch = true
+                      try {
+                        t.durable(upTo)
+                      } finally {
+                        inWatch = false
+                      }
+                    },
+                    lost: (d, why) => t.lost(d, why),
+                  }),
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+            }
+          },
+        }),
+      /store check "what a store calls durable never goes back" failed: watch durable\(1\) saw non-finite number \(committed=NaN\)/,
+    )
+  }
+
+  // Case 5: watch.durable(-Infinity) followed by finite watch.durable(1) preserves non-finite violation (R2-2)
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let told
+            return {
+              store: {
+                ...s.store,
+                watch: (t) => {
+                  told = t
+                  return s.store.watch(t)
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+              drain: () => {
+                if (c === 5) {
+                  told?.durable(Number.NEGATIVE_INFINITY)
+                  told?.durable(1)
+                }
+              },
+              crash: () => s.store.crash().durable,
+            }
+          },
+        }),
+      /watch\.durable\(\) reported non-finite number before crash \(-Infinity\)/,
     )
   }
 })
