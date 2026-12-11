@@ -1175,7 +1175,7 @@ test('deep watch, field getter watch, and toRaw(container) for System.send and s
 })
 
 // holds: package.binding-per-field
-test('handle-form and named-form bindings do not track internal refs during sync watch, setup, send, or child', async (t) => {
+test('handle-form and named-form bindings avoid spurious ref tracking while switching atomically and safely under re-entrancy', async (t) => {
   const { sys, useState, app } = mounted(t)
   const item = state()({
     data: { n: 0 },
@@ -1335,18 +1335,44 @@ test('handle-form and named-form bindings do not track internal refs during sync
   equal(sys.read(topBound.child('mid', 'k2'))?.data.n, 1, 'explicit send after target change reaches k2')
   equal(kid.state.value?.data.n, 0)
 
-  // Atomic target switch & re-entrancy: sync watchers reading mid.state + mid.child / leaf.state see no torn pair
-  // or duplicate run, and sync scope.stop() / redirect inside a child watcher never double-disposes or desyncs
+  // Atomic target switch & re-entrancy: even when a parent flush:'pre' effect subscribes to mid.state or
+  // computed(() => mid.child('leaf')) BEFORE leaf = useState(() => mid.child('leaf')) mounts, sync watchers
+  // reading mid.state + mid.child + leaf.state see distinct k1/k2 values atomically in one run with no torn pair
+  await sys.send(topBound.child('mid', 'k2'), { type: 'INC' })
+  // Now k1.n === 1, k2.n === 2 (distinct values so any mid.state vs leaf.state tear is visible)
   const atomicTarget = ref('k1')
   const midA = scope.run(() => app.runWithContext(() => useState(() => topBound.child('mid', atomicTarget.value))))
+  const preChildComp = scope.run(() => computed(() => midA.child('leaf')))
+  scope.run(() => {
+    watchEffect(() => {
+      void midA.state.value?.data.n
+      void preChildComp.value.ref
+    })
+  })
   const leafA = scope.run(() => app.runWithContext(() => useState(() => midA.child('leaf'))))
+  // Also test a sync watcher registered BEFORE a second chained leaf mounts (so it runs ahead of leafB's sync effect)
+  let leafB
+  const seenBeforeLeaf = []
+  scope.run(() => {
+    watchEffect(
+      () => {
+        seenBeforeLeaf.push({
+          midN: midA.state.value?.data.n,
+          leafLabel: leafB?.state.value?.data.label,
+        })
+      },
+      { flush: 'sync' },
+    )
+  })
+  leafB = scope.run(() => app.runWithContext(() => useState(() => midA.child('leaf'))))
+  // Trigger one read so seenBeforeLeaf now observes leafB.state as well
   const seenAtomic = []
   scope.run(() => {
     watchEffect(
       () => {
         seenAtomic.push({
           midN: midA.state.value?.data.n,
-          childRef: midA.child('leaf').ref,
+          childRef: preChildComp.value.ref,
           leafLabel: leafA.state.value?.data.label,
         })
       },
@@ -1358,9 +1384,17 @@ test('handle-form and named-form bindings do not track internal refs during sync
     seenAtomic,
     [
       { midN: 1, childRef: 'top/mid/k1/leaf', leafLabel: 'from-k1' },
-      { midN: 1, childRef: 'top/mid/k2/leaf', leafLabel: 'from-k2' },
+      { midN: 2, childRef: 'top/mid/k2/leaf', leafLabel: 'from-k2' },
     ],
-    'sync watcher reading mid.state + mid.child + leaf.state switches atomically in one run with no torn pair',
+    'sync watcher reading mid.state + computed(mid.child) + leaf.state switches atomically in one run even when parent subscribed first',
+  )
+  equal(
+    seenBeforeLeaf,
+    [
+      { midN: 1, leafLabel: undefined },
+      { midN: 2, leafLabel: 'from-k2' },
+    ],
+    'sync watcher registered ahead of chained leaf still reads k2 leaf atomically via pull-based switchTo',
   )
 
   // Re-entrant scope.stop() during target switch must not double-dispose a sibling reader or leak subscriptions
@@ -1384,32 +1418,71 @@ test('handle-form and named-form bindings do not track internal refs during sync
   equal(sib.state.value?.data.n, 2, 'sibling reader on k1 remains live after stopper unmounted during switch')
   scopeSibling.stop()
 
-  // Re-entrant target redirect (k2 -> k3) inside a sync watcher keeps state, child, and send consistent
+  // Re-entrant target redirects: both k1 -> k2 -> k1 and one-shot k1 -> k2 -> k3 followed later by k2 stay consistent
   const redirTop = state()({
     data: { keys: ['k1', 'k2', 'k3'] },
     starts: (start) => ({ mid: start({ each: 'keys', state: midDef }) }),
   })
   const redirHandle = sys.start('rtop', redirTop)
+  await sys.send(sys.at('rtop/mid/k1'), { type: 'INC' })
+  await sys.send(sys.at('rtop/mid/k2'), { type: 'INC' })
   await sys.send(sys.at('rtop/mid/k2'), { type: 'INC' })
   await sys.send(sys.at('rtop/mid/k3'), { type: 'INC' })
   await sys.send(sys.at('rtop/mid/k3'), { type: 'INC' })
+  await sys.send(sys.at('rtop/mid/k3'), { type: 'INC' })
+  await sys.send(sys.at('rtop/mid/k1/leaf'), { type: 'LABEL', label: 'r-k1' })
+  await sys.send(sys.at('rtop/mid/k2/leaf'), { type: 'LABEL', label: 'r-k2' })
+  await sys.send(sys.at('rtop/mid/k3/leaf'), { type: 'LABEL', label: 'r-k3' })
   const rTopBound = scope.run(() => app.runWithContext(() => useState('rtop')))
-  const redirKey = ref('k1')
-  const rMid = scope.run(() => app.runWithContext(() => useState(() => rTopBound.child('mid', redirKey.value))))
+
+  // (a) k1 -> k2 -> k1 redirect back to previous target
+  const backKey = ref('k1')
+  const backMid = scope.run(() => app.runWithContext(() => useState(() => rTopBound.child('mid', backKey.value))))
+  const backLeaf = scope.run(() => app.runWithContext(() => useState(() => backMid.child('leaf'))))
   scope.run(() => {
     watchEffect(
       () => {
-        if (rMid.child('leaf').ref === 'rtop/mid/k2/leaf') redirKey.value = 'k3'
+        if (backMid.child('leaf').ref === 'rtop/mid/k2/leaf') backKey.value = 'k1'
+      },
+      { flush: 'sync' },
+    )
+  })
+  backKey.value = 'k2'
+  equal(backKey.value, 'k1')
+  equal(backMid.child('leaf').ref, 'rtop/mid/k1/leaf', 'k1 -> k2 -> k1 redirect restores child ref to k1')
+  equal(backMid.state.value?.data.n, 1, 'k1 -> k2 -> k1 redirect restores state to k1')
+  equal(backLeaf.state.value?.data.label, 'r-k1', 'k1 -> k2 -> k1 redirect restores chained leaf to k1')
+
+  // (b) one-shot k1 -> k2 -> k3 redirect, then later legitimate switch to k2
+  const redirKey = ref('k1')
+  const rMid = scope.run(() => app.runWithContext(() => useState(() => rTopBound.child('mid', redirKey.value))))
+  const rLeaf = scope.run(() => app.runWithContext(() => useState(() => rMid.child('leaf'))))
+  let redirectedOnce = false
+  scope.run(() => {
+    watchEffect(
+      () => {
+        if (!redirectedOnce && rMid.child('leaf').ref === 'rtop/mid/k2/leaf') {
+          redirectedOnce = true
+          redirKey.value = 'k3'
+        }
       },
       { flush: 'sync' },
     )
   })
   redirKey.value = 'k2'
   equal(rMid.child('leaf').ref, 'rtop/mid/k3/leaf')
-  equal(rMid.state.value?.data.n, 2, 're-entrant redirect k2 -> k3 leaves state on k3, not k2')
+  equal(rMid.state.value?.data.n, 3, 're-entrant redirect k2 -> k3 leaves state on k3')
+  equal(rLeaf.state.value?.data.label, 'r-k3', 're-entrant redirect k2 -> k3 leaves chained leaf on k3')
   await rMid.send({ type: 'INC' })
-  equal(sys.read(sys.at('rtop/mid/k3'))?.data.n, 3, 're-entrant redirect leaves send aligned with k3')
-  equal(sys.read(sys.at('rtop/mid/k2'))?.data.n, 1, 'k2 was not mutated by send after redirect to k3')
+  equal(sys.read(sys.at('rtop/mid/k3'))?.data.n, 4, 're-entrant redirect leaves send aligned with k3')
+  equal(sys.read(sys.at('rtop/mid/k2'))?.data.n, 2, 'k2 was not mutated by send after redirect to k3')
+  // Later switch back to k2 must take effect (not be dropped by stale watch oldValue)
+  redirKey.value = 'k2'
+  equal(rMid.child('leaf').ref, 'rtop/mid/k2/leaf', 'subsequent switch to k2 after k2 -> k3 redirect takes effect')
+  equal(rMid.state.value?.data.n, 2, 'subsequent switch to k2 updates state to k2')
+  equal(rLeaf.state.value?.data.label, 'r-k2', 'subsequent switch to k2 updates chained leaf to k2')
+  await rMid.send({ type: 'INC' })
+  equal(sys.read(sys.at('rtop/mid/k2'))?.data.n, 3, 'send after subsequent switch to k2 reaches k2')
 
   await sys.stop(redirHandle)
   await sys.stop(topHandle)

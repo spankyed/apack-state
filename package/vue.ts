@@ -30,6 +30,7 @@ import {
   shallowRef,
   toValue,
   watch,
+  watchEffect,
   type App,
   type ComputedRef,
   type InjectionKey,
@@ -584,34 +585,43 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       })
       return bound(system, state, () => ref)
     }
-    // Keep `currentRef` and `currentDone` in plain closure variables so sync watchers, scope disposal, and
-    // `Bound.send` never read a Vue ref. Store `{ ref, box }` together in one `held` shallowRef updated last (after
-    // acquiring `next` and releasing `prevDone`) so `Bound.child` + `Bound.state` switch atomically with zero torn
-    // reads, zero duplicate sync runs, and safe re-entrant disposal/redirection.
-    const held = shallowRef<{ readonly ref: string; readonly box: ShallowRef<Value | undefined> }>()
+    // Derive the address through a pull-based `computed` so `Bound.child` and `Bound.state` share one glitch-free
+    // reactive node (zero torn reads or duplicate sync runs even for chained `useState(() => mid.child(...))` regardless
+    // of mount order, no extraneous getter deps when the address stays the same, and no `watch` `oldValue` clobbering
+    // on re-entrant redirects). Keep `currentRef`, `currentBox`, and `currentDone` in plain closure variables so
+    // `Bound.send`, scope disposal, and target-switch bookkeeping never read a Vue ref on a caller's effect stack.
+    const resolved = computed(() => toValue(source).ref)
     let currentRef = ''
+    let currentBox: ShallowRef<Value | undefined> | undefined
     let currentDone: (() => void) | undefined
-    watch(
-      () => toValue(source).ref,
-      (ref) => {
-        const prevDone = currentDone
-        const next = reading(system, ref)
-        currentDone = next.done
-        currentRef = ref
-        prevDone?.()
-        held.value = { ref, box: next.box }
+    let disposed = false
+    const switchTo = (ref: string): ShallowRef<Value | undefined> | undefined => {
+      if (disposed) return currentBox
+      if (currentDone !== undefined && currentRef === ref) return currentBox
+      const prevDone = currentDone
+      const next = reading(system, ref)
+      currentRef = ref
+      currentBox = next.box
+      currentDone = next.done
+      prevDone?.()
+      return next.box
+    }
+    watchEffect(
+      () => {
+        switchTo(resolved.value)
       },
-      { immediate: true, flush: 'sync' },
+      { flush: 'sync' },
     )
     onScopeDispose(() => {
+      disposed = true
       currentDone?.()
       currentDone = undefined
     })
     return bound(
       system,
-      computed(() => held.value?.box.value),
+      computed(() => switchTo(resolved.value)?.value),
       () => currentRef,
-      () => held.value?.ref ?? '',
+      () => resolved.value,
     )
   }
 
