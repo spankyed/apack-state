@@ -411,3 +411,118 @@ test('checkStore calls every supplied callback unbound (this === undefined)', as
     equal(receiver, undefined, `checkStore called ${fn} unbound`)
   }
 })
+
+test('sim store with watermark: true and syncsLater: false delivers durability notifications without deadlocking', async () => {
+  const results = await checkStore({
+    create: () => {
+      const { schedule } = manualSchedule()
+      const s = sim(schedule, { watermark: true, syncsLater: false })
+      return {
+        store: s.store,
+        put: s.store.put,
+        get: s.store.get,
+        sync: () => s.store.sync(),
+        crash: () => s.store.crash().durable,
+        crashBetweenHandlers: () => s.store.failNext({ kind: 'crash-between-handlers', after: 1 }),
+      }
+    },
+  })
+  equal(results.filter((r) => r.status === 'passed').length, 6)
+})
+
+test('checkStore catches cross-channel durable regressions between store.durable() and watch.durable()', async () => {
+  // 1. watch notifies durable(3), then store.durable() caps at 2 (regression across channels)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: {
+              ...s.store,
+              durable: () => Math.min(s.store.durable(), 2),
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+          }
+        },
+      }),
+    /store\.durable\(\) went back from 3 to 2/,
+  )
+
+  // 2. store.durable() reaches 2, then watch notifies durable(1)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          let told
+          return {
+            store: {
+              ...s.store,
+              watch: (t) => {
+                told = t
+                return s.store.watch(t)
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              if (s.store.durableCount() >= 2) told?.durable(1)
+            },
+          }
+        },
+      }),
+    /watch durable\(1\) went back below 2/,
+  )
+})
+
+test('simTransact.crashBetweenHandlers disarms after the next outer transact even when fewer handlers run', () => {
+  const { schedule } = manualSchedule()
+  const t = simTransact(schedule)
+  t.crashBetweenHandlers(1)
+  // First outer transact runs only 1 nested handler: does not crash, and disarms crashBetweenHandlers
+  t.transact(() => {
+    t.transact(() => {
+      t.put('a', 1)
+    })
+  })
+  equal(t.get('a'), 1)
+  // Second outer transact runs 2 nested handlers: must NOT crash because the arm was for the previous outer transact
+  t.transact(() => {
+    t.transact(() => {
+      t.put('b', 2)
+    })
+    t.transact(() => {
+      t.put('c', 3)
+    })
+  })
+  equal(t.get('b'), 2)
+  equal(t.get('c'), 3)
+})
+
+test('checkStore Case 5 validates the recovered commit number returned by crash()', async () => {
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            crash: () => {
+              s.store.crash()
+              return 0 // lies: recovered durable 0 < synced commit 1
+            },
+          }
+        },
+      }),
+    /recovered durable \(0\) fell below synced step 1 commit \(1\)/,
+  )
+})

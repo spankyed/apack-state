@@ -2204,23 +2204,72 @@ for (const [name, kernel] of kernels) {
 
   // holds: gate.prefix-equivalence
   test(`${name}: prefix equivalence holds on watermark and durable-on-return stores across crashes, and fails without a watermark when syncs lag`, async () => {
+    const makeDef = (put) =>
+      define({
+        data: { n: 0 },
+        on: {
+          PUT: (_e, { data, tell }) => {
+            const n = data.n + 1
+            put(`p${n}`, n)
+            tell({ peer: 'window' }, { type: 'PUT', n })
+            return { data: { n } }
+          },
+        },
+        answers: { GET: (_a, { data }) => data.n },
+      })
+
+    const replayDurable = (kept) => {
+      let rows = new Map()
+      let dirty = false
+      let commit = 0
+      const unit = (run) => {
+        const [held, was] = [new Map(rows), dirty]
+        try {
+          return run()
+        } catch (error) {
+          rows = held
+          dirty = was
+          throw error
+        }
+      }
+      const refStore = {
+        watermark: false,
+        step: (run) => {
+          run(unit)
+          if (dirty) {
+            dirty = false
+            commit += 1
+          }
+          return { kind: 'committed', commit }
+        },
+        committed: () => commit,
+        durable: () => commit,
+        watch: () => () => {},
+      }
+      const refOutputs = []
+      const refDef = makeDef((k, v) => {
+        rows.set(k, v)
+        dirty = true
+      })
+      const rh = host({
+        kernel,
+        store: refStore,
+        clock: { now: () => 0, after: () => () => {} },
+        watch: { leaves: (output) => void refOutputs.push(output) },
+      })
+      for (const { input } of kept) {
+        if (input.kind === 'start') rh.input({ ...input, state: refDef })
+        else rh.input(input)
+      }
+      rh.close('reference replay done')
+      return { outputs: refOutputs, rows }
+    }
+
     const runCrashCheck = (storeOptions) =>
       everyOrder((schedule) => {
         const s = sim(schedule, storeOptions)
         const left = []
         const took = []
-        const def = define({
-          data: { n: 0 },
-          on: {
-            PUT: (_e, { data, tell }) => {
-              const n = data.n + 1
-              s.store.put(`p${n}`, n)
-              tell({ peer: 'window' }, { type: 'PUT', n })
-              return { data: { n } }
-            },
-          },
-          answers: { GET: (_a, { data }) => data.n },
-        })
         const h = host({
           kernel,
           store: s.store,
@@ -2231,7 +2280,7 @@ for (const [name, kernel] of kernels) {
             leaves: (output, commit) => void left.push({ output, commit }),
           },
         })
-        h.start('s', def)
+        h.start('s', makeDef(s.store.put))
         schedule.does(
           'caller',
           ['put 1', () => void h.send('s', { type: 'PUT' }).catch(() => {})],
@@ -2239,11 +2288,13 @@ for (const [name, kernel] of kernels) {
         )
         schedule.does('asker', ['read', () => void h.ask('s', 'GET', undefined, { from: 'r' })])
         let leftBefore = []
+        let tookBefore = []
         let recovered
         schedule.does('crash', [
           'crashes',
           () => {
             leftBefore = left.slice()
+            tookBefore = took.slice()
             recovered = s.store.crash()
             h.close('crashed')
           },
@@ -2256,17 +2307,18 @@ for (const [name, kernel] of kernels) {
               `output ${output.kind} of commit ${commit} left ahead of recovered durable ${recovered.durable}`,
             )
           }
-          // Every peer PUT(n) that left must have its row present on disk after crash
-          for (const { output } of leftBefore) {
-            if (output.kind === 'send' && output.event.type === 'PUT') {
-              const n = output.event.n
-              equal(
-                recovered.rows.get(`p${n}`),
-                n,
-                `peer PUT(${n}) left ahead of its row p${n} (durable ${recovered.durable})`,
-              )
-            }
-          }
+          const kept = tookBefore.filter(({ commit }) => commit <= recovered.durable)
+          const ref = replayDurable(kept)
+          equal(recovered.rows, ref.rows, 'recovered rows match durable-on-return reference rows')
+          ok(
+            leftBefore.length <= ref.outputs.length,
+            `crashed run emitted ${leftBefore.length} outputs, more than reference ${ref.outputs.length}`,
+          )
+          equal(
+            leftBefore.map(({ output }) => output),
+            ref.outputs.slice(0, leftBefore.length),
+            'outputs before crash are an exact prefix of durable-on-return reference outputs',
+          )
         }
       })
 

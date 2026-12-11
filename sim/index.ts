@@ -128,6 +128,7 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
   let dirty = false
   let commit = 0
   let durable = 0
+  let notifiedDurable = 0
   let lost = false
   let crashed = false
   let told: StoreTold | undefined
@@ -230,8 +231,24 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
     return { durable, rows: new Map(durableRows) }
   }
 
+  const notifyDurable = (reach: number): void => {
+    if (crashed || lost || !watermark || reach <= notifiedDurable) return
+    notifiedDurable = reach
+    told?.durable(reach)
+    if (watchFault === 'duplicate' || watchFault === 'both') {
+      schedule.later(lane('store dup'), () => told?.durable(reach))
+    }
+    if ((watchFault === 'out-of-order' || watchFault === 'both') && reach > 1) {
+      schedule.later(lane('store ooo'), () => told?.durable(reach - 1))
+    }
+  }
+
   const advanceDurable = (reach: number, notify: boolean): void => {
-    if (crashed || lost || reach <= durable) return
+    if (crashed || lost) return
+    if (reach <= durable) {
+      if (notify) notifyDurable(durable)
+      return
+    }
     const loses = options.loses
     if (loses !== undefined && loses <= reach) {
       const kept = Math.max(durable, loses - 1)
@@ -240,6 +257,7 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
       lost = true
       const why = `the store lost commit ${loses}`
       if (notify && watermark) {
+        notifiedDurable = Math.max(notifiedDurable, durable)
         told?.lost(durable, why)
         if (watchFault === 'duplicate' || watchFault === 'both') {
           schedule.later(lane('store dup'), () => told?.lost(kept, why))
@@ -252,15 +270,7 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
     }
     durable = reach
     durableRows = new Map(snapshots.get(reach) ?? rows)
-    if (notify && watermark) {
-      told?.durable(durable)
-      if (watchFault === 'duplicate' || watchFault === 'both') {
-        schedule.later(lane('store dup'), () => told?.durable(reach))
-      }
-      if ((watchFault === 'out-of-order' || watchFault === 'both') && reach > 1) {
-        schedule.later(lane('store ooo'), () => told?.durable(reach - 1))
-      }
-    }
+    if (notify) notifyDurable(durable)
   }
 
   const store: SimStore = {
@@ -327,6 +337,10 @@ export const sim = (schedule: Schedule, options: Options = {}): Sim => {
       if (!syncsLater) {
         durable = commit
         durableRows = new Map(rows)
+        if (watermark) {
+          const mine = commit
+          schedule.later(lane('store'), () => notifyDurable(mine))
+        }
       } else {
         const mine = commit
         // A store confirms a commit by itself, or a group at once: all it was given by the time it gets to it
@@ -494,6 +508,7 @@ export const simTransact = (schedule: Schedule, options: SimTransactOptions = {}
   let depth = 0
   let nestedHandlers = 0
   let crashAfter: number | undefined
+  let activeCrashAfter: number | undefined
   let crashedMidStep: Error | undefined
 
   const lanes = new Map<string, { readonly label: string }>()
@@ -524,6 +539,8 @@ export const simTransact = (schedule: Schedule, options: SimTransactOptions = {}
     depth += 1
     if (depth === 1) {
       nestedHandlers = 0
+      activeCrashAfter = crashAfter
+      crashAfter = undefined
       crashedMidStep = undefined
     }
     const [heldRows, heldDirty] = [new Map(rows), dirty]
@@ -532,8 +549,8 @@ export const simTransact = (schedule: Schedule, options: SimTransactOptions = {}
         depth -= 1
         throw crashedMidStep
       }
-      if (crashAfter !== undefined && nestedHandlers >= crashAfter) {
-        crashAfter = undefined
+      if (activeCrashAfter !== undefined && nestedHandlers >= activeCrashAfter) {
+        activeCrashAfter = undefined
         performCrash()
         crashedMidStep = new Error('simulated crash between handlers')
         depth -= 1

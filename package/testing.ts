@@ -512,16 +512,15 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     const rawStore = harness.store
     const { put, sync } = harness
     const defects: Defect[] = []
-    let maxTold = rawStore.durable()
-    let maxRead = maxTold
+    let maxDurable = rawStore.durable()
     let regression: string | undefined
 
     const checkRead = (when: string): void => {
       const cur = rawStore.durable()
       const com = rawStore.committed()
-      if (cur < maxRead) regression ??= `store.durable() went back from ${maxRead} to ${cur} (${when})`
+      if (cur < maxDurable) regression ??= `store.durable() went back from ${maxDurable} to ${cur} (${when})`
       if (cur > com) regression ??= `store.durable() (${cur}) exceeded store.committed() (${com}) (${when})`
-      if (cur > maxRead) maxRead = cur
+      if (cur > maxDurable) maxDurable = cur
     }
 
     const observedStore: Store = {
@@ -530,18 +529,18 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       committed: () => rawStore.committed(),
       durable: () => {
         const cur = rawStore.durable()
-        if (cur < maxRead) regression ??= `store.durable() went back from ${maxRead} to ${cur}`
-        if (cur > maxRead) maxRead = cur
+        if (cur < maxDurable) regression ??= `store.durable() went back from ${maxDurable} to ${cur}`
+        if (cur > maxDurable) maxDurable = cur
         return cur
       },
       watch: (told) =>
         rawStore.watch({
           durable: (upTo) => {
-            if (upTo < maxTold) regression ??= `watch durable(${upTo}) went back below ${maxTold}`
+            if (upTo < maxDurable) regression ??= `watch durable(${upTo}) went back below ${maxDurable}`
             if (upTo > rawStore.committed()) {
               regression ??= `watch durable(${upTo}) exceeded committed(${rawStore.committed()})`
             }
-            if (upTo > maxTold) maxTold = upTo
+            if (upTo > maxDurable) maxDurable = upTo
             told.durable(upTo)
           },
           lost: (durable, why) => told.lost(durable, why),
@@ -662,7 +661,28 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     if (crash === undefined) return { skipped: 'harness provides no crash() hook' }
     const defects: Defect[] = []
     const peerKeys: string[] = []
-    const sys = openSystem(harness, { onDefect: (d) => void defects.push(d) })
+    const commitByKey = new Map<string, number>()
+    let activeKey: string | undefined
+    const rawStore = harness.store
+    const observedStore: Store | undefined =
+      rawStore === undefined
+        ? undefined
+        : {
+            watermark: rawStore.watermark,
+            step: (run) => {
+              activeKey = undefined
+              const ended = rawStore.step(run)
+              if (ended.kind === 'committed' && activeKey !== undefined) commitByKey.set(activeKey, ended.commit)
+              return ended
+            },
+            committed: () => rawStore.committed(),
+            durable: () => rawStore.durable(),
+            watch: (told) => rawStore.watch(told),
+          }
+    const sys = openSystem(harness, {
+      ...(observedStore === undefined ? {} : { store: observedStore }),
+      onDefect: (d) => void defects.push(d),
+    })
     try {
       sys.peer('out', (event) => {
         peerKeys.push(event.type.slice(6))
@@ -673,6 +693,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
           data: { last: '' },
           answers: {
             SAVE: (args, { tell }) => {
+              activeKey = args.key
               put(args.key, args.value)
               tell({ peer: 'out' }, { type: `SAVED:${args.key}` })
               return answered(args.key, { data: { last: args.key } })
@@ -688,19 +709,35 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       // Step 2 commits WITHOUT calling sync: crash right between commit and sync
       let a2Answered = false
       const a2 = sys.ask(h, 'SAVE', { key: 'k2', value: 'v2' })
-      void a2.then((outcome) => {
+      void a2.outcome.then((outcome) => {
         if (outcome.ok) a2Answered = true
       })
+      // Flush microtasks so any synchronously resolved `a2.outcome` sets `a2Answered` before the crash snapshot
+      await Promise.resolve()
       await Promise.resolve()
       const peersBeforeCrash = peerKeys.slice()
       const shownBeforeCrash = sys.read(h)?.data.last
       const answeredBeforeCrash = a2Answered
-      await crash()
+      const crashedAt = await crash()
       sys.close()
 
+      const recovered = typeof crashedAt === 'number' ? crashedAt : rawStore?.durable()
+      const commit1 = commitByKey.get('k1')
+      const commit2 = commitByKey.get('k2')
       assertThat(get('k1') === 'v1', `synced row k1 did not survive crash (got ${String(get('k1'))})`)
+      if (recovered !== undefined && commit1 !== undefined) {
+        assertThat(
+          recovered >= commit1,
+          `recovered durable (${recovered}) fell below synced step 1 commit (${commit1})`,
+        )
+      }
       const k2Kept = get('k2') === 'v2'
-      if (!k2Kept) {
+      const k2AboveRecovered = recovered !== undefined && commit2 !== undefined && recovered < commit2
+      if (!k2Kept || k2AboveRecovered) {
+        assertThat(
+          !k2Kept,
+          `row k2 survived crash despite recovered durable (${String(recovered)}) < commit2 (${String(commit2)})`,
+        )
         if (peersBeforeCrash.includes('k2')) {
           throw new Error(
             'prefix equivalence violated: peer output SAVED(k2) left ahead of its rows (row k2 is missing after crash)',
