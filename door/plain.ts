@@ -40,7 +40,7 @@ type LeafBad<T> = unknown extends T
   : T extends unknown
     ? T extends Whole
       ? never
-      : T extends (...args: never[]) => unknown
+      : T extends Function
         ? 'a function'
         : T extends ReadonlyMap<unknown, unknown>
           ? 'a Map'
@@ -68,7 +68,7 @@ type LeafBad<T> = unknown extends T
 /** Non-plain kinds on extra string/literal-number properties of an `Array` subclass or intersected array. */
 type ArrayExtra<T, Seen, Depth extends readonly unknown[]> = {
   [
-    K in keyof T as K extends keyof unknown[] & string
+    K in keyof T as K extends (T extends unknown[] ? keyof unknown[] & string : keyof (readonly unknown[]) & string)
       ? never
       : number extends K
         ? never

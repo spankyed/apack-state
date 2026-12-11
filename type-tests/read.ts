@@ -433,6 +433,10 @@ export const plainOnly = [
     // @ts-expect-error Date at depth 16 (just inside cap) is refused
     data: null as unknown as Depth16Date,
   }),
+  state<{ data: Depth16Fn }>()({
+    // @ts-expect-error Function at depth 16 (just inside cap) is refused directly by LeafBad
+    data: null as unknown as Depth16Fn,
+  }),
   // Number-keyed properties and extra non-plain properties on Array subclasses / intersected arrays are refused
   state<{ data: { byNum: Record<number, Date> } }>()({
     // @ts-expect-error Date in Record<number, Date> is refused
@@ -458,6 +462,14 @@ export const plainOnly = [
     // @ts-expect-error Array subclass holding literal numeric key with Date is refused
     data: { a: new ArrNum() },
   }),
+  state<{ data: { a: readonly number[] & { push: Date } } }>()({
+    // @ts-expect-error readonly array with non-plain property named after mutable-only method is refused
+    data: { a: Object.assign([], { push: new Date() }) as readonly number[] & { push: Date } },
+  }),
+  state<{ data: { a: readonly [string, number] & { push: Date } } }>()({
+    // @ts-expect-error readonly tuple with non-plain property named after mutable-only method is refused
+    data: { a: Object.assign(['a', 1], { push: new Date() }) as unknown as readonly [string, number] & { push: Date } },
+  }),
 ]
 
 type ExactKind<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
@@ -478,6 +490,8 @@ class Secret {
 // Pin exact refused kind strings for every LeafBad arm (prevents method-bearing built-ins and supertypes from falling through to 'a function')
 export const pinnedNonPlainKinds: readonly [
   ExactKind<NonPlain<() => number>, 'a function'>,
+  ExactKind<NonPlain<Function>, 'a function'>,
+  ExactKind<NonPlain<new () => { x: number }>, 'a function'>,
   ExactKind<NonPlain<Map<string, number>>, 'a Map'>,
   ExactKind<NonPlain<ReadonlyMap<string, number>>, 'a Map'>,
   ExactKind<NonPlain<Set<string>>, 'a Set'>,
@@ -493,7 +507,7 @@ export const pinnedNonPlainKinds: readonly [
   ExactKind<NonPlain<ArrayBuffer>, 'bytes'>,
   ExactKind<NonPlain<SharedArrayBuffer>, 'bytes'>,
   ExactKind<NonPlain<Secret>, 'a class instance'>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 
 // Plain records that structurally resemble Error (name, message, stack?) and Error variants outside strict identity
 // are NOT refused by the types (runtime prototype checks still refuse real Error instances)
@@ -517,6 +531,7 @@ type PlainJson = null | boolean | number | string | readonly PlainJson[] | { rea
 type Grow<T> = { readonly v: T; readonly next: Grow<readonly T[]> | null }
 type Nest4<X> = { a: { b: { c: { d: X } } } }
 type Depth16Date = Nest4<Nest4<Nest4<Nest4<Date | null>>>>
+type Depth16Fn = Nest4<Nest4<Nest4<Nest4<Function>>>>
 type Depth17Date = { a: Depth16Date }
 
 // holds: data.plain-values

@@ -390,20 +390,66 @@ export const data: readonly Case[] = [
           )
           equal(defined(tableEmptyDef), false, 'refused empty table pass-3 liar def is not marked defined')
 
-          // Targets made non-extensible on pass 4 (still writable/configurable) isolate the descriptor frozen check
-          const nonExtDataDef = { data: { p: makePass3Liar({ x: 1 }, true) } }
+          // Isolate both arms of `held.configurable || held.writable` in `checkPlainData` and `settle`:
+          // (a) configurable: true, writable: false (dodged freezeThrough via pass-3 lie, sealed on pass 4)
+          const cfgReadOnlyData = Object.defineProperty({}, 'x', {
+            value: 1,
+            writable: false,
+            configurable: true,
+            enumerable: true,
+          })
+          const cfgDataDef = { data: { p: makePass3Liar(cfgReadOnlyData, true) } }
           ok(
-            throws(() => define(nonExtDataDef)),
-            'define refuses non-extensible writable data Proxy that dodged freezeThrough',
+            throws(() => define(cfgDataDef)),
+            'define refuses non-extensible configurable non-writable data Proxy',
           )
-          equal(defined(nonExtDataDef), false, 'refused non-extensible data pass-3 liar def is not marked defined')
+          equal(defined(cfgDataDef), false, 'refused configurable data liar def is not marked defined')
 
-          const nonExtTableDef = { on: makePass3Liar({ A: () => {} }, true) as unknown as Record<string, Handler> }
+          const cfgReadOnlyTable = Object.defineProperty({}, 'A', {
+            value: () => {},
+            writable: false,
+            configurable: true,
+            enumerable: true,
+          })
+          const cfgTableDef = { on: makePass3Liar(cfgReadOnlyTable, true) as unknown as Record<string, Handler> }
           ok(
-            throws(() => define(nonExtTableDef)),
-            'define refuses non-extensible writable handler-table Proxy that dodged freezeThrough',
+            throws(() => define(cfgTableDef)),
+            'define refuses non-extensible configurable non-writable handler-table Proxy',
           )
-          equal(defined(nonExtTableDef), false, 'refused non-extensible table pass-3 liar def is not marked defined')
+          equal(defined(cfgTableDef), false, 'refused configurable table liar def is not marked defined')
+
+          // (b) configurable: false, writable: true (posed as accessor during Object.freeze so writable stayed true)
+          const makeAccessorFreezeLiar = (target: Record<string, unknown>, key: string) => {
+            let freezing = false
+            return new Proxy(target, {
+              preventExtensions(t) {
+                freezing = true
+                return Reflect.preventExtensions(t)
+              },
+              getOwnPropertyDescriptor(t, k) {
+                if (freezing && k === key) {
+                  freezing = false
+                  return { get: () => 1, set: () => {}, enumerable: true, configurable: true }
+                }
+                return Reflect.getOwnPropertyDescriptor(t, k)
+              },
+            })
+          }
+          const wrDataDef = { data: { p: makeAccessorFreezeLiar({ x: 1 }, 'x') } }
+          ok(
+            throws(() => define(wrDataDef)),
+            'define refuses non-configurable writable data Proxy left unfrozen by Object.freeze accessor lie',
+          )
+          equal(defined(wrDataDef), false, 'refused writable data accessor-lie def is not marked defined')
+
+          const wrTableDef = {
+            on: makeAccessorFreezeLiar({ A: () => {} }, 'A') as unknown as Record<string, Handler>,
+          }
+          ok(
+            throws(() => define(wrTableDef)),
+            'define refuses non-configurable writable handler-table Proxy left unfrozen by Object.freeze accessor lie',
+          )
+          equal(defined(wrTableDef), false, 'refused writable table accessor-lie def is not marked defined')
         }
       }
 
@@ -792,6 +838,42 @@ export const data: readonly Case[] = [
         origBadMsg.includes('at origin.badOrig') && origBadMsg.includes('Date'),
         `origin input refuses Date at origin.badOrig: ${origBadMsg}`,
       )
+
+      // Proxy that poses an own key as an accessor during Object.freeze leaves that data property writable; both
+      // kernels must refuse it naming the path and never cache it as verified-frozen
+      {
+        const target: Record<string, unknown> = { x: 1 }
+        let freezing = false
+        const accessorFreezeLiar = new Proxy(target, {
+          preventExtensions(t) {
+            freezing = true
+            return Reflect.preventExtensions(t)
+          },
+          getOwnPropertyDescriptor(t, k) {
+            if (freezing && k === 'x') {
+              freezing = false
+              return { get: () => 1, set: () => {}, enumerable: true, configurable: true }
+            }
+            return Reflect.getOwnPropertyDescriptor(t, k)
+          },
+        })
+        const beforeLiar = b.read('s')?.data['n']
+        const liarOut1 = b.event('s', carrying('SET', accessorFreezeLiar))
+        const liarMsg1 = only(liarOut1, 'defect').message
+        ok(
+          liarMsg1.includes('at event.value.x') && liarMsg1.includes('could not be frozen'),
+          `kernel refuses Object.freeze accessor-lie Proxy naming path: ${liarMsg1}`,
+        )
+        equal(b.read('s')?.data['n'], beforeLiar, 'accessor-lie Proxy event is not taken')
+        // Verify it was NOT cached as verifiedFrozen/alreadyFrozen: mutating target to a Date/cycle is still refused
+        target['x'] = new Date(0)
+        const liarOut2 = b.event('s', carrying('SET', accessorFreezeLiar))
+        const liarMsg2 = only(liarOut2, 'defect').message
+        ok(
+          liarMsg2.includes('at event.value.x') && liarMsg2.includes('Date'),
+          `uncached accessor-lie Proxy with mutated Date is refused on re-entry: ${liarMsg2}`,
+        )
+      }
 
       // 5. Lying-prototype Proxy refused identically at every entry point (never leaks Map into state)
       for (const [label, makeProxy] of [

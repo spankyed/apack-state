@@ -206,6 +206,33 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'Error with numeric non-string message falls back to safeText(error) rather than String(raw)',
+      () => {
+        const err = new Error('orig')
+        Object.defineProperty(err, 'message', { value: 123, configurable: true })
+        throw err
+      },
+      (f) => {
+        equal(f.message, 'Error: 123')
+        equal(f.error.name, 'Error')
+        equal(f.error.message, '')
+      },
+    ],
+    [
+      'thrown plain object holding a nested non-enumerable getter becomes { name: Thrown, message }',
+      () => {
+        throw {
+          nested: Object.defineProperty({}, 'g', {
+            get: () => 1,
+            enumerable: false,
+          }),
+        }
+      },
+      (f) => {
+        equal(f.error.name, 'Thrown')
+      },
+    ],
+    [
       'thrown plain object holding a getter becomes { name: Thrown, message }',
       () => {
         throw Object.defineProperty({}, 'g', { get: () => 1, enumerable: true })

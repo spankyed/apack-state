@@ -3677,6 +3677,33 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'Error with numeric non-string message falls back to safeText(error) rather than String(raw)',
+      () => {
+        const err = new Error('orig')
+        Object.defineProperty(err, 'message', { value: 123, configurable: true })
+        throw err
+      },
+      (failure) => {
+        equal(failure.message, 'Error: 123')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+      },
+    ],
+    [
+      'thrown plain object holding a nested non-enumerable getter becomes { name: Thrown, message }',
+      () => {
+        throw {
+          nested: Object.defineProperty({}, 'g', {
+            get: () => 1,
+            enumerable: false,
+          }),
+        }
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+      },
+    ],
+    [
       'Error with non-string name, message, stack and undefined cause is normalised plain without a defect',
       () => {
         const err = new Error('orig', { cause: undefined })

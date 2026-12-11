@@ -126,6 +126,9 @@ const walk = (value: object, enter: (value: object) => void, root?: string, coll
       throw new Refused(
         `a value at ${pathOf(open, root)} reads ${String(key)} through a getter, so it is not one value`,
       )
+    // A Proxy that posed an own key as an accessor during Object.freeze leaves that data property writable
+    if (enter !== nothing && held.writable)
+      throw new Refused(`a value at ${pathOf(open, root)} could not be frozen, so it is not one value`)
     const inner: unknown = held.value
     if (typeof inner === 'function') throw new Refused(`a value at ${pathOf(open, root)} is not plain data (function)`)
     if (typeof inner !== 'object' || inner === null) continue
