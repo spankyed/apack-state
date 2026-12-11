@@ -76,9 +76,11 @@ Stop, and report the question with what was found, when:
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
 
-0a, 1, 2, 3, 4, 5, 9, 12 and 15 are merged (pull requests 252, 247, 256, 249, 260, 250, 257, 258 and 259). Whatever
-merges after 0a keeps its feature passing. 17 goes after 9. 15 and 16 are taken straight after 1. 12, 13, 15, 16 and 17
-land before apack moves.
+0a, 1, 2, 3, 4, 5, 9, 12 and 15 are merged (pull requests 252, 247, 256, 249, 260, 250, 257, 258 and 259, with follow-up
+fixes 261, 262 and 263; row 16’s tail-loss part — `sim/` `loseTail`, unknown-after-loss, and `checkStore` case 7 —
+landed early in pull request 259 and was trimmed to row 16’s three guarantees in row 15’s follow-up fix, to be reviewed
+as new in row 16). Whatever merges after 0a keeps its feature passing. 17 goes after 9. 15 and 16 are taken straight
+after 1. 12, 13, 15, 16 and 17 land before apack moves.
 
 **Not in this plan**, each needing a plan of its own once 1 to 8 are merged: the workspace, the manual, the rest of
 section 8, the paper, and apack's move. Three more are owed before apack moves and have no row here:
@@ -533,9 +535,16 @@ re-run what read only `data.a`. `Bound.send` returns the promise `System.send` g
 **Not in scope.** The router binding. Row 0 merges pull request 245, which takes it off `master`, and row 14
 builds it again. If `package/vue-router.ts` is still on the tree, row 0 is not done: stop.
 
-**Must stay true.** `useState`'s surface is unchanged. Fields are compared by identity, which the kernel's
-sharing makes exact. A field read for the first time after a publication sees the current value. Nothing is
-leaked when a component is unmounted.
+**Must stay true.** `useState`'s call signature and return shape are unchanged. Tracking fields apart keeps the outer
+snapshot containers (`state.value`, `data`, `pending`, `armed`, and per-key tables) as identity-stable read-only mirror
+proxies while field values stay frozen kernel values: a shallow `watch(bound.state, cb)` or
+`watch(() => bound.state.value.data, cb)` no longer fires on per-field steps (use a field getter or `{ deep: true }`),
+`Bound.send` unwraps mirror proxies automatically, and `toRaw(bound.state.value)` always returns the frozen kernel
+snapshot (and its `.data`, `.pending`, `.armed` objects) for raw `System.send` or `structuredClone` while `toRaw` on a
+child container yields to an own `__v_raw` key (0 shallow whole-state watches and 0 whole-container `structuredClone` /
+raw `System.send` uses across 144 `useState` sites in apack). Fields are compared by identity, which the kernel's
+sharing makes exact. A field read for the first time after a publication sees the current value. Nothing is leaked when
+a component is unmounted.
 
 **Pitfalls.** Deep reactivity: only the top-level fields of `data` are tracked apart, unless measurement says
 otherwise. Tracking `at`, pending work and armed timers must still work. `legacy`'s `src/mirror.ts` did this and

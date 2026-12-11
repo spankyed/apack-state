@@ -95,6 +95,7 @@ export interface World {
   /** Every ask the kernel was given, by its asker. */
   readonly asked: ReadonlySet<string>
   readonly defects: readonly string[]
+  readonly traces: readonly { readonly about: string; readonly line: string }[]
   readonly works: ReadonlyMap<number, Flight>
   readonly holds: ReadonlyMap<number, Held>
   /** The commits the gate dropped, each with why. */
@@ -128,6 +129,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
   const ends = new Map<string, Outcome[]>()
   const asked = new Set<string>()
   const defects: string[] = []
+  const traces: { readonly about: string; readonly line: string }[] = []
   const works = new Map<number, Flight>()
   const holds = new Map<number, Held>()
   const dropped: { commit: number; why: string }[] = []
@@ -165,7 +167,10 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
       return s.calls(kind, id, run, done)
     },
     ...(options.limits === undefined ? {} : { limits: options.limits }),
-    outside: { defect: ({ message }) => void defects.push(message) },
+    outside: {
+      defect: ({ message }) => void defects.push(message),
+      trace: (about, line) => void traces.push({ about, line }),
+    },
     watch: {
       stepped: (step) => {
         if (step.input.kind === 'ask') asked.add(step.input.from)
@@ -255,6 +260,7 @@ export const world = (schedule: Schedule, kernel: Kernel, options: Options = {})
     ends,
     asked,
     defects,
+    traces,
     works,
     holds,
     dropped,
