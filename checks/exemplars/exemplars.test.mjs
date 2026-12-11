@@ -380,6 +380,23 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'Error with non-string name, message, stack and undefined cause is normalised plain without a defect',
+      () => {
+        const err = new Error('orig', { cause: undefined })
+        Object.defineProperty(err, 'name', { value: new Map(), configurable: true })
+        Object.defineProperty(err, 'message', { value: new Map(), configurable: true })
+        Object.defineProperty(err, 'stack', { value: new Map(), configurable: true })
+        throw err
+      },
+      (f) => {
+        equal(typeof f.message, 'string')
+        equal(f.error.name, 'Error')
+        equal(f.error.message, '')
+        ok(!('stack' in f.error))
+        ok(!('cause' in f.error))
+      },
+    ],
+    [
       'lying Proxy hiding a non-plain Map on first ownKeys call',
       () => {
         let lied = false

@@ -307,6 +307,20 @@ export const data: readonly Case[] = [
             `define refuses revoked-prototype Proxy naming path: ${revokedProtoMsg}`,
           )
         }
+        // Anonymous constructor with empty name reports (non-plain object), not ()
+        {
+          const Anon = Object.defineProperty(function () {}, 'name', { value: '' }) as unknown as new () => object
+          let anonMsg = ''
+          try {
+            define({ data: { v: new Anon() } })
+          } catch (error) {
+            anonMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            anonMsg.includes('at v') && anonMsg.includes('is not plain data (non-plain object)'),
+            `define formats empty-name constructor as (non-plain object): ${anonMsg}`,
+          )
+        }
       }
 
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
@@ -545,6 +559,16 @@ export const data: readonly Case[] = [
         )
         equal(chDefect.error, undefined, 'revoked-prototype Proxy in handler change is refused, not thrown')
         equal(logOf(chOut)?.handled[0]?.outcome, 'refused', 'revoked-prototype Proxy logs outcome refused')
+      }
+
+      // Anonymous constructor with empty name reports (non-plain object), not () in both kernels
+      {
+        const Anon = Object.defineProperty(function () {}, 'name', { value: '' }) as unknown as new () => object
+        const anonMsg = only(b.event('s', carrying('SET', { v: new Anon() })), 'defect').message
+        ok(
+          anonMsg.includes('at event.value.v') && anonMsg.includes('is not plain data (non-plain object)'),
+          `event formats empty-name constructor as (non-plain object): ${anonMsg}`,
+        )
       }
 
       // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept

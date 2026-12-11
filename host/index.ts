@@ -418,10 +418,8 @@ const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unkn
         // Ignore throwing getter on error code
       }
       try {
-        if ('cause' in thrown) {
-          rawCause = (thrown as { readonly cause?: unknown }).cause
-          if (rawCause !== undefined) hasCause = true
-        }
+        rawCause = (thrown as { readonly cause?: unknown }).cause
+        if (rawCause !== undefined) hasCause = true
       } catch {
         // Ignore throwing getter on error cause
       }

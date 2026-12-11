@@ -1,7 +1,7 @@
 // What an author is handed of data cannot be written, at any depth, and what was read can be handed on as it is. Each
 // refusal is under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { answered, state, stateIn, type Read } from '../door/index.ts'
+import { answered, state, stateIn, type AskShape, type CallShape, type Read } from '../door/index.ts'
 import type { NonPlain, PlainDeclared } from '../door/plain.ts'
 import type { Handle, System } from '../runtime/index.ts'
 import { vueBinding } from '../package/vue.ts'
@@ -538,6 +538,33 @@ export const genericStateFactories = [
     state<{ calls: { a: { single: T }; b: { single: Date } } }>()({
       calls: (call) => ({ a: call.single({ work: () => 1 }), b: call.single({ work: () => 1 }) }),
     }),
+  <C extends Record<string, CallShape>>(x: {}): PlainDeclared<
+    { calls: C; progress: Date },
+    never,
+    Record<never, never>,
+    never
+  > =>
+    // @ts-expect-error concrete Date in progress beside generic calls map C is refused
+    x,
+  <CallA extends CallShape>(x: {}): PlainDeclared<
+    { calls: { a: CallA; b: { single: Date } } },
+    never,
+    Record<never, never>,
+    never
+  > =>
+    // @ts-expect-error concrete Date in calls.b beside generic CallShape CallA is refused
+    x,
+  <Q extends AskShape>(x: {}): PlainDeclared<{}, never, { A: Q; B: { args: Date; answer: number } }, never> =>
+    // @ts-expect-error concrete Date in ask B beside generic AskShape Q is refused
+    x,
+  // Pure generic calls / CallShape / AskShape with plain siblings still compile:
+  <C extends Record<string, CallShape>>(x: {}): PlainDeclared<
+    { calls: C; progress: number },
+    never,
+    Record<never, never>,
+    never
+  > => x,
+  <Q extends AskShape>(x: {}): PlainDeclared<{}, never, { A: Q; B: { args: number; answer: string } }, never> => x,
   <T>() =>
     // @ts-expect-error concrete Date in ask answer beside generic T in ask args is refused
     state<{}, never, { FETCH: { args: T; answer: Date } }>()({ answers: { FETCH: () => new Date() } }),

@@ -3664,6 +3664,23 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'Error with non-string name, message, stack and undefined cause is normalised plain without a defect',
+      () => {
+        const err = new Error('orig', { cause: undefined })
+        Object.defineProperty(err, 'name', { value: new Map(), configurable: true })
+        Object.defineProperty(err, 'message', { value: new Map(), configurable: true })
+        Object.defineProperty(err, 'stack', { value: new Map(), configurable: true })
+        throw err
+      },
+      (failure) => {
+        equal(typeof failure.message, 'string')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+        ok(!('stack' in failure.error))
+        ok(!('cause' in failure.error))
+      },
+    ],
+    [
       'object whose prototype has name Error without empty message is not treated as Error',
       () => {
         const fakeProto = { name: 'Error' }
