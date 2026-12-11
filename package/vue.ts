@@ -9,13 +9,18 @@
 // A component reads and sends. It does not ask: an ask is work with an owner, and a component is not one.
 //
 // Each running state is mirrored a field at a time over the kernel's own frozen snapshot: on each publication the
-// mirror swaps `current` atomically and bumps one step version, while lazy per-field `computed` slots (held via
-// `WeakRef` + `FinalizationRegistry` so unsubscribed slots and dynamic keys are collected once readers unmount)
-// compare values by identity (`Object.is`). That guarantees:
+// mirror swaps `current` atomically and bumps one step version (via a write-only counter so sending inside an effect
+// never tracks the version), while lazy per-field `computed` slots (held via `WeakRef` + `FinalizationRegistry` so
+// unsubscribed slots and dynamic keys are collected once readers unmount) compare values by identity (`Object.is`).
+// That guarantees:
 // - zero torn snapshots and zero duplicate runs even for `{ flush: 'sync' }` watchers reading multiple fields or `within`,
-// - zero needless runs of `watchEffect` or `computed` reading untouched fields,
+// - zero needless runs of `watchEffect` or `computed` reading untouched fields (or sending without reading state),
 // - exact kernel key order (`Reflect.ownKeys`) on `data`, `pending`, `armed`, and their per-key tables,
-// - values handed out as the kernel froze them, never copied and never deep-proxied.
+// - identity-stable read-only mirror proxies for the outer snapshot containers (`state.value`, `data`, `pending`,
+//   `armed`, and per-key `pending`/`armed` tables) whose field values are handed out as the kernel froze them, never
+//   copied and never deep-proxied; `Bound.send` unwraps mirror proxies automatically, `toRaw()` returns the frozen
+//   kernel object for raw `System.send` or `structuredClone`, and whole-state or whole-data watches use `{ deep: true }`
+//   or a field getter (shallow `watch(bound.state, cb)` fires only on start, stop, or target change).
 import {
   computed,
   inject,
@@ -192,13 +197,13 @@ interface EachTracker {
 interface Mirror {
   current: Value
   readonly version: ShallowRef<number>
+  versionNum: number
   readonly view: Value
   dataKeysVer: number
   pendingKeysVer: number
   armedKeysVer: number
   readonly pendingEach: Map<string, EachTracker>
   readonly armedEach: Map<string, EachTracker>
-  readonly onStop: (() => void)[]
   stopped: boolean
   readonly stop: () => void
 }
@@ -216,10 +221,6 @@ const makeTracked = (
   const keysSlot = computed(() => {
     void mirror.version.value
     return getKeysVer()
-  })
-  mirror.onStop.push(() => {
-    valSlots.clear()
-    hasSlots.clear()
   })
 
   const readProp = (prop: PropertyKey): unknown => {
@@ -353,19 +354,16 @@ const makeMirror = (now: Value): Mirror => {
   const mirror: Mirror = {
     current: now,
     version,
+    versionNum: 0,
     view: undefined as unknown as Value,
     dataKeysVer: 0,
     pendingKeysVer: 0,
     armedKeysVer: 0,
     pendingEach: new Map(),
     armedEach: new Map(),
-    onStop: [],
     stopped: false,
     stop: () => {
-      if (mirror.stopped) return
       mirror.stopped = true
-      for (const clear of mirror.onStop) clear()
-      mirror.onStop.length = 0
     },
   }
 
@@ -467,8 +465,10 @@ const syncMirror = (mirror: Mirror, now: Value): void => {
     syncEachKeys(prev.armed, now.armed, mirror.armedEach)
   }
   // Swap the backing snapshot atomically BEFORE triggering so no synchronous watcher ever sees a torn step.
+  // Write a plain counter into `version.value` (never `+= 1`) so an effect that calls `bound.send` never tracks it.
   mirror.current = now
-  mirror.version.value += 1
+  mirror.versionNum += 1
+  mirror.version.value = mirror.versionNum
 }
 
 interface Entry {

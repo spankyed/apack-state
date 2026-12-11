@@ -535,9 +535,15 @@ re-run what read only `data.a`. `Bound.send` returns the promise `System.send` g
 **Not in scope.** The router binding. Row 0 merges pull request 245, which takes it off `master`, and row 14
 builds it again. If `package/vue-router.ts` is still on the tree, row 0 is not done: stop.
 
-**Must stay true.** `useState`'s surface is unchanged. Fields are compared by identity, which the kernel's
-sharing makes exact. A field read for the first time after a publication sees the current value. Nothing is
-leaked when a component is unmounted.
+**Must stay true.** `useState`'s call signature and return shape are unchanged. Tracking fields apart keeps the outer
+snapshot containers (`state.value`, `data`, `pending`, `armed`, and per-key tables) as identity-stable read-only mirror
+proxies while field values stay frozen kernel values: a shallow `watch(bound.state, cb)` or
+`watch(() => bound.state.value.data, cb)` no longer fires on per-field steps (use a field getter or `{ deep: true }`),
+`Bound.send` unwraps mirror proxies automatically, and `toRaw(...)` returns the frozen kernel object for raw
+`System.send` or `structuredClone` (0 shallow whole-state watches and 0 whole-container `structuredClone` / raw
+`System.send` uses across 144 `useState` sites in apack). Fields are compared by identity, which the kernel's sharing
+makes exact. A field read for the first time after a publication sees the current value. Nothing is leaked when a
+component is unmounted.
 
 **Pitfalls.** Deep reactivity: only the top-level fields of `data` are tracked apart, unless measurement says
 otherwise. Tracking `at`, pending work and armed timers must still work. `legacy`'s `src/mirror.ts` did this and
