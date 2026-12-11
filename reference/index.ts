@@ -21,6 +21,7 @@ import {
   type Follows,
   FORWARD_WORK,
   forwardAnswer,
+  type Forwarded,
   type ForwardTarget,
   forwarding,
   given,
@@ -1994,8 +1995,26 @@ const launchAnswer = (
   w.out.push({ kind: 'launch', work: id, ref, fn, input, ...(asked.from === undefined ? {} : { asked: asked.from }) })
 }
 
-const forwardTarget = (forwarded: ForwardTarget): ForwardTarget =>
-  Object.freeze({ to: forwarded.to, ask: forwarded.ask, args: forwarded.args })
+const ownData = (value: object, key: string): unknown => {
+  const held = Object.getOwnPropertyDescriptor(value, key)
+  if (held === undefined) throw new Refused(`a forwarded answer has no ${key}`)
+  if ('get' in held || 'set' in held) throw new Refused(`a forwarded answer reads ${key} through a getter`)
+  return held.value
+}
+
+const forwardTarget = (forwarded: Forwarded): ForwardTarget => {
+  const proto = Object.getPrototypeOf(forwarded)
+  if (proto !== Object.prototype && proto !== null) throw new Refused('a forwarded answer is not plain data')
+  const rawTo = ownData(forwarded, 'to')
+  const to = typeof rawTo === 'string' ? rawTo : targetOf(rawTo)
+  if (to === undefined) throw new Refused('what it forwards to is neither an address, a peer nor a root')
+  const ask = ownData(forwarded, 'ask')
+  if (typeof ask !== 'string') throw new Refused('a forwarded answer’s ask is not text')
+  const args = ownData(forwarded, 'args')
+  const target: ForwardTarget = { to, ask, args }
+  freeze(target, 'forward')
+  return target
+}
 
 /**
  * What a handler of an ask returned, as the outcome it means, with any change beside it made, or `undefined` where
@@ -2015,12 +2034,12 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
       apply(w, ref, value.next)
       return outcome
     }
-    if (!isForwarded(told)) freeze(told, 'answer')
+    const target = isForwarded(told) ? forwardTarget(told) : undefined
+    if (target === undefined) freeze(told, 'answer')
     apply(w, ref, value.next)
-    if (isForwarded(told)) {
+    if (target !== undefined) {
       if (!current(w, ref).entered.includes(asked.entry))
         throw new Refused(`the change beside the forwarded answer to ${asked.name} left the state that answers it`)
-      const target = forwardTarget(told)
       return void launchAnswer(w, ref, asked, FORWARD_WORK, target, target)
     }
     return { ok: true, value: told }

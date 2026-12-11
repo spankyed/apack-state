@@ -1097,10 +1097,10 @@ export interface BuiltFor<Kind extends string, Against> extends Built<Kind> {
 }
 
 /**
- * What prepare hands its work, of all it may return: what it forwards, or answers beside a change, is the answer's and
- * no input. `never` where that is all it returns, since the work then never runs.
+ * What prepare hands its work, of all it may return: what it refuses, forwards, or answers beside a change is the
+ * answer's and no input. `never` where that is all it returns, since the work then never runs.
  */
-type Handed<In> = In extends Forwarded | Answered ? never : In
+type Handed<In> = In extends Forwarded | Answered | Refusal ? never : In
 
 interface Phases<
   R,

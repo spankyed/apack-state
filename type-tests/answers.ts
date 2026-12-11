@@ -711,4 +711,28 @@ export const doneInput = [
       closed,
     },
   }),
+  // A prepare that always returns refuse(...) infers `never` for work's input and done's scope.input
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: (_args, { refuse }) => refuse('empty', 'always refused'),
+            work: async (input) => {
+              const impossible: never = input
+              return impossible
+            },
+            done: (_outcome, { input }) => {
+              const impossible: never = input
+              void impossible
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
 ]

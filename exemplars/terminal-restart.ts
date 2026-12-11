@@ -3,10 +3,10 @@
 //
 // In apack, restarting a terminal was a step-work-step-work-step async chain: `BEGIN_RESTART` -> terminate old +
 // open/adopt session -> `ATTACH_RESTARTED` -> optional `session.keep(true)` -> `COMMIT_RESTARTED`. To coordinate
-// that across async awaits it maintained a `restarting` promise Map for coalescing, an `awaitRestore` promise +
+// that across async `await` points it maintained a `restarting` promise Map for coalescing, an `awaitRestore` promise +
 // AbortSignal barrier, a `pendingSteps` cancellation Set, `dispatchStep`, and four `isActive()` guards.
 //
-// Here the restart is states — no sequence builder and no `awaits`:
+// Here the restart is states — no sequence builder and no callback-based answers:
 // - The parent `terminalSystem` starts in `booting` (postponing `RESTART_TERMINAL` until restore finishes) and moves
 //   to `ready`, starting one `terminal` child per id.
 // - Each `terminal` child has `running`, `crashed`, and compound `restarting` (`postpones: ['WAIT_RESTART']`) with

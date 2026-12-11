@@ -1,5 +1,12 @@
 // Forwarded answers and the guarantee that no runtime-created function lives in a configuration.
-import { answered, define, type Outcome, type Output, type WorkScope } from '../contract/index.ts'
+import {
+  answered,
+  define,
+  forwarding as makeForward,
+  type Outcome,
+  type Output,
+  type WorkScope,
+} from '../contract/index.ts'
 import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok } from './expect.ts'
 
@@ -52,6 +59,55 @@ const functionsIn = (root: unknown): Set<Function> => {
   }
   walk(root)
   return fns
+}
+
+/** Finds an in-flight work entry inside `config` by its work id without assuming container layout. */
+const workEntryIn = (
+  root: unknown,
+  workId: number,
+): { readonly input: unknown; readonly forward: unknown } | undefined => {
+  const seen = new Set<unknown>()
+  const walk = (value: unknown): { readonly input: unknown; readonly forward: unknown } | undefined => {
+    if (typeof value !== 'object' || value === null || seen.has(value)) return undefined
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const hit = walk(item)
+        if (hit !== undefined) return hit
+      }
+      return undefined
+    }
+    if (value instanceof Map) {
+      for (const item of value.values()) {
+        const hit = walk(item)
+        if (hit !== undefined) return hit
+      }
+      return undefined
+    }
+    if (value instanceof Set) {
+      for (const item of value) {
+        const hit = walk(item)
+        if (hit !== undefined) return hit
+      }
+      return undefined
+    }
+    const rec = value as Record<PropertyKey, unknown>
+    if (
+      Object.prototype.hasOwnProperty.call(rec, 'id') &&
+      rec['id'] === workId &&
+      Object.prototype.hasOwnProperty.call(rec, 'flying') &&
+      Object.prototype.hasOwnProperty.call(rec, 'input') &&
+      Object.prototype.hasOwnProperty.call(rec, 'forward')
+    ) {
+      return { input: rec['input'], forward: rec['forward'] }
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      const hit = walk(rec[key])
+      if (hit !== undefined) return hit
+    }
+    return undefined
+  }
+  return walk(root)
 }
 
 export const forwarding: readonly Case[] = [
@@ -177,6 +233,62 @@ export const forwarding: readonly Case[] = [
         [false, 'abandoned'],
         'leaving the state ends a forwarded ask abandoned',
       )
+
+      // Direct contract `forwarding(...)` and forged objects are validated and frozen through before launching
+      let getterRan = 0
+      const mutableArgs = { x: 1 }
+      const rawForward = define({
+        data: { n: 0 },
+        answers: {
+          FN: () => makeForward('other', 'FN', () => 42),
+          BESIDE_FN: () =>
+            answered(
+              makeForward('other', 'BESIDE_FN', () => 99),
+              { data: { n: 9 } },
+            ),
+          MAP: () => makeForward('other', 'MAP', new Map([['a', 1]])),
+          BAD_TO: () => makeForward(123 as never, 'GET', { x: 1 }),
+          BAD_ASK: () => makeForward('other', 456 as never, { x: 1 }),
+          GETTER: () => ({
+            [Symbol.for('@apackdev/state/forwarded')]: true,
+            get to() {
+              getterRan++
+              return 'other'
+            },
+            ask: 'GET',
+            args: {},
+          }),
+          NON_PLAIN: () =>
+            Object.assign(new Map(), {
+              [Symbol.for('@apackdev/state/forwarded')]: true,
+              to: 'other',
+              ask: 'GET',
+              args: {},
+            }),
+          INHERITED: () => Object.create(makeForward('other', 'GET', {})),
+          MUTABLE: () => makeForward('other', 'GET', mutableArgs),
+        },
+      })
+      const declaredRaw = functionsIn(rawForward)
+      b.start('raw', rawForward)
+      for (const bad of ['FN', 'BESIDE_FN', 'MAP', 'BAD_TO', 'BAD_ASK', 'GETTER', 'NON_PLAIN', 'INHERITED'] as const) {
+        const out = b.ask('raw', bad, bad, undefined)
+        equal(
+          [answersTo(out, bad)[0]?.ok, of(out, 'launch').length, of(out, 'defect').length],
+          [false, 0, 1],
+          `${bad}: invalid or non-plain Forwarded is refused with a defect and launches nothing`,
+        )
+      }
+      equal(getterRan, 0, 'getter on forged Forwarded is never invoked')
+      equal(b.read('raw')?.data['n'], 0, 'BESIDE_FN rolls back its data change when forward validation fails')
+      equal(
+        [...functionsIn(b.config)].filter((fn) => !declaredRaw.has(fn)).length,
+        0,
+        'no runtime function enters config from a refused Forwarded',
+      )
+      const mutLaunch = only(b.ask('raw', 'MUTABLE', 'mut', undefined), 'launch')
+      equal(Object.isFrozen(mutableArgs), true, 'plain args on a valid Forwarded are frozen through')
+      equal(mutLaunch.input, { to: 'other', ask: 'GET', args: { x: 1 } }, 'valid Forwarded launches with frozen target')
     },
   },
 
@@ -266,12 +378,24 @@ export const forwarding: readonly Case[] = [
         equal(extra.length, 0, `${label}: configuration must hold no function made at run time`)
       }
 
+      const checkWorkEntry = (
+        label: string,
+        launch: Extract<Output, { kind: 'launch' }>,
+        expectedForward: unknown,
+      ): void => {
+        const entry = workEntryIn(b.config, launch.work)
+        ok(entry !== undefined, `${label}: in-flight work entry exists in configuration`)
+        equal(entry?.input, launch.input, `${label}: configuration work entry keeps the launch input`)
+        equal(entry?.forward, expectedForward, `${label}: configuration work entry keeps exact forward data`)
+      }
+
       const b = bench(kernel)
       checkConfig('empty', b.config)
       const started = b.start('s', state)
       checkConfig('after start', b.config)
-      // Verify launch inputs for run, load, write
-      const startInputs = of(started, 'launch').map((l) => l.input)
+      // Verify launch inputs and in-config WorkEntry.input for run, load, write
+      const startLaunches = of(started, 'launch')
+      const startInputs = startLaunches.map((l) => l.input)
       ok(
         startInputs.some((i) => JSON.stringify(i) === JSON.stringify({ run: 1 })),
         'run launch carries its input',
@@ -284,27 +408,33 @@ export const forwarding: readonly Case[] = [
         startInputs.some((i) => JSON.stringify(i) === JSON.stringify({ write: 1 })),
         'write launch carries its input',
       )
+      for (const launch of startLaunches) checkWorkEntry(`start launch ${launch.work}`, launch, undefined)
 
       b.event('s', 'ARM')
       checkConfig('after arm', b.config)
-      const called = b.event('s', 'CALL')
-      equal(only(called, 'launch').input, { wrapped: 'payload' }, 'call launch carries its input')
+      const callLaunch = only(b.event('s', 'CALL'), 'launch')
+      equal(callLaunch.input, { wrapped: 'payload' }, 'call launch carries its input')
+      checkWorkEntry('call', callLaunch, undefined)
       checkConfig('after call', b.config)
 
       const direct = only(b.ask('s', 'DIRECT', 'a1', { x: 1 }), 'launch')
       equal(direct.input, { x: 1 }, 'direct answer launch carries ask args')
+      checkWorkEntry('DIRECT', direct, undefined)
       checkConfig('after direct ask', b.config)
 
       const noDone = only(b.ask('s', 'NO_DONE', 'a2', { x: 2 }), 'launch')
       equal(noDone.input, { x: 2 }, 'no-done answer launch carries ask args')
+      checkWorkEntry('NO_DONE', noDone, undefined)
       checkConfig('after no-done ask', b.config)
 
       const prepped = only(b.ask('s', 'PREPPED', 'a3', { x: 3 }), 'launch')
       equal(prepped.input, { args: { x: 3 }, v: 1 }, 'prepared answer launch carries prepare output')
+      checkWorkEntry('PREPPED', prepped, undefined)
       checkConfig('after prepared ask', b.config)
 
       const fwd = only(b.ask('s', 'FWD', 'a4', { x: 4 }), 'launch')
       equal(fwd.input, { to: 's/kid', ask: 'FWD', args: { x: 4 } }, 'forward launch carries plain { to, ask, args }')
+      checkWorkEntry('FWD', fwd, { to: 's/kid', ask: 'FWD', args: { x: 4 } })
       checkConfig('after forward ask', b.config)
 
       // Settle in-flight answer work and verify config stays function-free

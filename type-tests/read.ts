@@ -818,7 +818,7 @@ export const initialRead = [
 ]
 
 // A move gives the state it enters what was read as it is: a list read from data is given to a state that takes it,
-// from a handler, from an answer that moves, and from the step an answer's awaited work ends in
+// from a handler, from an answer that moves, and from a two-phase answer's `done`
 type Moved = { data: { items: string[] }; states: { open: {}; done: { given: { snapshot: string[] } } } }
 type MoveAsks = { FINISH: { args: {}; answer: 'done' }; LATER: { args: {}; answer: 'done' } }
 // holds: data.read-only-through

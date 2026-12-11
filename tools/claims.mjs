@@ -1140,7 +1140,7 @@ export const CLAIMS = [
   },
   {
     id: 'door.resolved-once',
-    says: 'In a net each name a definition hands on is resolved once, whatever its state declares: calls, timers for each key, both or neither. A `forward` to a peer, by its name or as `{ peer }`, asks that peer at the name `resolve` gave; one to any other name of the net asks it as `{ root }` at the name `resolve` gave; and so does a forward that what runs when awaited work settles gives. A `tell` and what work asks, of a peer by its name or as `{ peer }`, are handed on the same way, and `resolve` is called once for each name each of them is handed.',
+    says: 'In a net each name a definition hands on is resolved once, whatever its state declares: calls, timers for each key, both or neither. A `forward` to a peer, by its name or as `{ peer }`, asks that peer at the name `resolve` gave; one to any other name of the net asks it as `{ root }` at the name `resolve` gave; and so does a forward that a two-phase answer’s `done` gives. A `tell` and what work asks, of a peer by its name or as `{ peer }`, are handed on the same way, and `resolve` is called once for each name each of them is handed.',
     from: 'review 6252915042: a forward to a peer, from a state that declares calls or timers for each key, asked `pack/pack/svc`',
     needs: { exemplar: 2 },
   },
