@@ -82,8 +82,7 @@ that adds a claim also changes `tools/claims.mjs`.
 part — `sim/` `loseTail`, unknown-after-loss, and `checkStore` case 7 — landed early in pull request 259 and was
 trimmed to row 16’s three guarantees in row 15’s follow-up fix, to be reviewed as new in row 16). Whatever merges
 after 0a keeps its feature passing. 17 goes after 9. 18 goes after 4, 6 and 7, and before 10. 15 and 16 are taken
-straight after 1. 12, 13, 15, 16, 17 and 18 land
-before apack moves.
+straight after 1. 12, 13, 15, 16, 17 and 18 land before apack moves.
 
 **Not in this plan**, each needing a plan of its own once 1 to 8 are merged: the workspace, the manual, the rest of
 section 8, the paper, and apack's move. Three more are owed before apack moves and have no row here:
