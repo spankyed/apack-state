@@ -733,6 +733,12 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       }
       const k2Kept = get('k2') === 'v2'
       const k2AboveRecovered = recovered !== undefined && commit2 !== undefined && recovered < commit2
+      if (recovered !== undefined && commit2 !== undefined && recovered >= commit2) {
+        assertThat(
+          k2Kept,
+          `row k2 is missing after crash despite recovered durable (${recovered}) >= commit2 (${commit2})`,
+        )
+      }
       if (!k2Kept || k2AboveRecovered) {
         assertThat(
           !k2Kept,
@@ -806,16 +812,18 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
 
       crashBetweenHandlers()
       let rejected: unknown
-      try {
-        await sys.send(h, { type: 'MULTI' })
-      } catch (error) {
+      // Do not block forever on a broken watermark store whose mid-step crash failed to abort the outer step
+      const sent = sys.send(h, { type: 'MULTI' }).catch((error: unknown) => {
         rejected = error
-      }
-      assertThat(rejected instanceof CommitFailed, `expected CommitFailed on mid-step crash, got ${String(rejected)}`)
-      assertThat(sys.closed(), 'system closed after crash between handlers')
-      assertThat(get('base') === 1, `expected base row === 1 after mid-step crash, got ${String(get('base'))}`)
+      })
+      await Promise.resolve()
+      await Promise.resolve()
       assertThat(get('h1') === undefined, `handler 1 row h1 survived mid-step crash: ${String(get('h1'))}`)
       assertThat(get('h2') === undefined, `handler 2 row h2 survived mid-step crash: ${String(get('h2'))}`)
+      assertThat(sys.closed(), 'system closed after crash between handlers')
+      await sent
+      assertThat(rejected instanceof CommitFailed, `expected CommitFailed on mid-step crash, got ${String(rejected)}`)
+      assertThat(get('base') === 1, `expected base row === 1 after mid-step crash, got ${String(get('base'))}`)
       assertThat(
         !peerTypes.includes('H1') && !peerTypes.includes('H2'),
         `crashed multi-handler step emitted outputs: [${peerTypes.join(', ')}]`,

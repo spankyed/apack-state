@@ -525,4 +525,64 @@ test('checkStore Case 5 validates the recovered commit number returned by crash(
       }),
     /recovered durable \(0\) fell below synced step 1 commit \(1\)/,
   )
+
+  // Also catches a store that claims recovered >= commit2 while row k2 is missing
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            crash: () => {
+              s.store.crash() // drops row k2
+              return 2 // lies: claims commit 2 survived
+            },
+          }
+        },
+      }),
+    /row k2 is missing after crash despite recovered durable \(2\) >= commit2 \(2\)/,
+  )
+})
+
+test('checkStore Case 6 fails immediately instead of deadlocking when a broken watermark store does not abort mid-step crash', async () => {
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let armed = false
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                if (!armed) return s.store.step(run)
+                armed = false
+                let handlers = 0
+                return s.store.step((unit) =>
+                  run((inner) => {
+                    if (handlers >= 1) throw new Error('inner handler crash only; outer step commits!')
+                    const out = unit(inner)
+                    handlers += 1
+                    return out
+                  }),
+                )
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            crashBetweenHandlers: () => {
+              armed = true
+            },
+          }
+        },
+      }),
+    /handler 1 row h1 survived mid-step crash|system closed after crash between handlers/,
+  )
 })
