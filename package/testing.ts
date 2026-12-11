@@ -462,8 +462,8 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       return
     }
     const com = rawStore.committed()
-    if (Number.isFinite(com) && ended.commit !== com) {
-      record(`store.step() returned commit ${ended.commit} but store.committed() is ${com}`)
+    if (ended.commit !== com) {
+      record(`store.step() returned commit ${ended.commit} but store.committed() is ${String(com)}`)
     }
   }
 

@@ -2816,4 +2816,35 @@ test('checkStore has a firing lying store for every store-reachable contract ass
       /watch\.durable\(\) reported non-finite number before crash \(-Infinity\)/,
     )
   }
+
+  // Case 5: store.committed() returning NaN on step 2 (where finish() is not called) is caught by checkEndedCommit (R3-1)
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let steps = 0
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  steps += 1
+                  return s.store.step(run)
+                },
+                committed: () => (c === 5 && steps >= 3 ? Number.NaN : s.store.committed()),
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+              crash: () => s.store.crash().durable,
+            }
+          },
+        }),
+      /store\.step\(\) returned commit 2 but store\.committed\(\) is NaN/,
+    )
+  }
 })
