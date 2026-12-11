@@ -598,21 +598,17 @@ const isPlain = (value: object): boolean => {
 
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
-const kindOf = (value: unknown): string => {
-  if (typeof value === 'function') return 'function'
-  if (typeof value === 'object' && value !== null) {
-    const proto: unknown = Object.getPrototypeOf(value)
-    if (proto === Object.prototype || proto === null) {
-      if (ArrayBuffer.isView(value)) return 'ArrayBufferView'
-      if (Array.isArray(value)) return 'Array'
-    }
-    if (typeof proto === 'object' && proto !== null) {
-      const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
-      if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
-        const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
-        if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
-          return named.value
-        }
+const kindOf = (value: object, proto: unknown): string => {
+  if (proto === Object.prototype || proto === null) {
+    if (ArrayBuffer.isView(value)) return 'ArrayBufferView'
+    if (Array.isArray(value)) return 'Array'
+  }
+  if (typeof proto === 'object' && proto !== null) {
+    const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+    if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
+      const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
+      if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
+        return named.value
       }
     }
   }
@@ -645,21 +641,21 @@ const safeCheckPlain = (
   open?: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[],
 ): void => {
   let ok: boolean
+  let proto: unknown
   try {
-    ok = isPlain(value)
+    proto = Object.getPrototypeOf(value)
+    ok =
+      !ArrayBuffer.isView(value) &&
+      (Array.isArray(value) ? proto === Array.prototype : proto === null || proto === Object.prototype)
   } catch {
     throw new TypeError(
       `${open !== undefined ? `${what} at ${pathOf(open)}` : what} is not plain data (non-plain object)`,
     )
   }
   if (!ok) {
-    let kind = 'non-plain object'
-    try {
-      kind = kindOf(value)
-    } catch {
-      // Proxy prototype trap threw
-    }
-    throw new TypeError(`${open !== undefined ? `${what} at ${pathOf(open)}` : what} is not plain data (${kind})`)
+    throw new TypeError(
+      `${open !== undefined ? `${what} at ${pathOf(open)}` : what} is not plain data (${kindOf(value, proto)})`,
+    )
   }
 }
 

@@ -142,6 +142,25 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'Error with numeric code preserved',
+      () => {
+        throw Object.assign(new Error('http'), { code: 503 })
+      },
+      (f) => {
+        equal(f.error.code, 503)
+      },
+    ],
+    [
+      'object whose prototype has name Error without empty message is not treated as Error',
+      () => {
+        const fakeProto = { name: 'Error' }
+        throw Object.create(fakeProto)
+      },
+      (f) => {
+        equal(f.error.name, 'Thrown')
+      },
+    ],
+    [
       'thrown Array subclass becomes { name: Thrown, message }',
       () => {
         class SubArray extends Array {}

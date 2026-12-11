@@ -2,7 +2,7 @@
 // refusal is under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
 import { answered, state, stateIn, type Read } from '../door/index.ts'
-import type { PlainDeclared } from '../door/plain.ts'
+import type { NonPlain, PlainDeclared } from '../door/plain.ts'
 import type { Handle, System } from '../runtime/index.ts'
 import { vueBinding } from '../package/vue.ts'
 
@@ -324,6 +324,10 @@ export const plainOnly = [
     // @ts-expect-error class instance with private member is refused in data
     data: { conn: null },
   }),
+  state<{ data: { secret: Secret | null } }>()({
+    // @ts-expect-error private-field-only class instance (no methods) is refused in data
+    data: { secret: null },
+  }),
   // Nested inside objects, arrays, given, and nested states
   state<{ data: { nested: { items: Date[] } } }>()({
     // @ts-expect-error nested Date inside array is refused in data
@@ -402,6 +406,28 @@ export const plainOnly = [
     data: null as unknown as Depth16Date,
   }),
 ]
+
+type ExactKind<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
+class Secret {
+  #id = 1
+  readonly label = 'x'
+  readonly tag = this.#id
+}
+// Pin exact refused kind strings for every LeafBad arm (prevents method-bearing built-ins from falling through to 'a function')
+export const pinnedNonPlainKinds: readonly [
+  ExactKind<NonPlain<() => number>, 'a function'>,
+  ExactKind<NonPlain<Map<string, number>>, 'a Map'>,
+  ExactKind<NonPlain<Set<string>>, 'a Set'>,
+  ExactKind<NonPlain<WeakMap<object, number>>, 'a WeakMap'>,
+  ExactKind<NonPlain<WeakSet<object>>, 'a WeakSet'>,
+  ExactKind<NonPlain<Date>, 'a Date'>,
+  ExactKind<NonPlain<RegExp>, 'a RegExp'>,
+  ExactKind<NonPlain<Error>, 'an Error'>,
+  ExactKind<NonPlain<Promise<number>>, 'a Promise'>,
+  ExactKind<NonPlain<Uint8Array>, 'bytes'>,
+  ExactKind<NonPlain<ArrayBuffer>, 'bytes'>,
+  ExactKind<NonPlain<Secret>, 'a class instance'>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true]
 
 // Plain records that structurally resemble Error (name, message, stack?) and Error variants outside strict identity
 // are NOT refused by the types (runtime prototype checks still refuse real Error instances)

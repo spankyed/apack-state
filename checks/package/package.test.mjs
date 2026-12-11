@@ -3600,8 +3600,44 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
         throw bare
       },
       (failure) => {
+        equal(failure.message, '[object Object]')
         equal(Object.getPrototypeOf(failure.error), null)
         equal(failure.error.k, 'v')
+      },
+    ],
+    [
+      'Error with throwing code and cause getters is normalised without crashing',
+      () => {
+        const err = new Error('getters')
+        Object.defineProperty(err, 'code', {
+          get() {
+            throw new Error('code threw')
+          },
+          configurable: true,
+        })
+        Object.defineProperty(err, 'cause', {
+          get() {
+            throw new Error('cause threw')
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'getters')
+        ok(!('code' in failure.error))
+        ok(!('cause' in failure.error))
+      },
+    ],
+    [
+      'object whose prototype has name Error without empty message is not treated as Error',
+      () => {
+        const fakeProto = { name: 'Error' }
+        throw Object.create(fakeProto)
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
       },
     ],
     [
