@@ -231,6 +231,43 @@ export const data: readonly Case[] = [
           tableProtoErr instanceof TypeError,
           `define wraps throwing getPrototypeOf in table as TypeError: ${String(tableProtoErr)}`,
         )
+        // Function directly as define({ data }) is refused
+        ok(
+          throws(() => define({ data: (() => {}) as unknown as Record<string, unknown> })),
+          'define refuses a function passed directly as data',
+        )
+        // Deep diamond DAG in define({ data }) is checked in linear time (seen.has prevents exponential re-walk)
+        let diamond: Record<string, unknown> = { leaf: 1 }
+        for (let i = 0; i < 30; i++) diamond = { l: diamond, r: diamond }
+        ok(
+          Object.isFrozen(define({ data: { diamond } })),
+          'define accepts a 30-level diamond DAG without exponential walk',
+        )
+        // Array index path formatting in define({ data })
+        let listMsg = ''
+        try {
+          define({ data: { list: [new Date(0)] } })
+        } catch (error) {
+          listMsg = error instanceof Error ? error.message : String(error)
+        }
+        ok(listMsg.includes('at list[0]'), `define formats array index path as list[0]: ${listMsg}`)
+        // Exotic Array and ArrayBufferView with mutated Object.prototype or null prototype are refused without freezing
+        for (const [label, makeExotic] of [
+          ['Array with Object.prototype', () => Object.setPrototypeOf([1, 2], Object.prototype)],
+          ['Array with null prototype', () => Object.setPrototypeOf([1, 2], null)],
+          [
+            'Uint8Array(4) with Object.prototype',
+            () => Object.setPrototypeOf(new Uint8Array([1, 2, 3, 4]), Object.prototype),
+          ],
+          ['Uint8Array(0) with Object.prototype', () => Object.setPrototypeOf(new Uint8Array(0), Object.prototype)],
+        ] as const) {
+          const defObj = { data: { v: makeExotic() } }
+          ok(
+            throws(() => define(defObj)),
+            `define refuses ${label}`,
+          )
+          ok(!Object.isFrozen(defObj) && !Object.isFrozen(defObj.data), `define leaves ${label} def unfrozen`)
+        }
       }
 
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
@@ -396,6 +433,46 @@ export const data: readonly Case[] = [
         `root post-freeze lying-proto Proxy refused at args naming Map: ${rootLieMsg}`,
       )
       ok(rootLieAns?.ok === false && rootLieAns.failure.kind === 'failed', 'root post-freeze lying-proto ask failed')
+
+      // Exotic Array / ArrayBufferView with mutated Object.prototype or null prototype refused cleanly without freezing
+      for (const [label, makeExotic, expectedKind] of [
+        ['Array with Object.prototype', () => Object.setPrototypeOf([1, 2], Object.prototype), 'Array'],
+        ['Array with null prototype', () => Object.setPrototypeOf([1, 2], null), 'Array'],
+        [
+          'Uint8Array(4) with Object.prototype',
+          () => Object.setPrototypeOf(new Uint8Array([1, 2, 3, 4]), Object.prototype),
+          'ArrayBufferView',
+        ],
+        [
+          'Uint8Array(0) with Object.prototype',
+          () => Object.setPrototypeOf(new Uint8Array(0), Object.prototype),
+          'ArrayBufferView',
+        ],
+      ] as const) {
+        const wrap = { inner: makeExotic() }
+        const out = b.event('s', carrying('SET', wrap))
+        const msg = only(out, 'defect').message
+        ok(
+          msg.includes('at event.value.inner') && msg.includes(expectedKind),
+          `event refuses ${label} naming path and kind: ${msg}`,
+        )
+        ok(!Object.isFrozen(wrap), `event leaves ${label} wrapper unfrozen`)
+      }
+
+      // Path formatting for symbol keys and non-identifier string keys in both kernels
+      {
+        const sym = Symbol('k')
+        const symMsg = only(b.event('s', carrying('SET', { [sym]: new Date(0) })), 'defect').message
+        ok(
+          symMsg.includes('at event.value[Symbol(k)]') && symMsg.includes('Date'),
+          `refusal formats symbol key path: ${symMsg}`,
+        )
+        const dashMsg = only(b.event('s', carrying('SET', { 'a-b': new Date(0) })), 'defect').message
+        ok(
+          dashMsg.includes('at event.value["a-b"]') && dashMsg.includes('Date'),
+          `refusal formats non-identifier key path: ${dashMsg}`,
+        )
+      }
 
       // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept
       const cycles: readonly (readonly [string, () => unknown, string])[] = [

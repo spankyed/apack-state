@@ -3404,6 +3404,36 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'thrown Array with Object.prototype becomes { name: Thrown, message }',
+      () => {
+        throw Object.setPrototypeOf([1, 2], Object.prototype)
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '[object Array]' })
+      },
+    ],
+    [
+      'thrown Uint8Array with Object.prototype becomes { name: Thrown, message }',
+      () => {
+        throw Object.setPrototypeOf(new Uint8Array([1, 2]), Object.prototype)
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+      },
+    ],
+    [
+      'thrown plain object preserves non-enumerable own property descriptor',
+      () => {
+        throw Object.defineProperty({ a: 1 }, 'hidden', { value: 2, enumerable: false, configurable: true })
+      },
+      (failure) => {
+        equal(failure.error.a, 1)
+        const desc = Object.getOwnPropertyDescriptor(failure.error, 'hidden')
+        equal(desc?.value, 2)
+        equal(desc?.enumerable, false)
+      },
+    ],
+    [
       'Error with nested cause (Error -> CustomFailure)',
       () => {
         const inner = new Error('inner', { cause: new CustomFailure('root') })

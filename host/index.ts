@@ -250,8 +250,10 @@ export interface Host {
 }
 
 const makePlainContainer = (value: object): object | undefined => {
+  if (ArrayBuffer.isView(value)) return undefined
   const proto: unknown = Object.getPrototypeOf(value)
-  if (Array.isArray(value) && proto === Array.prototype) {
+  if (Array.isArray(value)) {
+    if (proto !== Array.prototype) return undefined
     const lengthDesc = Object.getOwnPropertyDescriptor(value, 'length')
     const len: unknown = lengthDesc !== undefined && 'value' in lengthDesc ? lengthDesc.value : undefined
     if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || len > 0xffffffff) return undefined

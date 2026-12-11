@@ -180,6 +180,48 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'thrown Array with Object.prototype becomes { name: Thrown, message }',
+      () => {
+        throw Object.setPrototypeOf([1, 2], Object.prototype)
+      },
+      (f) => {
+        equal(f.error, { name: 'Thrown', message: '[object Array]' })
+      },
+    ],
+    [
+      'thrown Uint8Array with Object.prototype becomes { name: Thrown, message }',
+      () => {
+        throw Object.setPrototypeOf(new Uint8Array([1, 2]), Object.prototype)
+      },
+      (f) => {
+        equal(f.error.name, 'Thrown')
+      },
+    ],
+    [
+      'thrown null-prototype plain object is preserved with null prototype',
+      () => {
+        const bare = Object.create(null)
+        bare.k = 'v'
+        throw bare
+      },
+      (f) => {
+        equal(Object.getPrototypeOf(f.error), null)
+        equal(f.error.k, 'v')
+      },
+    ],
+    [
+      'thrown plain object preserves non-enumerable own property descriptor',
+      () => {
+        throw Object.defineProperty({ a: 1 }, 'hidden', { value: 2, enumerable: false, configurable: true })
+      },
+      (f) => {
+        equal(f.error.a, 1)
+        const desc = Object.getOwnPropertyDescriptor(f.error, 'hidden')
+        equal(desc?.value, 2)
+        equal(desc?.enumerable, false)
+      },
+    ],
+    [
       'cross-realm Error is normalised as Error',
       () => {
         throw vm.runInNewContext('Object.assign(new TypeError("cross"), { code: "E_CROSS" })')

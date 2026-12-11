@@ -66,9 +66,10 @@ type LeafBad<T> = unknown extends T
     : never
 
 /**
- * What is not plain data in `T` up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array hops;
- * deeper positions are left to run time). Stops on regular recursive types via `SeenIn` and on expanding recursive
- * types (such as `type Grow<T> = { v: T; next: Grow<T[]> | null }`) at depth 16 without TS2589.
+ * What is not plain data in `T` on string/number-keyed properties up to depth 16 (depth 0 = declared root, depth 16 =
+ * 16 nested property/array hops; deeper positions and symbol-keyed properties are left to run time so internal phantom
+ * symbol brands such as `Started<...>` are untouched). Stops on regular recursive types via `SeenIn` and on expanding
+ * recursive types (such as `type Grow<T> = { v: T; next: Grow<T[]> | null }`) at depth 16 without TS2589.
  */
 export type NonPlain<T, Seen = never, Depth extends readonly unknown[] = []> = unknown extends T
   ? never

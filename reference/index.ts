@@ -668,8 +668,9 @@ const wrong = (
  * object from another realm is not.
  */
 const plain = (value: object): boolean => {
+  if (ArrayBuffer.isView(value)) return false
   const proto: unknown = Object.getPrototypeOf(value)
-  return proto === null || proto === Object.prototype || (Array.isArray(value) && proto === Array.prototype)
+  return Array.isArray(value) ? proto === Array.prototype : proto === null || proto === Object.prototype
 }
 
 /** A table of declarations or fields: a plain object that is no array. */
@@ -685,6 +686,10 @@ const kindOf = (value: unknown): string => {
   if (typeof value === 'function') return 'function'
   if (typeof value === 'object' && value !== null) {
     const proto: unknown = Object.getPrototypeOf(value)
+    if (proto === Object.prototype || proto === null) {
+      if (ArrayBuffer.isView(value)) return 'ArrayBufferView'
+      if (Array.isArray(value)) return 'Array'
+    }
     if (typeof proto === 'object' && proto !== null) {
       const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
       if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {

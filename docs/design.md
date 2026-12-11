@@ -439,9 +439,9 @@ Settled in it, each a claim in [claims.md](claims.md):
   is skipped by that walk when it re-enters (with top-level structural checks such as `isRefusal` still running
   identically in both kernels when returned at the top level of an answer); a Proxy that is honest until accepted and
   frozen and throws later when a handler reads it is not caught at entry, and instead throws inside the handler, rolling
-  the handler back with a defect. At the door, the
-  types refuse concrete non-plain kinds up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array
-  hops; deeper positions and unresolved type parameters are checked at run time). Under the required TypeScript 5.7+
+  the handler back with a defect. At the door, the types refuse concrete non-plain kinds on string/number-keyed
+  properties up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array hops; deeper positions,
+  symbol-keyed properties, and unresolved type parameters are checked at run time). Under the required TypeScript 5.7+
   and `lib: es2022` floor (also required by source use of `Object.hasOwn`), strict identity refuses `Error` and
   built-ins with the exact `Error` shape (`TypeError`, `RangeError`, `EvalError`, `SyntaxError`, `ReferenceError`,
   `URIError`, and mutable `{ name: string; message: string; stack?: string; cause?: unknown }`), while
