@@ -584,23 +584,22 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       })
       return bound(system, state, () => ref)
     }
-    const held = shallowRef<ShallowRef<Value | undefined>>()
-    // Keep `currentRef` and `currentDone` in plain closure variables so sync watchers and `Bound.send` never pick up
-    // reactive deps. `Bound.child` reads `trackedRef` (updated write-only when the resolved address changes) so
-    // chained `useState(() => mid.child(...))` and `computed(() => mid.child(...))` still follow target changes
-    // without re-evaluating `source` or tracking extraneous getter deps when the address stays the same.
+    // Keep `currentRef` and `currentDone` in plain closure variables so sync watchers, scope disposal, and
+    // `Bound.send` never read a Vue ref. Store `{ ref, box }` together in one `held` shallowRef updated last (after
+    // acquiring `next` and releasing `prevDone`) so `Bound.child` + `Bound.state` switch atomically with zero torn
+    // reads, zero duplicate sync runs, and safe re-entrant disposal/redirection.
+    const held = shallowRef<{ readonly ref: string; readonly box: ShallowRef<Value | undefined> }>()
     let currentRef = ''
     let currentDone: (() => void) | undefined
-    const trackedRef = shallowRef('')
     watch(
       () => toValue(source).ref,
       (ref) => {
-        currentDone?.()
-        currentRef = ref
-        trackedRef.value = ref
+        const prevDone = currentDone
         const next = reading(system, ref)
         currentDone = next.done
-        held.value = next.box
+        currentRef = ref
+        prevDone?.()
+        held.value = { ref, box: next.box }
       },
       { immediate: true, flush: 'sync' },
     )
@@ -610,9 +609,9 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
     })
     return bound(
       system,
-      computed(() => held.value?.value),
+      computed(() => held.value?.box.value),
       () => currentRef,
-      () => trackedRef.value,
+      () => held.value?.ref ?? '',
     )
   }
 
