@@ -83,6 +83,7 @@ test('checkStore runs all non-crash cases on real SQLite WAL store (sqlite-store
         store,
         put: store.put,
         get: store.get,
+        sync: store.flush,
         close: store.close,
       }
     },
@@ -119,6 +120,7 @@ test('firing case: checkStore fails on built-in store over simTransact syncing l
           error.message.includes('reader observed k2 ahead of its rows') &&
           error.message.includes('diagnostic defect left ahead of its rows') &&
           error.message.includes('diagnostic trace left ahead of its rows') &&
+          error.message.includes('outputs before crash [k1, k2] are not a prefix of [k1]') &&
           error.message.includes('k2 is missing after crash'),
         `expected firing message naming all five prefix violations ahead of missing k2, got: ${error.message}`,
       )
@@ -399,6 +401,9 @@ test('checkStore calls every supplied callback unbound (this === undefined)', as
         sync() {
           seenThis.push(['sync', this])
           s.store.sync()
+        },
+        drain() {
+          seenThis.push(['drain', this])
         },
         crash() {
           seenThis.push(['crash', this])
@@ -717,7 +722,41 @@ test('checkStore Case 5 passes when crash() poisons the pre-crash Store handle a
   )
 })
 
-test('checkStore Case 5 catches a store that notifies durable early from a timer with no sync', async () => {
+test('checkStore refuses a watermark store without a sync() hook before any case runs', async () => {
+  let closed = 0
+  let steps = 0
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                steps += 1
+                return s.store.step(run)
+              },
+              // Watcher never tells durable: would hang forever without up-front refusal
+              watch: () => () => {},
+            },
+            put: s.store.put,
+            get: s.store.get,
+            close: () => {
+              closed += 1
+            },
+          }
+        },
+      }),
+    /watermark store .* must supply a sync\(\) hook/,
+  )
+  equal(steps, 0, 'no step ran before refusing watermark store without sync()')
+  equal(closed, 1, 'harness close() still ran after up-front refusal')
+})
+
+test('checkStore Case 5 catches early durable notifications via microtask (no drain) and via drain() regardless of timer delay', async () => {
+  // 1. Microtask early tell caught with zero wall-clock sleep and no drain() hook
   await rejects(
     () =>
       checkStore({
@@ -725,7 +764,6 @@ test('checkStore Case 5 catches a store that notifies durable early from a timer
           const { schedule } = manualSchedule()
           const s = sim(schedule, { watermark: true })
           let told
-          const timers = []
           return {
             store: {
               ...s.store,
@@ -733,7 +771,7 @@ test('checkStore Case 5 catches a store that notifies durable early from a timer
                 const ended = s.store.step(run)
                 if (ended.kind === 'committed' && ended.commit > 0) {
                   const target = ended.commit
-                  timers.push(setTimeout(() => told?.durable(target), 1))
+                  queueMicrotask(() => told?.durable(target))
                 }
                 return ended
               },
@@ -746,9 +784,6 @@ test('checkStore Case 5 catches a store that notifies durable early from a timer
             get: s.store.get,
             sync: () => s.store.sync(),
             crash: () => s.store.crash().durable,
-            close: () => {
-              for (const t of timers) clearTimeout(t)
-            },
           }
         },
       }),
@@ -761,8 +796,67 @@ test('checkStore Case 5 catches a store that notifies durable early from a timer
           error.message.includes('ask answer SAVE(k2) left ahead of its rows') &&
           error.message.includes('reader observed k2 ahead of its rows') &&
           error.message.includes('diagnostic defect left ahead of its rows') &&
-          error.message.includes('diagnostic trace left ahead of its rows'),
-        `expected early-timer liar to fail Case 5 with durable regression and prefix violations, got: ${error.message}`,
+          error.message.includes('diagnostic trace left ahead of its rows') &&
+          error.message.includes('outputs before crash [k1, k2] are not a prefix of [k1]'),
+        `expected microtask early-tell liar to fail Case 5, got: ${error.message}`,
+      )
+      return true
+    },
+  )
+
+  // 2. Timer-scheduled early tell (25ms, longer than any old sleep) caught deterministically via drain()
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let told
+          let pending
+          const timers = []
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                const ended = s.store.step(run)
+                if (ended.kind === 'committed' && ended.commit > 0) {
+                  const target = ended.commit
+                  pending = new Promise((resolve) => {
+                    timers.push(
+                      setTimeout(() => {
+                        told?.durable(target)
+                        resolve()
+                      }, 25),
+                    )
+                  })
+                }
+                return ended
+              },
+              watch: (t) => {
+                told = t
+                return s.store.watch(t)
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            drain: async () => {
+              await pending
+            },
+            crash: () => s.store.crash().durable,
+            close: () => {
+              for (const t of timers) clearTimeout(t)
+            },
+          }
+        },
+      }),
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('crash between commit and sync') &&
+          error.message.includes('watch.durable() reported 2 before crash, recovered 1') &&
+          error.message.includes('peer output SAVED(k2) left ahead of its rows'),
+        `expected 25ms timer liar flushed via drain() to fail Case 5, got: ${error.message}`,
       )
       return true
     },
@@ -894,7 +988,86 @@ test('checkStore fails promptly naming the case when sync() stalls or stops at c
     /store check "with a watermark, nothing leaves ahead of durability and outputs match committed rows" failed: watermark PUT steps did not settle after sync\(\): store made no further durability progress \(durable=1, committed=2\)/,
   )
 
-  // 4. Valid watermark store whose sync() advances 1 commit per call (needs 2 rounds in Case 4) passes
+  // 4. sync() advancing durable by fractional progress hits the explicit 8-round cap and names it
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let durable = 0
+          return {
+            store: {
+              ...s.store,
+              durable: () => durable,
+              watch: () => () => {},
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              durable = Math.min(s.store.committed() - 0.1, durable + 0.1)
+            },
+          }
+        },
+      }),
+    /store check "commit advances monotonically and committed\(\) only reads" failed: PUT did not settle within 8 sync\(\) rounds/,
+  )
+
+  // 5. Async sync() that resolves AFTER notifying watch.durable passes; fire-and-forget void sync() fails promptly
+  const asyncTimers = []
+  const asyncPassed = await checkStore({
+    create: () => {
+      const { schedule } = manualSchedule()
+      const s = sim(schedule, { watermark: true })
+      return {
+        store: s.store,
+        put: s.store.put,
+        get: s.store.get,
+        sync: () =>
+          new Promise((resolve) => {
+            asyncTimers.push(
+              setTimeout(() => {
+                s.store.sync()
+                resolve()
+              }, 5),
+            )
+          }),
+        crash: () => s.store.crash().durable,
+        crashBetweenHandlers: () => s.store.failNext({ kind: 'crash-between-handlers', after: 1 }),
+        loseTail: () => s.store.loseTail(),
+        close: () => {
+          for (const t of asyncTimers) clearTimeout(t)
+        },
+      }
+    },
+  })
+  equal(asyncPassed.filter((r) => r.status === 'passed').length, 7)
+
+  const ffTimers = []
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            // Fire-and-forget: returns void before timer notifies watch.durable (violates sync() contract)
+            sync: () => {
+              ffTimers.push(setTimeout(() => s.store.sync(), 5))
+            },
+            close: () => {
+              for (const t of ffTimers) clearTimeout(t)
+            },
+          }
+        },
+      }),
+    /store check "commit advances monotonically and committed\(\) only reads" failed: PUT did not settle after sync\(\): store made no further durability progress/,
+  )
+
+  // 6. Valid watermark store whose sync() advances 1 commit per call (needs 2 rounds in Case 4) passes
   const results = await checkStore({
     create: () => {
       const { schedule } = manualSchedule()
@@ -957,7 +1130,7 @@ test('checkStore Case 7 passes an epoch-compare store that only suspects tail lo
   )
 })
 
-test('checkStore has a firing lying store for every store-contract assertion in Cases 1 through 7', async () => {
+test('checkStore has a firing lying store for every store-reachable contract assertion in Cases 1 through 7', async () => {
   // Case 1: committed() changes on read without a step (before first write)
   await rejects(
     () =>
@@ -1281,6 +1454,27 @@ test('checkStore has a firing lying store for every store-contract assertion in 
       )
       return true
     },
+  )
+
+  // Case 6: base row is not persisted before mid-step crash
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: s.store,
+            put: (k, v) => {
+              if (k !== 'base') s.store.put(k, v)
+            },
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            crashBetweenHandlers: () => s.store.failNext({ kind: 'crash-between-handlers', after: 1 }),
+          }
+        },
+      }),
+    /base row committed and synced/,
   )
 
   // Case 6: mid-step crash wipes previously synced base row
