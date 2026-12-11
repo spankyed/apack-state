@@ -285,6 +285,28 @@ export const data: readonly Case[] = [
           )
           ok(!Object.isFrozen(defObj) && !Object.isFrozen(defObj.data), `define leaves ${label} def unfrozen`)
         }
+        // Mutated-prototype Uint8Array passed directly as a table to define() is refused via isPlain()
+        const exoticTable = Object.setPrototypeOf(new Uint8Array(0), Object.prototype)
+        ok(
+          throws(() => define({ on: exoticTable as unknown as Record<string, Handler> })),
+          'define refuses mutated-prototype Uint8Array as a handler table',
+        )
+        // Non-plain object whose prototype is a revoked Proxy throws path-named TypeError in define()
+        {
+          const { proxy: revokedProto, revoke } = Proxy.revocable({}, {})
+          revoke()
+          const badProto = new Proxy({}, { getPrototypeOf: () => revokedProto })
+          let revokedProtoMsg = ''
+          try {
+            define({ data: { v: badProto } })
+          } catch (error) {
+            revokedProtoMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            revokedProtoMsg.includes('at v') && revokedProtoMsg.includes('is not plain data (non-plain object)'),
+            `define refuses revoked-prototype Proxy naming path: ${revokedProtoMsg}`,
+          )
+        }
       }
 
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
@@ -489,6 +511,40 @@ export const data: readonly Case[] = [
           dashMsg.includes('at event.value["a-b"]') && dashMsg.includes('Date'),
           `refusal formats non-identifier key path: ${dashMsg}`,
         )
+      }
+
+      // Mutated-prototype Uint8Array passed directly as an input table is rejected via plain() / table()
+      {
+        const exoticInput = Object.assign(Object.setPrototypeOf(new Uint8Array(0), Object.prototype), {
+          kind: 'stop',
+          at: 1,
+        })
+        const out = kernel.step(b.config, exoticInput as never).outputs
+        const msg = only(out, 'defect').message
+        ok(msg.includes('input'), `step rejects mutated-prototype Uint8Array as input table: ${msg}`)
+      }
+
+      // Non-plain object whose prototype is a revoked Proxy is refused with path (not thrown) in both event and handler change
+      {
+        const { proxy: revokedProto, revoke } = Proxy.revocable({}, {})
+        revoke()
+        const makeRevokedProtoObj = () => new Proxy({}, { getPrototypeOf: () => revokedProto })
+        const evOut = b.event('s', carrying('SET', { bad: makeRevokedProtoObj() }))
+        const evMsg = only(evOut, 'defect').message
+        ok(
+          evMsg.includes('at event.value.bad') && evMsg.includes('is not plain data (non-plain object)'),
+          `event refuses revoked-prototype Proxy naming path: ${evMsg}`,
+        )
+        makeBad = makeRevokedProtoObj
+        const chOut = b.event('s', 'MAKE_BAD')
+        const chDefect = only(chOut, 'defect')
+        ok(
+          chDefect.message.includes('at data.kept.nested[0]') &&
+            chDefect.message.includes('is not plain data (non-plain object)'),
+          `handler change refuses revoked-prototype Proxy naming path: ${chDefect.message}`,
+        )
+        equal(chDefect.error, undefined, 'revoked-prototype Proxy in handler change is refused, not thrown')
+        equal(logOf(chOut)?.handled[0]?.outcome, 'refused', 'revoked-prototype Proxy logs outcome refused')
       }
 
       // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept

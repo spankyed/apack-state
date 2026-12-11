@@ -3606,9 +3606,15 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
-      'Error with throwing code and cause getters is normalised without crashing',
+      'Error with throwing name, code, and cause getters is normalised without crashing',
       () => {
         const err = new Error('getters')
+        Object.defineProperty(err, 'name', {
+          get() {
+            throw new Error('name threw')
+          },
+          configurable: true,
+        })
         Object.defineProperty(err, 'code', {
           get() {
             throw new Error('code threw')
@@ -3628,6 +3634,33 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
         equal(failure.error.message, 'getters')
         ok(!('code' in failure.error))
         ok(!('cause' in failure.error))
+      },
+    ],
+    [
+      'Error with stateful TOCTOU getters on code and cause reads each once',
+      () => {
+        let codeReads = 0
+        let causeReads = 0
+        const err = new Error('toctou-code-cause')
+        Object.defineProperty(err, 'code', {
+          get() {
+            codeReads += 1
+            return codeReads === 1 ? 'E_ONCE' : new Map()
+          },
+          configurable: true,
+        })
+        Object.defineProperty(err, 'cause', {
+          get() {
+            causeReads += 1
+            return causeReads === 1 ? 'root-cause' : undefined
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.error.code, 'E_ONCE')
+        equal(failure.error.cause, 'root-cause')
       },
     ],
     [

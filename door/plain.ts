@@ -93,9 +93,20 @@ type BadShapeData<S> =
   | (S extends { readonly data: infer D } ? Definite<NonPlain<D>> : never)
   | (S extends { readonly given: infer G } ? Definite<NonPlain<G>> : never)
 
+type BadCall<C> = C extends { readonly single: infer In }
+  ? Definite<NonPlain<In>>
+  : C extends { readonly each: infer In }
+    ? Definite<NonPlain<In>>
+    : C extends { readonly many: infer In }
+      ? Definite<NonPlain<In>>
+      : never
+
+type BadCalls<C> = { [K in keyof C]-?: BadCall<C[K]> }[keyof C]
+
 type BadShapeOther<S> =
   | (S extends { readonly reports: infer R } ? Definite<NonPlain<R>> : never)
   | (S extends { readonly progress: infer P } ? Definite<NonPlain<P>> : never)
+  | (S extends { readonly calls: infer C } ? BadCalls<C> : never)
 
 type RefusalData<Bad> = HeldPlain<
   Bad,
@@ -120,7 +131,7 @@ type BadAsk<Q> =
 
 type BadAsks<A> = { [K in keyof A]-?: BadAsk<A[K]> }[keyof A]
 
-/** Refuses any non-plain kind declared in a state's shape (`data`, `given`, `reports`, `progress`, nested `states`), events, internal events, or asks. */
+/** Refuses any non-plain kind declared in a state's shape (`data`, `given`, `reports`, `progress`, `calls`, nested `states`), events, internal events, or asks. */
 export type PlainDeclared<S, E, A, I> = PlainStates<S> &
   RefusalFor<NonPlain<E>, 'events hold'> &
   RefusalFor<NonPlain<I>, 'internal events hold'> &

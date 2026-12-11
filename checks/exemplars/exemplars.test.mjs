@@ -224,6 +224,7 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
         throw bare
       },
       (f) => {
+        equal(f.message, '[object Object]')
         equal(Object.getPrototypeOf(f.error), null)
         equal(f.error.k, 'v')
       },
@@ -305,12 +306,44 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
-      'Error with throwing message getter is normalised without crashing',
+      'Error with throwing name, message, code, and cause getters is normalised without crashing',
       () => {
         const err = new Error('ok')
-        Object.defineProperty(err, 'message', {
+        for (const prop of ['name', 'message', 'code', 'cause']) {
+          Object.defineProperty(err, prop, {
+            get() {
+              throw new Error(`${prop} threw`)
+            },
+            configurable: true,
+          })
+        }
+        throw err
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(f.error.name, 'Error')
+        equal(f.error.message, '')
+        ok(!('code' in f.error))
+        ok(!('cause' in f.error))
+      },
+    ],
+    [
+      'Error with stateful TOCTOU getters on name, message, stack, code, and cause never leaks a Map',
+      () => {
+        const flip = (first) => {
+          let reads = 0
+          return () => (++reads === 1 ? first : new Map())
+        }
+        const err = new Error('initial')
+        Object.defineProperty(err, 'name', { get: flip('FlipErr'), configurable: true })
+        Object.defineProperty(err, 'message', { get: flip('first-msg'), configurable: true })
+        Object.defineProperty(err, 'stack', { get: flip('first-stack'), configurable: true })
+        Object.defineProperty(err, 'code', { get: flip('E_ONCE'), configurable: true })
+        let causeReads = 0
+        Object.defineProperty(err, 'cause', {
           get() {
-            throw new Error('getter threw')
+            causeReads += 1
+            return causeReads === 1 ? 'root-cause' : undefined
           },
           configurable: true,
         })
@@ -318,12 +351,16 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
       (f) => {
         equal(f.kind, 'failed')
-        equal(f.error.name, 'Error')
-        equal(f.error.message, '')
+        equal(typeof f.message, 'string')
+        equal(typeof f.error.name, 'string')
+        equal(typeof f.error.message, 'string')
+        ok(f.error.stack === undefined || typeof f.error.stack === 'string')
+        equal(f.error.code, 'E_ONCE')
+        equal(f.error.cause, 'root-cause')
       },
     ],
     [
-      'Error with stateful TOCTOU getter on message never leaks a Map into the kernel',
+      'Error with stateful TOCTOU getter on message flipping on fourth read never leaks a Map into the kernel',
       () => {
         let reads = 0
         const err = new Error('initial')

@@ -36,12 +36,16 @@ const kindOf = (value: object, proto: unknown): string => {
     if (Array.isArray(value)) return 'Array'
   }
   if (typeof proto === 'object' && proto !== null) {
-    const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
-    if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
-      const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
-      if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
-        return named.value
+    try {
+      const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+      if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
+        const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
+        if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
+          return named.value
+        }
       }
+    } catch {
+      return 'non-plain object'
     }
   }
   return 'non-plain object'
@@ -98,10 +102,7 @@ const safePlain = (value: object, open: readonly Open[] | undefined, root?: stri
  * walked once and kept. Plain values already frozen and verified by `freeze` are skipped in O(1). What is still to
  * walk is kept on a list and not on the stack, so how deep a value goes is no limit on it.
  */
-const walk = (value: unknown, enter: (value: object) => void, root?: string, collect?: object[]): void => {
-  if (typeof value === 'function')
-    throw new Refused(`a value${root === undefined ? '' : ` at ${root}`} is not plain data (function)`)
-  if (typeof value !== 'object' || value === null || verifiedFrozen.has(value)) return
+const walk = (value: object, enter: (value: object) => void, root?: string, collect?: object[]): void => {
   safePlain(value, undefined, root)
   const seen = new Set<object>([value])
   const onStack = new Set<object>([value])

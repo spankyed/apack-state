@@ -361,6 +361,18 @@ export const plainOnly = [
   }),
   // @ts-expect-error Date in shape progress is refused
   state<{ progress: Date }>()({}),
+  // @ts-expect-error Date in shape calls.single input is refused
+  state<{ calls: { save: { single: Date } } }>()({
+    calls: (call) => ({ save: call.single({ work: (d: Date) => d.getTime() }) }),
+  }),
+  // @ts-expect-error Map in shape calls.each input is refused
+  state<{ calls: { sync: { each: Map<string, number> } } }>()({
+    calls: (call) => ({ sync: call.each({ work: () => 1 }) }),
+  }),
+  // @ts-expect-error Set in shape calls.many input is refused
+  state<{ calls: { run: { many: Set<string> } } }>()({
+    calls: (call) => ({ run: call.many({ work: () => 1 }) }),
+  }),
   // @ts-expect-error Date in ask progress is refused
   state<{}, never, { STREAM: { args: {}; answer: number; progress: Date } }>()({
     answers: { STREAM: () => 1 },
@@ -521,6 +533,11 @@ export const genericStateFactories = [
   <R extends { type: string }>() =>
     // @ts-expect-error concrete Date in progress beside generic R in reports is refused
     state<{ reports: R; progress: Date }>()({}),
+  <T>() =>
+    // @ts-expect-error concrete Date in calls.b beside generic T in calls.a is refused
+    state<{ calls: { a: { single: T }; b: { single: Date } } }>()({
+      calls: (call) => ({ a: call.single({ work: () => 1 }), b: call.single({ work: () => 1 }) }),
+    }),
   <T>() =>
     // @ts-expect-error concrete Date in ask answer beside generic T in ask args is refused
     state<{}, never, { FETCH: { args: T; answer: Date } }>()({ answers: { FETCH: () => new Date() } }),

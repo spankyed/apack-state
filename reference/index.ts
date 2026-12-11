@@ -691,12 +691,16 @@ const kindOf = (value: object, proto: unknown): string => {
     if (Array.isArray(value)) return 'Array'
   }
   if (typeof proto === 'object' && proto !== null) {
-    const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
-    if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
-      const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
-      if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
-        return named.value
+    try {
+      const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+      if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
+        const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
+        if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
+          return named.value
+        }
       }
+    } catch {
+      return 'non-plain object'
     }
   }
   return 'non-plain object'
