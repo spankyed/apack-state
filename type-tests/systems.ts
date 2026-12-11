@@ -313,6 +313,7 @@ export const storeChecksUnbound = [
       put: () => {},
       get: () => undefined,
       sync: () => {},
+      drain: () => {},
       crash: () => 0,
       crashBetweenHandlers: () => {},
       loseTail: () => {},
@@ -353,6 +354,17 @@ export const storeChecksUnbound = [
       put: () => {},
       get: () => undefined,
       sync(this: Bound) {
+        void this.n
+      },
+    }),
+  }),
+  checkStore({
+    // @ts-expect-error `drain` is called unbound
+    create: () => ({
+      store: someStore,
+      put: () => {},
+      get: () => undefined,
+      drain(this: Bound) {
         void this.n
       },
     }),

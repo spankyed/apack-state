@@ -18,8 +18,6 @@ import { seeded, type Random } from './random.ts'
 
 export { seeded, type Random }
 
-declare const setTimeout: ((run: () => void, ms: number) => unknown) | undefined
-
 export interface ManualClock extends Clock {
   /**
    * Moves the time on, running each timer that falls due, in the order they fall due and then the order set. The
@@ -309,8 +307,21 @@ interface StoreHarnessBase {
   readonly put: (this: void, key: string, value: unknown) => void
   /** Reads the row stored for `key` (after a crash, reads what survived recovery). */
   readonly get: (this: void, key: string) => unknown
-  /** Flushes/syncs pending commits to durability without waiting on real timers. */
+  /**
+   * Flushes/syncs pending commits to durability without waiting on real timers. Required whenever
+   * `store.watermark === true` (checkStore rejects a watermark store without `sync` before running any case). By the
+   * time `sync()` returns (or its returned promise resolves), the store must have advanced durability and notified
+   * `watch.durable()` for the flushed commits; fire-and-forget timers scheduled after `sync()` returns are not waited
+   * for.
+   */
   readonly sync?: (this: void) => void | Promise<void>
+  /**
+   * Optional hook run in Case 5 right before `crash()` to let any store-owned scheduled callbacks or timers fire
+   * deterministically without sleeping on a wall clock. For a store whose timers are not owned by the kit and that
+   * supplies no `drain()`, Case 5 catches synchronous/microtask early durability notifications and `store.durable()`
+   * lies, but cannot observe unowned wall-clock timers that fire after `crash()`.
+   */
+  readonly drain?: (this: void) => void | Promise<void>
   /**
    * Simulates or triggers a crash dropping uncommitted and unsynced commits, returning the recovered durable commit
    * number (or `void` if `store.durable()` and `get()` already reflect the post-crash state).
@@ -369,12 +380,19 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     const harness = await create()
     const { close } = harness
     try {
-      const outcome = await body(harness)
-      if (outcome === 'passed') results.push({ name, status: 'passed' })
-      else results.push({ name, status: 'skipped', reason: outcome.skipped })
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new Error(`store check "${name}" failed: ${detail}`, { cause: error })
+      if (harness.store?.watermark === true && harness.sync === undefined) {
+        throw new Error(
+          'a watermark store (store.watermark === true) must supply a sync() hook to checkStore so durability can be driven without waiting on a wall clock',
+        )
+      }
+      try {
+        const outcome = await body(harness)
+        if (outcome === 'passed') results.push({ name, status: 'passed' })
+        else results.push({ name, status: 'skipped', reason: outcome.skipped })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new Error(`store check "${name}" failed: ${detail}`, { cause: error })
+      }
     } finally {
       if (close !== undefined) await close()
     }
@@ -421,14 +439,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     for (let i = 0; i < 8; i++) await Promise.resolve()
   }
 
-  const yieldMacrotask = async (): Promise<void> => {
-    if (typeof setTimeout === 'function') {
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 15)
-      })
-    }
-    await drainMicrotasks()
-  }
+  const MAX_SYNC_ROUNDS = 8
 
   const finish = async <T>(promise: Promise<T>, harness: StoreHarness, what = 'step'): Promise<T> => {
     const { sync, store } = harness
@@ -446,18 +457,30 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     )
     if (sync !== undefined) {
       let rounds = 0
-      while (!settled && rounds < 8) {
+      let stalled = false
+      while (!settled && rounds < MAX_SYNC_ROUNDS) {
         const before = store?.durable()
         await sync()
         await drainMicrotasks()
         rounds += 1
         if (settled) break
-        if (store === undefined) break
+        if (store === undefined) {
+          stalled = true
+          break
+        }
         const after = store.durable()
         const committed = store.committed()
-        if (before !== undefined && (after <= before || after > committed)) break
+        if (before !== undefined && (after <= before || after > committed)) {
+          stalled = true
+          break
+        }
       }
       if (!settled) {
+        if (!stalled) {
+          throw new Error(
+            `${what} did not settle within ${MAX_SYNC_ROUNDS} sync() rounds (durable=${String(store?.durable())}, committed=${String(store?.committed())})`,
+          )
+        }
         const detail =
           store === undefined
             ? 'sync() returned without settling the step'
@@ -467,8 +490,6 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       if (!outcome!.ok) throw outcome!.error
       return outcome!.value
     }
-    // Self-syncing watermark stores without a sync() hook (e.g., background-checkpoint SQLite) advance asynchronously.
-    if (store?.watermark === true) return await promise
     await drainMicrotasks()
     if (!settled) {
       throw new Error(`${what} did not settle on a durable-on-return store without sync()`)
@@ -714,7 +735,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
 
   // 5. crash between commit and sync lets no unsynced output leave (prefix equivalence)
   await runCase('crash between commit and sync lets no unsynced output leave (prefix equivalence)', async (harness) => {
-    const { put, get, crash } = harness
+    const { put, get, drain, crash } = harness
     if (crash === undefined) return { skipped: 'harness provides no crash() hook' }
     const defects: Defect[] = []
     const traces: { readonly about: string; readonly line: string }[] = []
@@ -790,13 +811,14 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       assertThat(traces.length === 0, `unexpected step 1 traces: ${traces.map((t) => t.line).join('; ')}`)
 
       // Step 2 commits WITHOUT calling sync: crash between commit and sync.
-      // Yield a macrotask turn so any store that notifies durable early from a timer is caught before crash().
+      // Flush any store-owned callbacks via drain() (when provided) and microtasks, with no wall-clock sleep.
       let a2Answered = false
       const a2 = sys.ask(h, 'SAVE', { key: 'k2', value: 'v2' })
       void a2.outcome.then((outcome) => {
         if (outcome.ok) a2Answered = true
       })
-      await yieldMacrotask()
+      if (drain !== undefined) await drain()
+      await drainMicrotasks()
       const durableBeforeCrash = rawStore?.durable()
       const toldBeforeCrash = maxToldDurable
       const peersBeforeCrash = peerKeys.slice()
@@ -861,6 +883,12 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         if (tracesBeforeCrash.length > 0) {
           violations.push(`diagnostic trace left ahead of its rows (${tracesBeforeCrash[0]!.about}; ${why})`)
         }
+      }
+      const expected = k2Kept ? ['k1', 'k2'] : ['k1']
+      if (!(peersBeforeCrash.length <= expected.length && peersBeforeCrash.every((k, i) => k === expected[i]))) {
+        violations.push(
+          `outputs before crash [${peersBeforeCrash.join(', ')}] are not a prefix of [${expected.join(', ')}]`,
+        )
       }
       const unexpectedDefects = defectsBeforeCrash.filter((d) => !d.message.includes('intentional step 2 diagnostic'))
       if (unexpectedDefects.length > 0) {
