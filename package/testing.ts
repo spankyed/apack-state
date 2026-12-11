@@ -318,9 +318,9 @@ interface StoreHarnessBase {
   /**
    * Optional hook run in Case 5 right before `crash()` to flush any store-owned deferred callbacks (microtasks,
    * `setImmediate`, macrotasks, or timers) deterministically without sleeping on a wall clock. Without `drain()`,
-   * Case 5 catches only early durability notifications made synchronously with the commit and lies already reflected
-   * by `store.durable()`; anything scheduled asynchronously for later (microtask, macrotask, or timer) is caught
-   * only when `drain()` flushes it.
+   * Case 5 is only guaranteed to catch early durability notifications made synchronously with the commit and lies
+   * already reflected by `store.durable()`; anything scheduled asynchronously for later (microtask, macrotask, or
+   * timer) is guaranteed to be caught only when `drain()` flushes it.
    */
   readonly drain?: (this: void) => void | Promise<void>
   /**
@@ -368,11 +368,11 @@ const assertThat = (condition: unknown, message: string): void => {
 /**
  * Runs the store conformance suite against a store factory. Every watermark store (`store.watermark === true`) must
  * supply `sync` (rejected before any case runs if omitted), and by the time `sync()` returns or resolves, what it
- * flushed must have been told to `watch.durable`. Without `drain()`, Case 5 catches only synchronous early tells and
- * `store.durable()` lies; asynchronous tells (microtask, macrotask, or timer) require `drain()`. Cases that do not
- * need a crash hook run on every store; crash and tail-loss cases run whenever the harness supplies `crash`,
- * `crashBetweenHandlers`, or `loseTail`, and report `'skipped'` with a reason otherwise. Throws on the first failing
- * case, naming the case and what broke.
+ * flushed must have been told to `watch.durable`. Without `drain()`, Case 5 is only guaranteed to catch synchronous
+ * early tells and `store.durable()` lies; asynchronous tells (microtask, macrotask, or timer) require `drain()`.
+ * Cases that do not need a crash hook run on every store; crash and tail-loss cases run whenever the harness supplies
+ * `crash`, `crashBetweenHandlers`, or `loseTail`, and report `'skipped'` with a reason otherwise. Throws on the first
+ * failing case, naming the case and what broke.
  */
 export const checkStore = async (options: CheckStoreOptions): Promise<readonly StoreCaseResult[]> => {
   const { create } = options
@@ -440,11 +440,16 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     })
   }
 
-  /** Two microtask turns: the exact minimum for `Promise.all(...).then(...)` to observe an already-settled promise. */
+  /**
+   * Two microtask turns (one internal await plus the async return): the exact minimum for `sys.ask` /
+   * `Promise.all(...).then(...)` to observe an already-settled promise.
+   */
   const settleTurn = async (): Promise<void> => {
     await Promise.resolve()
-    await Promise.resolve()
   }
+
+  /** Safety bound against pathological non-converging progress (e.g. fractional increments or 2^32-step loops). */
+  const MAX_SYNC_ROUNDS = 1024
 
   const finish = async <T>(promise: Promise<T>, harness: StoreHarness, what = 'step'): Promise<T> => {
     const { sync, store } = harness
@@ -462,9 +467,22 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     )
     if (sync !== undefined) {
       let failureDetail: string | undefined
+      let rounds = 0
       while (!settled) {
+        if (rounds >= MAX_SYNC_ROUNDS) {
+          failureDetail = `exceeded ${MAX_SYNC_ROUNDS} sync() rounds without settling (durable=${String(store?.durable())}, committed=${String(store?.committed())})`
+          break
+        }
+        rounds += 1
         const before = store?.durable()
         const committedBefore = store?.committed()
+        if (
+          (before !== undefined && !Number.isFinite(before)) ||
+          (committedBefore !== undefined && !Number.isFinite(committedBefore))
+        ) {
+          failureDetail = `non-finite store numbers before sync() (durable=${String(before)}, committed=${String(committedBefore)})`
+          break
+        }
         await sync()
         await settleTurn()
         if (settled) break
@@ -474,6 +492,10 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         }
         const after = store.durable()
         const committed = store.committed()
+        if (!Number.isFinite(after) || !Number.isFinite(committed)) {
+          failureDetail = `non-finite store numbers during sync() (durable=${String(after)}, committed=${String(committed)})`
+          break
+        }
         if (after > committed) {
           failureDetail = `store.durable() (${after}) exceeded store.committed() (${committed}) during sync()`
           break
@@ -482,7 +504,11 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
           failureDetail = `store.committed() advanced during sync() (${committedBefore} -> ${committed})`
           break
         }
-        if (before !== undefined && after <= before) {
+        if (committedBefore !== undefined && committed < committedBefore) {
+          failureDetail = `store.committed() went back during sync() (${committedBefore} -> ${committed})`
+          break
+        }
+        if (after === committed || (before !== undefined && !(after > before))) {
           failureDetail = `by the time sync() returns or resolves, what it flushed must have been told to watch.durable (durable=${after}, committed=${committed})`
           break
         }
@@ -522,10 +548,14 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         }),
       )
       const c0 = harness.store?.committed()
-      if (c0 !== undefined) assertThat(harness.store!.committed() === c0, 'committed() changed without a step')
+      if (c0 !== undefined) {
+        assertThat(Number.isFinite(c0), `committed() before first step returned non-finite number (${String(c0)})`)
+        assertThat(harness.store!.committed() === c0, 'committed() changed without a step')
+      }
       await finish(sys.send(h, { type: 'PUT', value: 'a' }), harness, 'PUT')
       const c1 = harness.store?.committed()
       if (c0 !== undefined && c1 !== undefined) {
+        assertThat(Number.isFinite(c1), `committed() after writing step returned non-finite number (${String(c1)})`)
         assertThat(c1 > c0, `committed() did not advance after a writing step (${c0} -> ${c1})`)
         assertThat(harness.store!.committed() === c1, 'second committed() read changed without a step')
       }
@@ -533,6 +563,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       assertThat(got.ok && got.value === 1, 'GET read-only ask answered 1')
       if (c1 !== undefined) {
         const c2 = harness.store!.committed()
+        assertThat(Number.isFinite(c2), `committed() after read-only step returned non-finite number (${String(c2)})`)
         assertThat(c2 >= c1, `committed() went back after read-only step (${c1} -> ${c2})`)
       }
       assertThat(get('k1') === 'a', `expected row k1 to equal 'a', got ${String(get('k1'))}`)
@@ -595,11 +626,17 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     const { put, sync } = harness
     const defects: Defect[] = []
     let maxDurable = rawStore.durable()
-    let regression: string | undefined
+    let regression: string | undefined = Number.isFinite(maxDurable)
+      ? undefined
+      : `store.durable() returned non-finite number (${String(maxDurable)})`
 
     const checkRead = (when: string): void => {
       const cur = rawStore.durable()
       const com = rawStore.committed()
+      if (!Number.isFinite(cur) || !Number.isFinite(com)) {
+        regression ??= `non-finite store numbers (${when}): durable=${String(cur)}, committed=${String(com)}`
+        return
+      }
       if (cur < maxDurable) regression ??= `store.durable() went back from ${maxDurable} to ${cur} (${when})`
       if (cur > com) regression ??= `store.durable() (${cur}) exceeded store.committed() (${com}) (${when})`
       if (cur > maxDurable) maxDurable = cur
@@ -611,6 +648,10 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       committed: () => rawStore.committed(),
       durable: () => {
         const cur = rawStore.durable()
+        if (!Number.isFinite(cur)) {
+          regression ??= `store.durable() returned non-finite number (${String(cur)})`
+          return cur
+        }
         if (cur < maxDurable) regression ??= `store.durable() went back from ${maxDurable} to ${cur}`
         if (cur > maxDurable) maxDurable = cur
         return cur
@@ -618,11 +659,16 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       watch: (told) =>
         rawStore.watch({
           durable: (upTo) => {
-            if (upTo < maxDurable) regression ??= `watch durable(${upTo}) went back below ${maxDurable}`
-            if (upTo > rawStore.committed()) {
-              regression ??= `watch durable(${upTo}) exceeded committed(${rawStore.committed()})`
+            const com = rawStore.committed()
+            if (!Number.isFinite(upTo) || !Number.isFinite(com)) {
+              regression ??= `watch durable(${String(upTo)}) saw non-finite number (committed=${String(com)})`
+            } else {
+              if (upTo < maxDurable) regression ??= `watch durable(${upTo}) went back below ${maxDurable}`
+              if (upTo > com) {
+                regression ??= `watch durable(${upTo}) exceeded committed(${com})`
+              }
+              if (upTo > maxDurable) maxDurable = upTo
             }
-            if (upTo > maxDurable) maxDurable = upTo
             told.durable(upTo)
           },
           lost: (durable, why) => told.lost(durable, why),
@@ -698,7 +744,9 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
           if (rawStore !== undefined) {
             const need = commitByN.get(n)
             const d = rawStore.durable()
-            if (need !== undefined && d < need) {
+            if (!Number.isFinite(d)) {
+              violations.push(`peer output PUT(${n}) saw non-finite store.durable() (${String(d)})`)
+            } else if (need !== undefined && d < need) {
               violations.push(`peer output PUT(${n}) of commit ${need} left while store.durable() was ${d}`)
             }
           }
@@ -763,7 +811,10 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
             watch: (told) =>
               rawStore.watch({
                 durable: (upTo) => {
-                  if (maxToldDurable === undefined || upTo > maxToldDurable) maxToldDurable = upTo
+                  if (!Number.isFinite(upTo)) maxToldDurable = upTo
+                  else if (maxToldDurable === undefined || (Number.isFinite(maxToldDurable) && upTo > maxToldDurable)) {
+                    maxToldDurable = upTo
+                  }
                   told.durable(upTo)
                 },
                 lost: (durable, why) => told.lost(durable, why),
@@ -837,6 +888,15 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       const commit1 = commitByKey.get('k1')
       const commit2 = commitByKey.get('k2')
       const violations: string[] = []
+      if (durableBeforeCrash !== undefined && !Number.isFinite(durableBeforeCrash)) {
+        violations.push(`store.durable() returned non-finite number before crash (${String(durableBeforeCrash)})`)
+      }
+      if (toldBeforeCrash !== undefined && !Number.isFinite(toldBeforeCrash)) {
+        violations.push(`watch.durable() reported non-finite number before crash (${String(toldBeforeCrash)})`)
+      }
+      if (recovered !== undefined && !Number.isFinite(recovered)) {
+        violations.push(`recovered durable is non-finite (${String(recovered)})`)
+      }
       if (get('k1') !== 'v1') violations.push(`synced row k1 did not survive crash (got ${String(get('k1'))})`)
       if (recovered !== undefined && commit1 !== undefined && recovered < commit1) {
         violations.push(`recovered durable (${recovered}) fell below synced step 1 commit (${commit1})`)
@@ -1039,14 +1099,13 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         // that knows of the loss and one that only suspects it pass):
         // (1) no step is written on top of the lost one, (2) nothing of the lost step leaves, (3) the system is closed.
         const step3 = sys.send(h, { type: 'WRITE', key: 'k3', value: 'v3' }).catch(() => {})
-        await settleTurn()
         const violations: string[] = []
         if (get('k3') !== undefined) {
           violations.push(`step 3 row k3 was written on top of lost commit: ${String(get('k3'))}`)
         }
         if (!sys.closed()) violations.push('system closed after tail loss')
         else await step3
-        await settleTurn()
+        await Promise.resolve()
         if (a2AnsweredOk) violations.push('lost step ask SAVE(k2) answered ok')
         if (peerKeys.includes('k2') || peerKeys.includes('k3')) {
           violations.push(`lost/post-loss output left: [${peerKeys.join(', ')}]`)

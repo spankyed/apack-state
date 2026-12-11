@@ -2101,4 +2101,350 @@ test('checkStore has a firing lying store for every store-reachable contract ass
       /store check "tail loss closes the system.*failed: step 1 SAVE\(k1\) did not succeed/,
     )
   }
+
+  // finish(): NaN durable() before sync() fails immediately without calling sync() (R1-1)
+  {
+    let syncCalls = 0
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            return {
+              store: { ...s.store, durable: () => Number.NaN, watch: () => () => {} },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => {
+                syncCalls += 1
+              },
+            }
+          },
+        }),
+      /non-finite store numbers before sync\(\)/,
+    )
+    equal(syncCalls, 0, 'NaN durable() before sync() failed before invoking sync()')
+  }
+
+  // finish(): NaN durable() after sync() fails immediately on round 1 (R1-1)
+  {
+    let syncCalls = 0
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let d = 0
+            return {
+              store: { ...s.store, durable: () => d, watch: () => () => {} },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => {
+                syncCalls += 1
+                d = Number.NaN
+              },
+            }
+          },
+        }),
+      /non-finite store numbers during sync\(\)/,
+    )
+    equal(syncCalls, 1, 'NaN durable() during sync() failed after 1 sync() call')
+  }
+
+  // finish(): tiny fractional progress hits safety cap MAX_SYNC_ROUNDS cleanly instead of hanging (R1-1)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let d = 0
+          return {
+            store: { ...s.store, durable: () => d, watch: () => () => {} },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              d += 1e-9
+            },
+          }
+        },
+      }),
+    /exceeded 1024 sync\(\) rounds without settling/,
+  )
+
+  // finish(): sync() updating durable === committed without telling watch.durable fails on round 1 (no redundant 2nd sync) (R1-1)
+  {
+    let syncCalls = 0
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let d = 0
+            return {
+              store: { ...s.store, durable: () => d, watch: () => () => {} },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => {
+                syncCalls += 1
+                d = s.store.committed()
+              },
+            }
+          },
+        }),
+      /by the time sync\(\) returns or resolves, what it flushed must have been told to watch\.durable/,
+    )
+    equal(syncCalls, 1, 'reaching durable === committed without telling watch.durable fails after 1 sync() call')
+  }
+
+  // finish(): store.committed() regressing during sync() fails immediately (R1-1)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let regressed = false
+          return {
+            store: {
+              ...s.store,
+              committed: () => (regressed ? 0 : s.store.committed()),
+              durable: () => 0,
+              watch: () => () => {},
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              regressed = true
+            },
+          }
+        },
+      }),
+    /store\.committed\(\) went back during sync\(\)/,
+  )
+
+  // Case 1: non-finite committed() (Infinity) fails at c0, c1, and c2 individually (R1-1)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: { ...s.store, committed: () => Number.POSITIVE_INFINITY },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /committed\(\) before first step returned non-finite number/,
+  )
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          let afterWriteReads = 0
+          return {
+            store: {
+              ...s.store,
+              committed: () => {
+                const c = s.store.committed()
+                if (c === 0) return 0
+                afterWriteReads += 1
+                return afterWriteReads <= 2 ? Number.POSITIVE_INFINITY : c
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /committed\(\) after writing step returned non-finite number/,
+  )
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          let afterWriteReads = 0
+          return {
+            store: {
+              ...s.store,
+              committed: () => {
+                const c = s.store.committed()
+                if (c === 0) return 0
+                afterWriteReads += 1
+                return afterWriteReads >= 3 ? Number.POSITIVE_INFINITY : c
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /committed\(\) after read-only step returned non-finite number/,
+  )
+
+  // Case 3: watermark: false store returning NaN from durable() fails Case 3 (R1-1)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: { ...s.store, durable: () => Number.NaN },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /store check "what a store calls durable never goes back" failed: store\.durable\(\) returned non-finite number/,
+  )
+
+  // Case 4: durable() returning NaN during peer output fails Case 4 (R1-1)
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: false })
+            return {
+              store: c === 4 ? { ...s.store, durable: () => Number.NaN } : s.store,
+              put: s.store.put,
+              get: s.store.get,
+            }
+          },
+        }),
+      /peer output PUT\(1\) saw non-finite store\.durable\(\)/,
+    )
+  }
+
+  // Case 5: durableBeforeCrash, toldBeforeCrash, and recovered returning NaN each fail Case 5 (R1-1)
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: false })
+            return {
+              store: c === 5 ? { ...s.store, durable: () => Number.NaN } : s.store,
+              put: s.store.put,
+              get: s.store.get,
+              crash: () => s.store.crash().durable,
+            }
+          },
+        }),
+      /store\.durable\(\) returned non-finite number before crash/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let told
+            return {
+              store: {
+                ...s.store,
+                watch: (t) => {
+                  told = t
+                  return s.store.watch(t)
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+              drain: () => {
+                if (c === 5) told?.durable(Number.NaN)
+              },
+              crash: () => s.store.crash().durable,
+            }
+          },
+        }),
+      /watch\.durable\(\) reported non-finite number before crash/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: false })
+            return {
+              store: s.store,
+              put: s.store.put,
+              get: s.store.get,
+              crash: () => (c === 5 ? Number.NaN : s.store.crash().durable),
+            }
+          },
+        }),
+      /recovered durable is non-finite/,
+    )
+  }
+
+  // Case 7: broken store that settles a2 synchronously during step3 without closing sys reports a2AnsweredOk (pins Case 7's single microtask turn) (R1-2)
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let told
+            let lost = false
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  const ended = s.store.step(run)
+                  if (c === 7 && lost && ended.kind === 'committed') {
+                    told?.durable(2)
+                  }
+                  return ended
+                },
+                watch: (t) => {
+                  told = t
+                  return s.store.watch(t)
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+              loseTail: () => {
+                lost = true
+              },
+            }
+          },
+        }),
+      (error) => {
+        ok(error instanceof Error)
+        ok(
+          error.message.includes('lost step ask SAVE(k2) answered ok'),
+          `expected Case 7 to report lost step ask SAVE(k2) answered ok, got: ${error.message}`,
+        )
+        return true
+      },
+    )
+  }
 })
