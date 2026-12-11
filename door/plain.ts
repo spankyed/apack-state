@@ -65,6 +65,19 @@ type LeafBad<T> = unknown extends T
                             : 'a class instance'
     : never
 
+/** Non-plain kinds on extra string/literal-number properties of an `Array` subclass or intersected array. */
+type ArrayExtra<T, Seen, Depth extends readonly unknown[]> = {
+  [
+    K in keyof T as K extends keyof unknown[] & string
+      ? never
+      : number extends K
+        ? never
+        : K extends string | number
+          ? K
+          : never
+  ]-?: Definite<NonPlain<T[K], Seen, Depth>>
+}
+
 /**
  * What is not plain data in `T` on string/number-keyed properties up to depth 16 (depth 0 = declared root, depth 16 =
  * 16 nested property/array hops; deeper positions and symbol-keyed properties are left to run time so internal phantom
@@ -83,11 +96,7 @@ export type NonPlain<T, Seen = never, Depth extends readonly unknown[] = []> = u
             ? never
             : T extends readonly (infer U)[]
               ? | Definite<NonPlain<U, Seen | T, [...Depth, 0]>>
-                | {
-                    [K in Exclude<keyof T, keyof unknown[]> & (string | number)]-?: Definite<
-                      NonPlain<T[K], Seen | T, [...Depth, 0]>
-                    >
-                  }[Exclude<keyof T, keyof unknown[]> & (string | number)]
+                | ArrayExtra<T, Seen | T, [...Depth, 0]>[keyof ArrayExtra<T, Seen | T, [...Depth, 0]>]
               : {
                   [K in keyof T & (string | number)]-?: Definite<NonPlain<T[K], Seen | T, [...Depth, 0]>>
                 }[keyof T & (string | number)]

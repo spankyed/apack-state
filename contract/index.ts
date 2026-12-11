@@ -663,14 +663,26 @@ const safeCheckPlain = (
   }
 }
 
+const isExtensible = (value: object): boolean => {
+  try {
+    return Object.isExtensible(value)
+  } catch {
+    return true
+  }
+}
+
 /**
  * Checks iteratively that a definition's `data` table holds only plain data with no getters and no cycles. Shared
- * acyclic references are allowed, and `given` (a symbol) is allowed as a required-field mark.
+ * acyclic references are allowed, and `given` (a symbol) is allowed as a required-field mark. When `frozen` is true
+ * (after `freezeThrough`), also requires every visited object/array to be non-extensible with non-configurable,
+ * non-writable properties so a Proxy that lied during `freezeThrough` cannot remain unfrozen.
  */
-const checkPlainData = (value: unknown, what: string): void => {
+const checkPlainData = (value: unknown, what: string, frozen: boolean): void => {
   if (typeof value === 'function') throw new TypeError(`${what} is not plain data (function)`)
   if (typeof value !== 'object' || value === null) return
   safeCheckPlain(value, what)
+  if (frozen && isExtensible(value))
+    throw new TypeError(`${what} could not be frozen, so it could change after it was defined`)
   const seen = new Set<object>([value])
   const onStack = new Set<object>([value])
   const open: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
@@ -690,12 +702,16 @@ const checkPlainData = (value: unknown, what: string): void => {
       throw new TypeError(
         `${what} at ${pathOf(open)} reads ${String(key)} through a getter, so it could change after it was defined`,
       )
+    if (frozen && (held.configurable || held.writable))
+      throw new TypeError(`${what} at ${pathOf(open)} could not be frozen, so it could change after it was defined`)
     const inner: unknown = held.value
     if (typeof inner === 'function') throw new TypeError(`${what} at ${pathOf(open)} is not plain data (function)`)
     if (typeof inner !== 'object' || inner === null) continue
     if (onStack.has(inner)) throw new TypeError(`${what} at ${pathOf(open)} holds itself, so it is not plain data`)
     if (seen.has(inner)) continue
     safeCheckPlain(inner, what, open)
+    if (frozen && isExtensible(inner))
+      throw new TypeError(`${what} at ${pathOf(open)} could not be frozen, so it could change after it was defined`)
     seen.add(inner)
     onStack.add(inner)
     open.push({ value: inner, keys: Reflect.ownKeys(inner), next: 0 })
@@ -731,13 +747,14 @@ const freezeThrough = (value: unknown, seen: Set<object>): void => {
 
 /** The tables of a definition whose entries are tables themselves. */
 const NESTED = ['answers', 'arms', 'calls', 'holds', 'starts', 'follows', 'loads'] as const
-const TABLES = ['data', 'on', 'internal', 'invariants', 'write', 'run', ...NESTED] as const
+const TABLES = ['on', 'internal', 'invariants', 'write', 'run', ...NESTED] as const
 
 /**
  * Refuses a table a definition could not be given once through: one that is not a plain object, which freezing
- * does not reach, and one with a field read through a getter, which may answer differently each time.
+ * does not reach, and one with a field read through a getter, which may answer differently each time. When `frozen` is
+ * true, also refuses any table left unfrozen by a Proxy that lied during `freezeThrough`.
  */
-const settle = (value: unknown, what: string): void => {
+const settle = (value: unknown, what: string, frozen: boolean): void => {
   if (typeof value !== 'object' || value === null) return
   let ok: boolean
   try {
@@ -746,34 +763,39 @@ const settle = (value: unknown, what: string): void => {
     ok = false
   }
   if (!ok) throw new TypeError(`${what} is not a plain object, so it could change after it was defined`)
+  if (frozen && isExtensible(value))
+    throw new TypeError(`${what} could not be frozen, so it could change after it was defined`)
   for (const key of Reflect.ownKeys(value)) {
     const held = Object.getOwnPropertyDescriptor(value, key)
-    if (held !== undefined && !('value' in held))
+    if (held === undefined) continue
+    if (!('value' in held))
       throw new TypeError(`${what} reads ${String(key)} through a getter, so it could change after it was defined`)
+    if (frozen && (held.configurable || held.writable))
+      throw new TypeError(`${what} could not be frozen, so it could change after it was defined`)
   }
 }
 
-const settleDef = (def: unknown, what: string, seen: Set<object>): void => {
+const settleDef = (def: unknown, what: string, seen: Set<object>, frozen: boolean): void => {
   if (typeof def !== 'object' || def === null || seen.has(def)) return
   seen.add(def)
-  settle(def, what)
+  settle(def, what, frozen)
   const own = def as Readonly<Record<string, unknown>>
-  for (const key of TABLES) settle(own[key], `${what}'s ${key}`)
-  if (own['data'] !== undefined) checkPlainData(own['data'], `${what}'s data`)
+  for (const key of TABLES) settle(own[key], `${what}'s ${key}`, frozen)
+  if (own['data'] !== undefined) checkPlainData(own['data'], `${what}'s data`, frozen)
   for (const key of NESTED) {
     const entries = own[key]
     if (typeof entries !== 'object' || entries === null) continue
     for (const [name, entry] of Object.entries(entries)) {
-      settle(entry, `${what}'s ${key} ${name}`)
+      settle(entry, `${what}'s ${key} ${name}`, frozen)
       // A state it starts is a definition of its own, settled as this one is
       if (key === 'starts' && typeof entry === 'object' && entry !== null)
-        settleDef((entry as { state?: unknown }).state, `${what}'s ${key} ${name}`, seen)
+        settleDef((entry as { state?: unknown }).state, `${what}'s ${key} ${name}`, seen, frozen)
     }
   }
   const states = own['states']
-  settle(states, `${what}'s states`)
+  settle(states, `${what}'s states`, frozen)
   if (typeof states !== 'object' || states === null) return
-  for (const [name, state] of Object.entries(states)) settleDef(state, `${what}.${name}`, seen)
+  for (const [name, state] of Object.entries(states)) settleDef(state, `${what}.${name}`, seen, frozen)
 }
 
 const DEFINED: unique symbol = Symbol.for('@apackdev/state/defined')
@@ -791,11 +813,12 @@ const built = (): WeakSet<object> => {
  */
 export const define = <D extends Def>(def: D): D => {
   // All of it is read before any of it is frozen, so a definition that is refused is left as it was
-  settleDef(def, 'the definition', new Set())
+  settleDef(def, 'the definition', new Set(), false)
   readThrough(def, new Set())
   freezeThrough(def, new Set())
-  // Re-check data after freezing so a lying Proxy cannot hide a non-plain value or cycle until pass 2
-  settleDef(def, 'the definition', new Set())
+  // Re-check tables and data after freezing (requiring every visited object to be frozen) so a lying Proxy cannot
+  // dodge `freezeThrough` or reveal a non-plain value or cycle only after freezing
+  settleDef(def, 'the definition', new Set(), true)
   if (typeof def === 'object' && def !== null) built().add(def)
   return def
 }

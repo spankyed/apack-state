@@ -1,5 +1,5 @@
 // Data and definitions: plain values with no cycles, frozen through, and read by their own keys only.
-import { answered, define, given, prepared, type AnyEvent, type Def, type Handler } from '../contract/index.ts'
+import { answered, define, defined, given, prepared, type AnyEvent, type Def, type Handler } from '../contract/index.ts'
 import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
 
@@ -322,6 +322,89 @@ export const data: readonly Case[] = [
             `define formats empty-name constructor as (non-plain object): ${anonMsg}`,
           )
         }
+        // Root data non-plain value and throwing-prototype Proxy throw clean TypeError without `at `
+        {
+          let rootDateMsg = ''
+          try {
+            define({ data: new Date(0) as unknown as Record<string, unknown> })
+          } catch (error) {
+            rootDateMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            rootDateMsg.includes("the definition's data is not plain data (Date)") && !rootDateMsg.includes(' at '),
+            `define refuses root Date data cleanly: ${rootDateMsg}`,
+          )
+          let rootThrowMsg = ''
+          try {
+            define({
+              data: new Proxy(
+                {},
+                {
+                  getPrototypeOf() {
+                    throw new Error('root proto threw')
+                  },
+                },
+              ) as unknown as Record<string, unknown>,
+            })
+          } catch (error) {
+            rootThrowMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            rootThrowMsg.includes("the definition's data is not plain data (non-plain object)") &&
+              !rootThrowMsg.includes(' at '),
+            `define refuses root throwing-prototype Proxy data cleanly: ${rootThrowMsg}`,
+          )
+        }
+        // Proxy that lies during freezeThrough (pass 3) to avoid being frozen is refused on pass 2 (never left mutable)
+        {
+          const makePass3Liar = (target: Record<string, unknown>, sealOnPass4 = false) => {
+            let calls = 0
+            return new Proxy(target, {
+              getPrototypeOf() {
+                calls += 1
+                if (calls === 3) return Date.prototype
+                if (sealOnPass4 && calls === 4) Object.preventExtensions(target)
+                return Object.prototype
+              },
+            })
+          }
+          // Empty targets isolate `isExtensible` on pass 2 (no own keys to trip writable/configurable)
+          const nestedEmptyDef = { data: { p: makePass3Liar({}) } }
+          ok(
+            throws(() => define(nestedEmptyDef)),
+            'define refuses empty nested data Proxy left extensible after freezeThrough',
+          )
+          equal(defined(nestedEmptyDef), false, 'refused nested empty pass-3 liar def is not marked defined')
+
+          const rootEmptyDef = { data: makePass3Liar({}) }
+          ok(
+            throws(() => define(rootEmptyDef)),
+            'define refuses empty root data Proxy left extensible after freezeThrough',
+          )
+          equal(defined(rootEmptyDef), false, 'refused root empty pass-3 liar def is not marked defined')
+
+          const tableEmptyDef = { on: makePass3Liar({}) as unknown as Record<string, Handler> }
+          ok(
+            throws(() => define(tableEmptyDef)),
+            'define refuses empty handler-table Proxy left extensible after freezeThrough',
+          )
+          equal(defined(tableEmptyDef), false, 'refused empty table pass-3 liar def is not marked defined')
+
+          // Targets made non-extensible on pass 4 (still writable/configurable) isolate the descriptor frozen check
+          const nonExtDataDef = { data: { p: makePass3Liar({ x: 1 }, true) } }
+          ok(
+            throws(() => define(nonExtDataDef)),
+            'define refuses non-extensible writable data Proxy that dodged freezeThrough',
+          )
+          equal(defined(nonExtDataDef), false, 'refused non-extensible data pass-3 liar def is not marked defined')
+
+          const nonExtTableDef = { on: makePass3Liar({ A: () => {} }, true) as unknown as Record<string, Handler> }
+          ok(
+            throws(() => define(nonExtTableDef)),
+            'define refuses non-extensible writable handler-table Proxy that dodged freezeThrough',
+          )
+          equal(defined(nonExtTableDef), false, 'refused non-extensible table pass-3 liar def is not marked defined')
+        }
       }
 
       // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
@@ -343,6 +426,10 @@ export const data: readonly Case[] = [
           CALL_BAD: (_event, { call }) => {
             call('badArgs')
             return { data: { n: 66 } }
+          },
+          CALL_BAD_INPUT: (_event, { call }) => {
+            call('badArgs', { callIn: makeBad() })
+            return { data: { n: 67 } }
           },
         },
         calls: {
@@ -654,6 +741,57 @@ export const data: readonly Case[] = [
         `call args refuses Date at args.callBad: ${callBadMsg}`,
       )
       equal(b.read('s')?.data['n'], beforeAns, 'refused call args rolls back handler')
+
+      const callInOut = b.event('s', 'CALL_BAD_INPUT')
+      const callInMsg = only(callInOut, 'defect').message
+      ok(
+        callInMsg.includes('at input.callIn') && callInMsg.includes('Date'),
+        `call input refuses Date at input.callIn: ${callInMsg}`,
+      )
+      equal(b.read('s')?.data['n'], beforeAns, 'refused call input rolls back handler')
+
+      const loadBadState = define({
+        data: { n: 0 },
+        loads: {
+          badLoad: {
+            args: () => ({ loadBad: new Date(0) }),
+            work: () => 1,
+            done: () => {},
+          },
+        },
+      })
+      const loadBadOut = b.start('load-bad-args', loadBadState)
+      const loadBadMsg = only(loadBadOut, 'defect').message
+      ok(
+        loadBadMsg.includes('at args.loadBad') && loadBadMsg.includes('Date'),
+        `declaration args refuses Date at args.loadBad: ${loadBadMsg}`,
+      )
+
+      const progBadOut = b.step({ kind: 'progress', work: runId, updates: [{ badProg: new Date(0) }] })
+      const progBadMsg = only(progBadOut, 'defect').message
+      ok(
+        progBadMsg.includes('at progress[0].badProg') && progBadMsg.includes('Date'),
+        `progress input refuses Date at progress[0].badProg: ${progBadMsg}`,
+      )
+
+      const viewBadOut = b.step({ kind: 'view', follow: 1, rows: [{ badRow: new Date(0) }] })
+      const viewBadMsg = only(viewBadOut, 'defect').message
+      ok(
+        viewBadMsg.includes('at rows[0].badRow') && viewBadMsg.includes('Date'),
+        `view rows input refuses Date at rows[0].badRow: ${viewBadMsg}`,
+      )
+
+      const origBadOut = b.step({
+        kind: 'event',
+        to: 's',
+        event: { type: 'SIDE' },
+        origin: { badOrig: new Date(0) } as unknown as undefined,
+      })
+      const origBadMsg = only(origBadOut, 'defect').message
+      ok(
+        origBadMsg.includes('at origin.badOrig') && origBadMsg.includes('Date'),
+        `origin input refuses Date at origin.badOrig: ${origBadMsg}`,
+      )
 
       // 5. Lying-prototype Proxy refused identically at every entry point (never leaks Map into state)
       for (const [label, makeProxy] of [

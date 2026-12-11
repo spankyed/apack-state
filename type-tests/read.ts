@@ -389,6 +389,10 @@ export const plainOnly = [
   state<{}, never, { OPT_REF: { answer: number; refuses?: { no: { when: Date } } } }>()({
     answers: { OPT_REF: () => 1 },
   }),
+  // @ts-expect-error Date in one arm of a union AskShape with optional args is refused (pins BadAsk distribution)
+  state<{}, never, { UNION_OPT: { args?: Date; answer: number } | { answer: string } }>()({
+    answers: { UNION_OPT: () => 1 },
+  }),
   // @ts-expect-error Date in ask refuses payload is refused
   state<{}, never, { DENY: { args: {}; answer: number; refuses: { no: { when: Date } } } }>()({
     answers: { DENY: () => 1 },
@@ -446,6 +450,14 @@ export const plainOnly = [
     // @ts-expect-error intersected array holding Date is refused
     data: { a: Object.assign([1], { when: new Date() }) },
   }),
+  state<{ data: { a: unknown[] & { 42: Date } } }>()({
+    // @ts-expect-error intersected array holding literal numeric key with Date is refused
+    data: { a: Object.assign([], { 42: new Date() }) },
+  }),
+  state<{ data: { a: ArrNum } }>()({
+    // @ts-expect-error Array subclass holding literal numeric key with Date is refused
+    data: { a: new ArrNum() },
+  }),
 ]
 
 type ExactKind<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
@@ -454,6 +466,9 @@ class ArrWithDate extends Array<number> {
   helper() {
     return 1
   }
+}
+class ArrNum extends Array<unknown> {
+  0: Date = new Date()
 }
 class Secret {
   #id = 1
@@ -563,6 +578,11 @@ export const genericStateFactories = [
   <T>() =>
     // @ts-expect-error concrete Date inside nested array union beside generic T[] is refused
     state<{ data: { x: (T[] | Date)[] } }>()({ data: { x: [] } }),
+  <T>(x: {
+    readonly data: unknown
+  }): PlainDeclared<{ data: { a: number[] & { ok: T; bad: Date } } }, never, Record<never, never>, never> =>
+    // @ts-expect-error concrete Date extra property on intersected array beside generic T extra property is refused
+    x,
   <D extends object>(x: {
     readonly data: unknown
   }): PlainDeclared<{ data: D; given: { when: Date } }, never, Record<never, never>, never> =>
