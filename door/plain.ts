@@ -82,7 +82,12 @@ export type NonPlain<T, Seen = never, Depth extends readonly unknown[] = []> = u
           : SeenIn<T, Seen> extends true
             ? never
             : T extends readonly (infer U)[]
-              ? Definite<NonPlain<U, Seen | T, [...Depth, 0]>>
+              ? | Definite<NonPlain<U, Seen | T, [...Depth, 0]>>
+                | {
+                    [K in Exclude<keyof T, keyof unknown[]> & (string | number)]-?: Definite<
+                      NonPlain<T[K], Seen | T, [...Depth, 0]>
+                    >
+                  }[Exclude<keyof T, keyof unknown[]> & (string | number)]
               : {
                   [K in keyof T & (string | number)]-?: Definite<NonPlain<T[K], Seen | T, [...Depth, 0]>>
                 }[keyof T & (string | number)]
@@ -123,11 +128,14 @@ type PlainStates<S> = RefusalData<BadShapeData<S>> &
     ? { readonly states: { readonly [K in keyof T]: PlainStates<T[K]> } }
     : unknown)
 
-type BadAsk<Q> =
-  | (Q extends { readonly args: infer G } ? Definite<NonPlain<G>> : never)
-  | (Q extends { readonly answer: infer R } ? Definite<NonPlain<R>> : never)
-  | (Q extends { readonly progress: infer P } ? Definite<NonPlain<P>> : never)
-  | (Q extends { readonly refuses: infer F } ? Definite<F extends string ? never : NonPlain<F>> : never)
+type BadRefuses<F> = F extends string ? never : NonPlain<F>
+
+type BadAsk<Q> = Q extends unknown
+  ? | ('args' extends keyof Q ? Definite<NonPlain<Required<Q>['args' & keyof Q]>> : never)
+    | (Q extends { readonly answer: infer R } ? Definite<NonPlain<R>> : never)
+    | ('progress' extends keyof Q ? Definite<NonPlain<Required<Q>['progress' & keyof Q]>> : never)
+    | ('refuses' extends keyof Q ? Definite<BadRefuses<Required<Q>['refuses' & keyof Q]>> : never)
+  : never
 
 type BadAsks<A> = { [K in keyof A]-?: Definite<BadAsk<A[K]>> }[keyof A]
 

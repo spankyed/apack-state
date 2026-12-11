@@ -246,6 +246,7 @@ export const data: readonly Case[] = [
         // Array index, symbol key, and non-identifier string key path formatting in define({ data })
         for (const [label, data, expectedPath] of [
           ['array index', { list: [new Date(0)] }, 'at list[0]'],
+          ['numeric key on plain object', { '0': new Date(0) }, 'at ["0"]'],
           ['symbol key', { [Symbol('k')]: new Date(0) }, 'at [Symbol(k)]'],
           ['non-identifier key', { 'a-b': new Date(0) }, 'at ["a-b"]'],
         ] as const) {
@@ -338,6 +339,18 @@ export const data: readonly Case[] = [
           RAISE_BAD: (_event, { raise }) => {
             raise({ type: 'SIDE', raiseBadKey: makeBad() } as AnyEvent)
             return { data: { n: 77 } }
+          },
+          CALL_BAD: (_event, { call }) => {
+            call('badArgs')
+            return { data: { n: 66 } }
+          },
+        },
+        calls: {
+          badArgs: {
+            kind: 'single',
+            args: () => ({ callBad: makeBad() }),
+            work: () => 1,
+            done: () => {},
           },
         },
         answers: {
@@ -525,6 +538,11 @@ export const data: readonly Case[] = [
           dashMsg.includes('at event.value["a-b"]') && dashMsg.includes('Date'),
           `refusal formats non-identifier key path: ${dashMsg}`,
         )
+        const numObjMsg = only(b.event('s', carrying('SET', { '0': new Date(0) })), 'defect').message
+        ok(
+          numObjMsg.includes('at event.value["0"]') && numObjMsg.includes('Date'),
+          `refusal formats numeric string key on plain object as ["0"]: ${numObjMsg}`,
+        )
       }
 
       // Mutated-prototype Uint8Array passed directly as an input table is rejected via plain() / table()
@@ -628,6 +646,14 @@ export const data: readonly Case[] = [
         `raise refuses Date at event.raiseBadKey: ${raiseMsg}`,
       )
       equal(b.read('s')?.data['n'], beforeAns, 'refused raise rolls back handler')
+
+      const callBadOut = b.event('s', 'CALL_BAD')
+      const callBadMsg = only(callBadOut, 'defect').message
+      ok(
+        callBadMsg.includes('at args.callBad') && callBadMsg.includes('Date'),
+        `call args refuses Date at args.callBad: ${callBadMsg}`,
+      )
+      equal(b.read('s')?.data['n'], beforeAns, 'refused call args rolls back handler')
 
       // 5. Lying-prototype Proxy refused identically at every entry point (never leaks Map into state)
       for (const [label, makeProxy] of [

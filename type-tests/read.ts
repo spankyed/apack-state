@@ -377,6 +377,18 @@ export const plainOnly = [
   state<{}, never, { STREAM: { args: {}; answer: number; progress: Date } }>()({
     answers: { STREAM: () => 1 },
   }),
+  // @ts-expect-error Date in optional ask args is refused
+  state<{}, never, { OPT_ARGS: { args?: Date; answer: number } }>()({
+    answers: { OPT_ARGS: () => 1 },
+  }),
+  // @ts-expect-error Date in optional ask progress is refused
+  state<{}, never, { OPT_PROG: { answer: number; progress?: Date } }>()({
+    answers: { OPT_PROG: () => 1 },
+  }),
+  // @ts-expect-error Date in optional ask refuses is refused
+  state<{}, never, { OPT_REF: { answer: number; refuses?: { no: { when: Date } } } }>()({
+    answers: { OPT_REF: () => 1 },
+  }),
   // @ts-expect-error Date in ask refuses payload is refused
   state<{}, never, { DENY: { args: {}; answer: number; refuses: { no: { when: Date } } } }>()({
     answers: { DENY: () => 1 },
@@ -417,7 +429,7 @@ export const plainOnly = [
     // @ts-expect-error Date at depth 16 (just inside cap) is refused
     data: null as unknown as Depth16Date,
   }),
-  // Number-keyed properties are also checked for non-plain kinds
+  // Number-keyed properties and extra non-plain properties on Array subclasses / intersected arrays are refused
   state<{ data: { byNum: Record<number, Date> } }>()({
     // @ts-expect-error Date in Record<number, Date> is refused
     data: { byNum: {} },
@@ -426,29 +438,47 @@ export const plainOnly = [
     // @ts-expect-error Date on literal numeric key 0 is refused
     data: { 0: new Date() },
   }),
+  state<{ data: { a: ArrWithDate } }>()({
+    // @ts-expect-error Array subclass holding Date / method is refused
+    data: { a: new ArrWithDate() },
+  }),
+  state<{ data: { a: number[] & { when: Date } } }>()({
+    // @ts-expect-error intersected array holding Date is refused
+    data: { a: Object.assign([1], { when: new Date() }) },
+  }),
 ]
 
 type ExactKind<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
+class ArrWithDate extends Array<number> {
+  when = new Date()
+  helper() {
+    return 1
+  }
+}
 class Secret {
   #id = 1
   readonly label = 'x'
   readonly tag = this.#id
 }
-// Pin exact refused kind strings for every LeafBad arm (prevents method-bearing built-ins from falling through to 'a function')
+// Pin exact refused kind strings for every LeafBad arm (prevents method-bearing built-ins and supertypes from falling through to 'a function')
 export const pinnedNonPlainKinds: readonly [
   ExactKind<NonPlain<() => number>, 'a function'>,
   ExactKind<NonPlain<Map<string, number>>, 'a Map'>,
+  ExactKind<NonPlain<ReadonlyMap<string, number>>, 'a Map'>,
   ExactKind<NonPlain<Set<string>>, 'a Set'>,
+  ExactKind<NonPlain<ReadonlySet<string>>, 'a Set'>,
   ExactKind<NonPlain<WeakMap<object, number>>, 'a WeakMap'>,
   ExactKind<NonPlain<WeakSet<object>>, 'a WeakSet'>,
   ExactKind<NonPlain<Date>, 'a Date'>,
   ExactKind<NonPlain<RegExp>, 'a RegExp'>,
   ExactKind<NonPlain<Error>, 'an Error'>,
   ExactKind<NonPlain<Promise<number>>, 'a Promise'>,
+  ExactKind<NonPlain<PromiseLike<number>>, 'a Promise'>,
   ExactKind<NonPlain<Uint8Array>, 'bytes'>,
   ExactKind<NonPlain<ArrayBuffer>, 'bytes'>,
+  ExactKind<NonPlain<SharedArrayBuffer>, 'bytes'>,
   ExactKind<NonPlain<Secret>, 'a class instance'>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true]
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 
 // Plain records that structurally resemble Error (name, message, stack?) and Error variants outside strict identity
 // are NOT refused by the types (runtime prototype checks still refuse real Error instances)

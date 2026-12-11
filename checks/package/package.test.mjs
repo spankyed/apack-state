@@ -3664,6 +3664,19 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'Error with empty message and falsy defined cause preserves both verbatim',
+      () => {
+        throw new Error('', { cause: 0 })
+      },
+      (failure) => {
+        equal(failure.message, '')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+        ok('cause' in failure.error)
+        equal(failure.error.cause, 0)
+      },
+    ],
+    [
       'Error with non-string name, message, stack and undefined cause is normalised plain without a defect',
       () => {
         const err = new Error('orig', { cause: undefined })
@@ -3712,7 +3725,7 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       (failure) => {
         equal(failure.kind, 'failed')
         equal(failure.error.name, 'Thrown')
-        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+        equal(failure.error.message, '[unprintable]')
       },
     ],
     [

@@ -116,7 +116,23 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
         revoke()
         throw proxy
       },
-      (f) => equal(f.error.name, 'Thrown'),
+      (f) => {
+        equal(f.error.name, 'Thrown')
+        equal(f.error.message, '[unprintable]')
+      },
+    ],
+    [
+      'Error with empty message and falsy defined cause preserves both verbatim',
+      () => {
+        throw new Error('', { cause: 0 })
+      },
+      (f) => {
+        equal(f.message, '')
+        equal(f.error.name, 'Error')
+        equal(f.error.message, '')
+        ok('cause' in f.error)
+        equal(f.error.cause, 0)
+      },
     ],
     [
       'Error with code and non-plain cause',
