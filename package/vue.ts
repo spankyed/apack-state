@@ -545,10 +545,15 @@ const reading = (
  * given the address of a state another started.
  */
 export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resolve?: (name: string) => string) => {
-  const bound = (system: System, state: ComputedRef<unknown>, refOf: () => string): Bound<unknown, AnyEvent> => ({
+  const bound = (
+    system: System,
+    state: ComputedRef<unknown>,
+    sendRef: () => string,
+    childRef: () => string = sendRef,
+  ): Bound<unknown, AnyEvent> => ({
     state,
-    send: (event) => system.send({ ref: refOf() }, unwrap(event) as never),
-    child: ((name: string, key?: string) => system.at(address(refOf(), name, key))) as ChildOf<Shape>,
+    send: (event) => system.send({ ref: sendRef() }, unwrap(event) as never),
+    child: ((name: string, key?: string) => system.at(address(childRef(), name, key))) as ChildOf<Shape>,
   })
 
   /** Reads a state the window runs, by name. It keeps the last it read through a stop, until the state runs again. */
@@ -580,15 +585,19 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       return bound(system, state, () => ref)
     }
     const held = shallowRef<ShallowRef<Value | undefined>>()
-    // Keep `currentRef` and `currentDone` in plain closure variables (never reading `held.value` or `toValue(source)`
-    // outside the watcher getter) so effects writing `source` or calling `send`/`child` never pick up spurious deps.
+    // Keep `currentRef` and `currentDone` in plain closure variables so sync watchers and `Bound.send` never pick up
+    // reactive deps. `Bound.child` reads `trackedRef` (updated write-only when the resolved address changes) so
+    // chained `useState(() => mid.child(...))` and `computed(() => mid.child(...))` still follow target changes
+    // without re-evaluating `source` or tracking extraneous getter deps when the address stays the same.
     let currentRef = ''
     let currentDone: (() => void) | undefined
+    const trackedRef = shallowRef('')
     watch(
       () => toValue(source).ref,
       (ref) => {
         currentDone?.()
         currentRef = ref
+        trackedRef.value = ref
         const next = reading(system, ref)
         currentDone = next.done
         held.value = next.box
@@ -603,6 +612,7 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       system,
       computed(() => held.value?.value),
       () => currentRef,
+      () => trackedRef.value,
     )
   }
 

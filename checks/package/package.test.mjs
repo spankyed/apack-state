@@ -1251,23 +1251,56 @@ test('handle-form and named-form bindings do not track internal refs during sync
   sys.start('named-setup', named)
   equal(namedSetupRuns, 1, 'stopping and restarting a named state does not re-run effect that called useState(name)')
 
-  // R9-2: handle-form bound.send and bound.child must NOT track the handle getter's reactive deps
+  // R9-2: handle-form bound.send tracks nothing; bound.child follows resolved target changes for chained useState/computed
+  // without tracking extraneous reactive dependencies in the handle getter when the resolved address is unchanged
+  const leafDef = state()({
+    data: { label: 'init', hits: 0 },
+    on: {
+      LABEL: (e) => ({ data: { label: e.label } }),
+      HIT: (_e, { data }) => ({ data: { hits: data.hits + 1 } }),
+    },
+  })
+  const midDef = state()({
+    data: { n: 0 },
+    starts: (start) => ({ leaf: start({ state: leafDef }) }),
+    on: { INC: (_e, { data }) => ({ data: { n: data.n + 1 } }) },
+  })
+  const topDef = state()({
+    data: { keys: ['k1', 'k2'] },
+    starts: (start) => ({ mid: start({ each: 'keys', state: midDef }) }),
+  })
+  const topHandle = sys.start('top', topDef)
+  await sys.send(sys.at('top/mid/k1/leaf'), { type: 'LABEL', label: 'from-k1' })
+  await sys.send(sys.at('top/mid/k2/leaf'), { type: 'LABEL', label: 'from-k2' })
+  const topBound = scope.run(() => app.runWithContext(() => useState('top')))
+
   const sendTarget = ref('k1')
-  const kid2 = scope.run(() => app.runWithContext(() => useState(() => b.child('item', sendTarget.value))))
+  const noise = ref(0)
+  const mid = scope.run(() =>
+    app.runWithContext(() =>
+      useState(() => {
+        void noise.value
+        return topBound.child('mid', sendTarget.value)
+      }),
+    ),
+  )
+  const leaf = scope.run(() => app.runWithContext(() => useState(() => mid.child('leaf'))))
+  const compHandle = scope.run(() => computed(() => mid.child('leaf')))
   let sendRuns = 0
   let childRuns = 0
+  let compReads = []
   scope.run(() => {
     watchEffect(
       () => {
         sendRuns += 1
-        void kid2.send({ type: 'INC' })
+        void mid.send({ type: 'INC' })
       },
       { flush: 'sync' },
     )
     watchEffect(
       () => {
         childRuns += 1
-        void kid2.child('sub')
+        compReads.push(compHandle.value.ref)
       },
       { flush: 'sync' },
     )
@@ -1275,17 +1308,33 @@ test('handle-form and named-form bindings do not track internal refs during sync
   await sys.settled()
   equal(sendRuns, 1)
   equal(childRuns, 1)
-  equal(sys.read(b.child('item', 'k1'))?.data.n, 1)
-  equal(sys.read(b.child('item', 'k2'))?.data.n, 0)
+  equal(compReads, ['top/mid/k1/leaf'])
+  equal(leaf.state.value?.data.label, 'from-k1')
+  equal(sys.read(topBound.child('mid', 'k1'))?.data.n, 1)
+  equal(sys.read(topBound.child('mid', 'k2'))?.data.n, 0)
+
+  // Changing an extraneous reactive dep in mid's getter while the resolved ref stays 'top/mid/k1' does not re-run child or send
+  noise.value = 1
+  equal(sendRuns, 1, 'extraneous getter dep does not re-run effect calling mid.send')
+  equal(childRuns, 1, 'extraneous getter dep does not re-run effect reading mid.child when ref is unchanged')
+
+  // Switching mid's target does NOT re-run mid.send effect, DOES update chained leaf & computed(mid.child)
   sendTarget.value = 'k2'
   await sys.settled()
-  equal(sendRuns, 1, 'changing handle source does not re-run effect that only called kid.send')
-  equal(childRuns, 1, 'changing handle source does not re-run effect that only called kid.child')
-  equal(sys.read(b.child('item', 'k2'))?.data.n, 0, 'k2 did not receive a spurious INC')
+  equal(sendRuns, 1, 'changing handle source does not re-run effect that only called mid.send')
+  equal(sys.read(topBound.child('mid', 'k2'))?.data.n, 0, 'k2 did not receive a spurious INC')
+  equal(childRuns, 2, 'chained computed(mid.child) follows target change')
+  equal(compReads, ['top/mid/k1/leaf', 'top/mid/k2/leaf'])
+  equal(leaf.state.value?.data.label, 'from-k2', 'chained useState(() => mid.child("leaf")) follows target change')
+  await leaf.send({ type: 'HIT' })
+  equal(sys.read(sys.at('top/mid/k1/leaf'))?.data.hits, 0, 'leaf.send did not hit old k1 leaf')
+  equal(sys.read(sys.at('top/mid/k2/leaf'))?.data.hits, 1, 'leaf.send reached new k2 leaf')
+
   // Explicit send after target changed does reach k2
-  await kid2.send({ type: 'INC' })
-  equal(sys.read(b.child('item', 'k2'))?.data.n, 1, 'explicit send after target change reaches k2')
+  await mid.send({ type: 'INC' })
+  equal(sys.read(topBound.child('mid', 'k2'))?.data.n, 1, 'explicit send after target change reaches k2')
   equal(kid.state.value?.data.n, 0)
+  await sys.stop(topHandle)
   await sys.stop(pHandle)
 })
 
