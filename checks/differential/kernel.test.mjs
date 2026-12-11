@@ -9,7 +9,7 @@
 // A failure names its seed. `SEED=<n> SEQUENCES=1 node --test checks/differential/kernel.test.mjs` runs that one again.
 import { deepStrictEqual, ok } from 'node:assert'
 import { test } from 'node:test'
-import { answered, awaits, define, defined, forwarding, given, prepared } from '../../contract/index.ts'
+import { answered, define, defined, FORWARD_WORK, given, prepared } from '../../contract/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -88,7 +88,6 @@ const late = () => {
   else if (how === 'call') scope.call('one', 1)
   else if (how === 'cancel') scope.cancel('one')
   else if (how === 'read') scope.read(scope.ref)
-  else if (how === 'onExit') scope.onExit(() => {})
   else if (how === 'forward') scope.forward?.('s')
   else scope.refuse?.('late', 'a refusal made after its handler returned')
 }
@@ -140,7 +139,6 @@ const run = (program, scope) => {
     // What a handler reads of its own state, or of one under it, is compared as a row: it is all it makes of it
     else if (op === 'read')
       rows.put(`read ${scope.ref} ${a}`, a === 'snapshot' ? scope.snapshot : scope.read(placeOf(a, scope.ref)))
-    else if (op === 'onExit') scope.onExit(a === 'none' ? 5 : (leaving) => run(a, leaving))
     // The address a state names is compared as a row: it is all a handler makes of it
     else if (op === 'child') rows.put(`child ${a} ${b}`, scope.child(a, b))
     else if (op === 'put') {
@@ -220,19 +218,11 @@ const end = (how, rawValue, next, scope) => {
   if (how === 'refusal') return scope.refuse('declined', 'returned')
   if (how === 'overriding') return scope.refuse('declined', 'returned', { ...OVERRIDING, value })
   if (how === 'thenable') return thenable
-  // What it answers with once what it awaits has settled, as what that gave says
-  if (how === 'awaits') return awaits(awaited, then, caught)
-  if (how === 'awaits then') return awaits(awaited, then)
-  if (how === 'awaits bare') return answered(awaits(awaited), next)
-  if (how === 'awaits failed') return awaits(awaited, undefined, caught)
   if (how === 'forward') return scope.forward(typeof value === 'number' ? NOBODY[value]() : value)
+  if (how === 'forward beside')
+    return answered(scope.forward(typeof value === 'number' ? NOBODY[value]() : value), next)
   return value
 }
-/** What an answer awaits: work the runtime calls, and a kernel only names. */
-const awaited = (scope) => (called++, scope)
-/** What an answer that awaited does with what its work gave, as that says, which may be to await again. */
-const then = (told, scope) => end(told?.how, told?.value, run(told?.program, scope), scope)
-const caught = (failure, scope) => then(failure.error, scope)
 
 const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program, scope), scope)
 
@@ -240,6 +230,7 @@ const answerer = (args, scope) => end(args?.how, args?.value, run(args?.program,
 let called = 0
 const work = (input) => (called++, input)
 // holds: answer.prepare-is-a-step
+// holds: answer.done-input
 // holds: answer.launch-names-its-ask
 // holds: answer.unsettled-exit-is-a-defect
 // holds: work.standing-or-settled
@@ -261,7 +252,8 @@ const twoPhase = {
       v === '__box__' ||
       v === '__fn__' ||
       v === '__cycle__'
-    const value = special(raw) ? raw : [raw, special(scope.args?.value)]
+    const forwardingTarget = told?.how === 'forward' || told?.how === 'forward beside'
+    const value = forwardingTarget || special(raw) ? raw : [raw, special(scope.args?.value), show(scope.input)]
     return end(told?.how, value, run(told?.program, scope), scope)
   },
 }
@@ -298,7 +290,6 @@ const setup = (scope) => run(scope.data.plan?.setup, scope)
 /** An exit does what its state's plan says, and gives the change the program carried, which is not looked at. */
 // holds: handler.exit-as-left
 // holds: handler.exit-changes-nothing
-// holds: handler.on-exit
 const exit = (scope) => run(scope.data.plan?.exit, scope)
 /**
  * What a reader is shown in flight, as text: its names sorted, which no kernel need keep in order, and under each
@@ -438,8 +429,8 @@ const keysFor = (name) => (data) => {
   const keys = data.want?.[name]?.keys
   if (keys === 'throw') throw new Error('the each was asked to throw')
   // What could be awaited, and a list of keys that could be
-  if (keys === 'awaits') return thenable
-  if (keys === 'awaits a list') return Object.assign(['k1'], { [THEN]: () => {} })
+  if (keys === 'thenable') return thenable
+  if (keys === 'thenable list') return Object.assign(['k1'], { [THEN]: () => {} })
   return keys === undefined ? [] : keys
 }
 
@@ -449,7 +440,7 @@ const given1 = (wanted, key) => {
   if (args === 'throw') throw new Error('the args were asked to throw')
   // Not one value, made here: a change that held it would not have been made
   if (args === 'reads') return reads(false)
-  if (args === 'awaits') return thenable
+  if (args === 'thenable') return thenable
   return args
 }
 const argsFor = (name) => (data, key) => given1(data.want?.[name]?.args, key)
@@ -535,7 +526,7 @@ const host = define({
 const callArgs = (input, data, key) => {
   late()
   if (input === 'throw') throw new Error('the args were asked to throw')
-  if (input === 'awaits') return thenable
+  if (input === 'thenable') return thenable
   return { input, key, n: data.n, sees: Object.keys(data).join(',') }
 }
 
@@ -869,16 +860,15 @@ const TIMERS = ['t1', 't1', 't1', 't2', 't2', 't3', 't4', 'nope']
 const NAMED_KEYS = [undefined, undefined, undefined, 'k1', 'k1', 'k2', 'k3', 5]
 const CALLS = ['one', 'each', 'many', 'side', 'nope']
 // What a call is given: values, what its args throws for or gives that could be awaited, and what is not one value
-const INPUTS = [undefined, 1, 'two', { three: 3 }, [1], 'throw', 'awaits', 'reads']
+const INPUTS = [undefined, 1, 'two', { three: 3 }, [1], 'throw', 'thenable', 'reads']
 const WAITS = [undefined, undefined, 3, 3, 0, 7, -1, Number.NaN, Number.POSITIVE_INFINITY]
 const HOWS = [undefined, undefined, 'answered', 'declined', 'refusal', 'overriding', 'prepared', 'prepared', 'thenable']
-// How an answer may wait for work: as one function, with what follows it, and as another's answer
-// holds: answer.awaits
+// How an answer may forward to another, alone or beside a change
 // holds: answer.forward
 // holds: answer.forward-progress
-const AWAITS = ['awaits', 'awaits', 'awaits then', 'awaits bare', 'awaits failed', 'forward', 'forward']
+const FORWARDING = ['forward', 'forward', 'forward beside']
 // The work every forward launches, by which a launch is known to be one
-const FORWARD = forwarding('s', 'GET', undefined).work
+const FORWARD = FORWARD_WORK
 // Whom an answer is forwarded to: a state, one under it, a peer, a root, and by its place what is neither
 // holds: handle.root-is-a-root
 const FORWARDS = [
@@ -929,7 +919,6 @@ const LATE = [
   'call',
   'cancel',
   'read',
-  'onExit',
   'forward',
 ]
 // What a handler that was not synchronous would return
@@ -1043,7 +1032,7 @@ const drawArgs = (rng) => {
   if (roll < 0.92) return { zzz: 1 }
   // A list, and a table that holds what the list does under the same keys: they are not the same
   if (roll < 0.97) return rng.pick([[1], { 0: 1, length: 1 }])
-  return rng.pick([7, 'text', [1], 'throw', 'reads', 'awaits', { n: given }])
+  return rng.pick([7, 'text', [1], 'throw', 'reads', 'thenable', { n: given }])
 }
 
 /** The keys a declaration is asked under, and what it is given under each. */
@@ -1065,8 +1054,8 @@ const drawKeyed = (rng) => {
           ['k1', 'k/2'],
           ['k/2', 'k%2F2', '%', '/'],
           ['/', '/'],
-          'awaits',
-          'awaits a list',
+          'thenable',
+          'thenable list',
         ])
       : KEYS.filter(() => rng.chance(0.5)).sort(() => rng.next() - 0.5)
   if (rng.chance(0.05)) return { keys, args: rng.pick(['throw', undefined, null, 7]) }
@@ -1200,7 +1189,7 @@ const drawReloads = (rng) => {
     ['reload', 'rows', key],
   ]
   const rows = drawKeyed(rng)
-  if (typeof rows.args === 'object' && rows.args !== null) rows.args[key] = rng.pick(['throw', 'awaits', { n: 1 }])
+  if (typeof rows.args === 'object' && rows.args !== null) rows.args[key] = rng.pick(['throw', 'thenable', { n: 1 }])
   return { ops: rng.chance(0.7) ? ops : ops.reverse(), next: { data: { want: { rows } } }, bag: { n: 0 } }
 }
 
@@ -1220,10 +1209,9 @@ function drawProgram(rng, depth, shape) {
       ops.push(drawCalling(rng, shape))
       continue
     }
-    // A read of what runs, or what is to run as the state is left
-    if (rng.chance(0.08)) {
-      if (rng.chance(0.6)) ops.push(['read', rng.pick(READS)])
-      else ops.push(['onExit', rng.chance(0.08) ? 'none' : drawProgram(rng, depth - 1, shape)])
+    // A read of what runs
+    if (rng.chance(0.05)) {
+      ops.push(['read', rng.pick(READS)])
       continue
     }
     const roll = rng.next()
@@ -1275,12 +1263,12 @@ function drawProgram(rng, depth, shape) {
 const drawTold = (rng, shape) => {
   const told = {
     program: drawProgram(rng, 2, shape),
-    how: rng.chance(0.2) ? rng.pick(AWAITS) : rng.pick(HOWS),
+    how: rng.chance(0.2) ? rng.pick(FORWARDING) : rng.pick(HOWS),
     value: rng.chance(0.08)
       ? rng.pick(['__thenable__', '__callable__', '__map__', '__date__', '__box__', '__fn__', '__cycle__'])
       : rng.pick([1, 'two', { three: 3 }, plan('b'), plan(null)]),
   }
-  if (told.how === 'forward') told.value = rng.pick(FORWARDS)
+  if (told.how === 'forward' || told.how === 'forward beside') told.value = rng.pick(FORWARDS)
   return told
 }
 
@@ -1699,8 +1687,8 @@ const tally = (seen, outputs, began) => {
       count(`${output.kind}, gave up ${Math.min(output.gaveUp.length, 3)}`)
     if (output.kind === 'answer' && output.outcome.ok && show(output.outcome.value)?.includes(`"${THEN}"`))
       count('answer ok, with a field named then')
-    // What an answer awaits, and an answer forwarded, by the work each launches
-    if (output.kind === 'launch' && ['AWAIT', 'FORWARD'].includes(output.fn.name)) count(`launch ${output.fn.name}`)
+    // An answer forwarded, by the work it launches
+    if (output.kind === 'launch' && output.fn === FORWARD) count('launch FORWARD')
     if (output.kind === 'launch' && show(output.input)?.includes(`"${THEN}"`)) count('launch, with a field named then')
     if (output.kind === 'defect')
       count(
@@ -1896,11 +1884,59 @@ const sequence = (seed, seen) => {
       )
     }
 
+    // holds: step.no-runtime-functions
+    if (seed < FIRST + 25) assertNoRuntimeFunctions(where, sides[0].config, sides[1].config)
+
     note(flight, theirs.outputs)
     if (theirs.outputs.some((output) => output.kind === 'log')) steps++
     if (seen !== undefined) tally(seen, theirs.outputs, drawn.kind)
   }
   return steps
+}
+
+const functionsIn = (root) => {
+  const fns = new Set()
+  const seen = new Set()
+  const walk = (value) => {
+    if (typeof value === 'function') {
+      fns.add(value)
+      return
+    }
+    if (typeof value !== 'object' || value === null || seen.has(value)) return
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item)
+      return
+    }
+    if (value instanceof Map) {
+      for (const [k, v] of value) {
+        walk(k)
+        walk(v)
+      }
+      return
+    }
+    if (value instanceof Set) {
+      for (const item of value) walk(item)
+      return
+    }
+    for (const key of Reflect.ownKeys(value)) walk(value[key])
+  }
+  walk(root)
+  return fns
+}
+let declaredFns
+const assertNoRuntimeFunctions = (where, refConfig, coreConfig) => {
+  if (declaredFns === undefined) {
+    declaredFns = new Set()
+    for (const def of [...DEFS, ...CALLERS]) for (const fn of functionsIn(def)) declaredFns.add(fn)
+  }
+  for (const [label, config] of [
+    ['reference', refConfig],
+    ['core', coreConfig],
+  ]) {
+    const extra = [...functionsIn(config)].filter((fn) => !declaredFns.has(fn))
+    deepStrictEqual(extra.length, 0, `${label}: runtime-created function stored in configuration (${where})`)
+  }
 }
 
 test(`the kernel and the reference agree over ${SEQUENCES} sequences drawn from a seed`, () => {

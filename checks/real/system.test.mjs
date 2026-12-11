@@ -387,11 +387,11 @@ for (const [name, kernel] of kernels) {
         loads: (load) => ({ read: load({ work: watching('a read'), done: () => {} }) }),
         answers: (answer) => ({
           SLOW: answer({ work: watching('an answer’s work'), done: () => 'done' }),
-          WAITS: (_args, { awaits }) => awaits((scope) => watching('what an answer awaits')(undefined, scope)),
+          DIRECT: answer({ work: watching('a direct answer’s work') }),
         }),
       }),
     )
-    const asked = [sys.ask(s, 'SLOW', undefined), sys.ask(s, 'WAITS', undefined)]
+    const asked = [sys.ask(s, 'SLOW', undefined), sys.ask(s, 'DIRECT', undefined)]
     await sleep(10)
     equal(saw.size, 0, 'nothing is dropped while its state runs')
     sys.close('the check closed it')
@@ -400,7 +400,7 @@ for (const [name, kernel] of kernels) {
     for (let tries = 0; saw.size < 4 && tries < 100; tries++) await sleep(5)
     equal(
       [...saw].toSorted(),
-      ['a read', 'an answer’s work', 'its own work', 'what an answer awaits'],
+      ['a direct answer’s work', 'a read', 'an answer’s work', 'its own work'],
       'each saw its own signal aborted, with nothing of the system’s beside it',
     )
     equal(defects, [], 'with no defect')

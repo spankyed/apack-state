@@ -1,5 +1,5 @@
 // What a step's log says of where what it handled came from, and of what it sent.
-import { awaits, define, Refusal, type Handled } from '../contract/index.ts'
+import { define, Refusal, type Handled } from '../contract/index.ts'
 import { bench, logOf, of, only, type Case } from './bench.ts'
 import { equal } from './expect.ts'
 
@@ -178,7 +178,7 @@ export const log: readonly Case[] = [
           OK: () => 'yes',
           NO: () => new Refusal('busy', 'later'),
           SLOW: { work: () => 0, done: () => 0 },
-          LONG: () => awaits(() => 0),
+          LONG: { work: () => 0 },
           TELLS: (_args, { tell }) => {
             tell({ peer: 'window' }, { type: 'SHOWN' })
             return 'told'

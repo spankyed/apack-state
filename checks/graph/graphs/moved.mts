@@ -170,39 +170,32 @@ export const shifting = state<{ states: { idle: {}; shifted: {}; later: {} } }, 
   states: { idle: {}, shifted: {}, later: {} },
 })
 
-type Awaited = {
-  AWAIT: { args: {}; answer: string }
+type Settled = {
+  OK: { args: {}; answer: string }
   FAIL: { args: {}; answer: string }
-  CHAIN: { args: {}; answer: string }
+  EARLY: { args: {}; answer: string }
 }
-/** Moves as what its answers await settles: its value, its failure, and what it awaits after that. */
-export const awaiting = state<{ states: { idle: {}; got: {}; lost: {}; again: {} } }, never, Awaited>()({
+/** Moves as its two-phase answers settle: ok, failed, and early answer from prepare. */
+export const settling = state<{ states: { idle: {}; got: {}; lost: {}; early: {} } }, never, Settled>()({
   initial: 'idle',
-  answers: {
-    AWAIT: (_, { awaits }) =>
-      awaits(
-        async () => 1,
-        (value) => answered(`${value}`, { at: 'got' }),
-      ),
-    FAIL: (_, { awaits }) =>
-      awaits(
-        async (): Promise<string> => {
-          throw new Error('lost')
-        },
-        undefined,
-        () => answered('lost', { at: 'lost' }),
-      ),
-    CHAIN: (_, { awaits }) =>
-      awaits(
-        async () => 1,
-        (_value, { awaits: more }) =>
-          more(
-            async () => 2,
-            () => answered('again', { at: 'again' }),
-          ),
-      ),
-  },
-  states: { idle: {}, got: {}, lost: {}, again: {} },
+  answers: (answer) => ({
+    OK: answer({
+      work: async () => 1,
+      done: (outcome) => (outcome.ok ? answered(`${outcome.value}`, { at: 'got' }) : 'none'),
+    }),
+    FAIL: answer({
+      work: async (): Promise<string> => {
+        throw new Error('lost')
+      },
+      done: (outcome) => (outcome.ok ? outcome.value : answered('lost', { at: 'lost' })),
+    }),
+    EARLY: answer({
+      prepare: () => answered('early', { at: 'early' }),
+      work: async () => 'never',
+      done: (outcome) => (outcome.ok ? outcome.value : 'failed'),
+    }),
+  }),
+  states: { idle: {}, got: {}, lost: {}, early: {} },
 })
 
 /** Moves as it is entered, and again as the state it moved to is, the second time with an edit of a draft. */

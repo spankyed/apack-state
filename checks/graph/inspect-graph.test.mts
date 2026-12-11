@@ -155,9 +155,9 @@ run([
       system.send('drafting', { type: 'EDIT' })
       await system.ask('shifting', 'SHIFT', {})
       await system.ask('shifting', 'LATER', {})
-      await system.ask('awaiting', 'AWAIT', {})
-      await system.ask('awaiting', 'FAIL', {})
-      await system.ask('awaiting', 'CHAIN', {})
+      await system.ask('settling', 'OK', {})
+      await system.ask('settling', 'FAIL', {})
+      await system.ask('settling', 'EARLY', {})
       await system.settled()
       system.advance(100)
       await system.settled()
@@ -195,10 +195,10 @@ run([
         { from: 'idle', on: 'SHIFT (answering)', to: 'shifted' },
         { from: 'shifted', on: 'LATER (answering)', to: 'later' },
       ])
-      deepStrictEqual(made['awaiting'], [
-        { from: 'idle', on: 'AWAIT (answering)', to: 'got' },
+      deepStrictEqual(made['settling'], [
+        { from: 'idle', on: 'OK (answering)', to: 'got' },
         { from: 'got', on: 'FAIL (answering)', to: 'lost' },
-        { from: 'lost', on: 'CHAIN (answering)', to: 'again' },
+        { from: 'lost', on: 'EARLY (answering)', to: 'early' },
       ])
     },
   ],

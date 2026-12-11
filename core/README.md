@@ -26,7 +26,7 @@ the log of how many do, never their count.
 | The configuration | Twenty-two bindings, frozen | A step copies the bindings, not what they hold |
 | `running` | A map from address to running state | `log n` to read or change one state |
 | A running state | Its path as levels, its data as one flat record, what a reader is given | `d` to change a level |
-| A level | One entry of a state: its timers, holds, work in flight, write, what was kept under it, and what was given `onExit` | By what it owns |
+| A level | One entry of a state: its timers, holds, work in flight, write, and what was kept under it | By what it owns |
 | A level's `armed` | The timers a handler set, by name and then by key, each with the id of its entry | `log` of its names, then of its keys |
 | A level's `slots` | For each call or keyed load with anything in flight or waiting: how many fly, a line of what waits by its number, and each key's ids | `log` of its names, then of what waits |
 | `work`, `holds`, `timers` | Maps from the number an output named to its entry, which holds its depth | `log n` |
@@ -57,7 +57,6 @@ the log of how many do, never their count.
 | An event or an ask | Its size, to read it through and freeze it. `log n` to find the state, one lookup for what takes it |
 | A handler | Its scope: nothing for the innermost state, the fields above it for an outer one. One entry of a list of where each handler of the step is logged, which a cause is looked up in by its number |
 | A handler's `read` | `log n`: the running state's value is kept made |
-| `onExit` | `d` to change the level, and the list it is given to, copied |
 | A change to data | `f`: the record is copied. The size of the data handed back, which is frozen through. `d + log n` |
 | A move | What the states left own and the states entered declare, and `f`. It freezes nothing. Each exit a state left runs is a handler |
 | An ask made by work | `log n` to find the work. Its chain is read only where the ask is refused for its depth |

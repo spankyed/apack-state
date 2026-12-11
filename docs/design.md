@@ -292,13 +292,13 @@ Against the kernel on `legacy`:
 | **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which an `effect` does. A step's `onExit`, which its state's `exit` does |
 | **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare?, work, done? }` |
 | **Changes** | `setup` is written `entered` at the door, and may move. A call is launched once its handler has returned, and undone with a handler that fails. `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
-| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that `awaits` work as one function, and one that is `forward`ed. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, what a state starts in its shape, and a peer told by its name |
+| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that is `forward`ed (as plain data). A two-phase answer's `done` receives `scope.input`. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, what a state starts in its shape, and a peer told by its name |
 
 ### Legacy's scope, member by member
 
 Legacy gave an event handler everything but `ask`, `sleep`, `outside` and `defer`, and gave those four to `run` and to
-an ask's handler, which were `async`. Here a handler of any kind is a step and does not wait, so what waits is work:
-a state's `run`, a read, a two-phase answer's `work`, or what an answer `awaits`. Each member, what is written for it
+an ask's handler, which were `async`. Here a handler of any kind is a step and does not wait, so what waits is declared
+work: a state's `run`, a read, a two-phase answer's `work`, or a `forward`. Each member, what is written for it
 here, and the claim that restoring it as legacy had it would break:
 
 | Legacy | Here | Restored as legacy had it, it breaks |
@@ -306,22 +306,23 @@ here, and the claim that restoring it as legacy had it would break:
 | `snapshot` | The same: the handler's own state as it was given it | Nothing: it is restored (`handler.scope-reads-under`) |
 | `armed` | On `Value`, beside `at` and `data` | Nothing: it is restored, by the track that adds `calls` |
 | `read(child(...))` | The same, a value or `undefined`, as the step has it at the moment it is read. Legacy's read of a `Handle` gave `V` and never `undefined`; an address does not say its state is running, so here it is always `V \| undefined` | Nothing: it is restored (`handler.scope-reads-under`) |
-| `onExit(fn)` | Inside the system, its state's `exit`, which its handlers leave what it needs in the state's data for: a step run in every leaving that is attempted, one taken back included, and what it did is taken back with the move (`handler.exit-as-left`); a step's scope has no `onExit` (`handler.on-exit`). What legacy's `onExit` did outside, apack's `releaseRepository` (`code/be/features/commit.ts:545`), the flow's flag and trigger disposers (`brain/be/flow-system.ts:615`, `647`, `655`) and `services.runHistory.stopActive()` (`brain/be/system.ts:274`), is an `effect`'s cleanup, or what the effect scope's `onExit` or `defer` is given (item 11, pull request 216): those run once, at release, after the commit, and only when the state really is left. A hold's `release` is the other place | `handler.no-waiting`: legacy's `fn` could return a promise, and ran at once when work called it after its state had gone, so it was outside every step. `handler.exit-as-left` places it in one, and `handler.on-exit` says why outside work cannot stay in it |
+| `onExit(fn)` | Inside the system, its state's `exit`, which its handlers leave what it needs in the state's data for: a step run in every leaving that is attempted, one taken back included, and what it did is taken back with the move (`handler.exit-as-left`); neither the contract's `StepScope` nor the door's step scope has `onExit`. What legacy's `onExit` did outside, apack's `releaseRepository` (`code/be/features/commit.ts:545`), the flow's flag and trigger disposers (`brain/be/flow-system.ts:615`, `647`, `655`) and `services.runHistory.stopActive()` (`brain/be/system.ts:274`), is an `effect`'s cleanup, or what the effect scope's `onExit` or `defer` is given (item 11, pull request 216): those run once, at release, after the commit, and only when the state really is left. A hold's `release` is the other place | `handler.no-waiting`: legacy's `fn` could return a promise, and ran at once when work called it after its state had gone, so it was outside every step. `handler.exit-as-left` places it in one, and `step.no-runtime-functions` keeps runtime closures out of the configuration |
 | `defer(fn)` | In work, work's `defer`, as legacy's `run` and an ask's handler had it (`door.work-defers`); in an effect, its `onExit` or `defer`. A step has none: what its state does as it is left is its `exit` | Nothing: it is kept in work, where legacy gave it. A step has none, as legacy's event handler had none (`handler.no-waiting`) |
 | `sleep(ms)` | A timer: `arms: { t: { after, expired } }` and `arm('t')` | `handler.no-waiting` and `step.takes-only-its-input`: a step that slept would read a clock, and a step cannot be resumed |
-| `outside(work)` | `return awaits(({ signal }) => work(signal), then?)` from an answerer, and `run` for a state's own work | `handler.no-waiting` and `step.function`: a handler resumed after an `await` is a function of when it resumed |
-| `ask` | In an answer, `awaits(({ ask }) => ask(to, name, args))`, or `forward(to)` for the same ask; for a state, a read | `handler.no-waiting` and `step.nothing-outside`: an ask made in a step is outside it before the step has left |
+| `outside(work)` | `answer({ prepare?, work, done? })` for an ask, and `run` for a state's own work | `handler.no-waiting` and `step.function`: a handler resumed after an `await` is a function of when it resumed |
+| `ask` | In an answer, `answer({ prepare?, work: async (input, { ask }) => ..., done? })`, or `forward(to)` for the same ask; for a state, a read | `handler.no-waiting` and `step.nothing-outside`: an ask made in a step is outside it before the step has left |
 | `broadcast(to, e)` | `tell` of a peer | Nothing: it is the same send under the name every other send has |
 | `signal` | None on a step; work has its own | `handler.no-waiting`: a step's signal could be aborted only after the step had left, when nothing in it could read it |
 | `rootSignal` | Work's own `signal`, aborted when the system closes as well as when what launched the work is dropped | `handler.no-waiting` on a step; in work, `work.signal-aborts-on-close` shows there is nothing left for it to abort |
 
-None of these costs the author a line. Legacy's `async ({ outside }) => { const v = await outside(fetching); return v }`
-is `() => awaits(fetching)`, and an answer whose result needs a step after its work is `awaits(fetching, then)`,
-where legacy wrote the same `then` as the lines after its `await`. An answer that is another's ask, three lines in
-legacy, is `forward(to)`. A `sleep` was a line in an `async` function and is a timer's entry and an `arm`, which a
-handler can also take back. What is written as `read` and `snapshot` is written as legacy wrote it. An `onExit` that
-does nothing outside the system is its state's `exit`, and the five of apack's that do move to an effect's cleanup. A
-`rootSignal` is the `signal` the same work already has.
+Legacy's `async ({ outside }) => { const v = await outside(fetching); return v }` is
+`answer({ work: (_input, { signal }) => fetching(signal) })`, and an answer whose result needs a step after its work
+is `answer({ prepare?, work, done })`, where `done` receives `scope.input` from `prepare` (or the ask's `args`) and
+runs inside a step transaction. An answer that is another's ask, three lines in legacy, is `forward(to)`. A `sleep`
+was a line in an `async` function and is a timer's entry and an `arm`, which a handler can also take back. What is
+written as `read` and `snapshot` is written as legacy wrote it. An `onExit` that does nothing outside the system is its
+state's `exit`, and the five of apack's that do move to an effect's cleanup. A `rootSignal` is the `signal` the same
+work already has.
 
 ## What the contract has so far
 
@@ -405,8 +406,9 @@ Settled in it, each a claim in [claims.md](claims.md):
   so what a step runs past its budget is bounded by what its last handler leaves. Past `steps`, no handler runs and
   only a stop is taken.
 - **What a configuration keeps is bounded by what is live.** A state entered and left any number of times keeps no
-  more once it is left than after it was left once: nothing it gave `onExit`, set, launched, kept, held or started
-  is kept past its leaving.
+  more once it is left than after it was left once: nothing it set, launched, kept, held or started is kept past its
+  leaving. And a configuration holds no function made at run time (`step.no-runtime-functions`): every function
+  reachable from it is a definition's own, read by name, and each work entry holds the plain input its work was given.
 - **A limit is a count.** `budget` and `asks` are whole numbers of at least 1, `keep` and `steps` of at least 0, or
   no limit at all. `create` throws for one that is not, so no step is halted before it ran a handler.
 - **A scope dies when its handler returns**, before the change the handler returned is made. An `initial`, an
@@ -460,11 +462,11 @@ Settled in it, each a claim in [claims.md](claims.md):
   the state of a call it made, by a handler it raised, takes that call back the same way; one launched before is
   aborted.
 - **A step never begins outside what it ends itself.** What holds for a call holds for everything a step begins: the
-  work of an answer whose state a handler the step goes on to run leaves, whether a `prepare` launched it or an
-  `awaits`, the `run` of a state it enters and leaves, a timer it sets and takes back, and what a state it enters and
+  work of an answer whose state a handler the step goes on to run leaves, whether a `prepare` launched it or a
+  `forward`, the `run` of a state it enters and leaves, a timer it sets and takes back, and what a state it enters and
   leaves holds. None of it is sent, neither its beginning nor its end, so no work runs, nothing is acquired and no
   timer is set. An asker whose answer's work it was is answered `abandoned`, and that is no defect, since nothing of
-  the answer is left in flight: work that ran before has settled, and the `then` it settled into may be what left,
+  the answer is left in flight: work that ran before has settled, and the `done` it settled into may be what left,
   and work begun in the leaving step is withdrawn before it runs. A defect is for a state left while work a step
   before launched is still in flight, and is not withdrawn.
 - **A call belongs to the state that declares it.** Leaving that state, or entering it again, takes back what it has
@@ -532,30 +534,26 @@ Settled in it, each a claim in [claims.md](claims.md):
   so each is still made whole before the next. So the budget bounds them, and never the stack, however deep the
   kernel is called. With a budget of `Infinity` nothing bounds them: setups that move to each other move for as long
   as the step runs, and the step does not end, as a step with no budget whose handlers raise each other does not.
-- **A state is left through its exits.** As a state is left, its `exit` runs, then what its handlers gave `onExit`,
-  the last given first: innermost first, after what it started has been stopped, and before its timers, work and holds
-  are taken down; in a move, before what the move enters is entered. Each sees its state as it was. Each is a handler
-  of its own, logged as `exit` under the state's path, in a unit inside the unit of whatever left the state, and
-  counts against the step's budget. It may tell, raise, report, call and write rows. What it returns is not looked
-  at, and setting or taking back a timer, reloading and `onExit` are refused, since the state is going. One that fails
-  is a defect and is taken back alone, and the leaving goes on. Past the limit on steps none runs. A move whose
-  entering fails has run the exits of what it left, and takes back what they did with the rest of it, so an exit and
-  what `onExit` is given run once in what is kept, and do nothing outside the system.
-- **What a handler gives `onExit` is its state's**, and is taken back with the rest of a handler that fails.
+- **A state is left through its exits.** As a state is left, its `exit` runs: innermost first, after what it started
+  has been stopped, and before its timers, work and holds are taken down; in a move, before what the move enters is
+  entered. Each sees its state as it was. Each is a handler of its own, logged as `exit` under the state's path, in a
+  unit inside the unit of whatever left the state, and counts against the step's budget. It may tell, raise, report,
+  call and write rows. What it returns is not looked at, and setting or taking back a timer and reloading are refused,
+  since the state is going. One that fails is a defect and is taken back alone, and the leaving goes on. Past the
+  limit on steps none runs. A move whose entering fails has run the exits of what it left, and takes back what they
+  did with the rest of it, so an exit runs once in what is kept, and does nothing outside the system.
 - **A store's unit is not believed.** A handler fails as one that threw where its unit throws by itself, keeps the
   handler's throw to itself, returns without running the handler, or runs it twice: `run` runs the handler on its
   first call alone, and a second call throws. A call after the unit has returned throws and runs nothing, since it
   is outside every step. A store that retries calls its unit afresh, from a new step.
-- **An answer may await work as one function.** An answerer, a `prepare`, a `done` or a `then` may return
-  `awaits(work, then?, failed?)`. The work is launched after the step as the ask's and is given `{ signal, progress,
-  ask }`; once it settles, `then` is handed its value, or `failed` its failure, in a step of its own while the
-  answering state is active, and either returns what an answerer returns, another `awaits` included. Without `then` the
-  answer is the value; without `failed`, work that failed ends the ask `failed`. The continuation is a value in the
-  configuration, so a step is still a function of that and its input. Until it is answered the ask is owed as a
-  two-phase answer's is.
-- **`forward(to)` answers with another's answer**: it awaits work that asks `to` the same name with the same
-  arguments, and answers with the outcome, a refusal kept with its kind and what it carries. What is neither an
-  address, a root nor a peer fails the handler.
+- **A two-phase answer's `done` is handed what its work was given** (`answer.done-input`): `scope.input` holds what
+  `prepare` returned (unwrapped from `prepared`), or the ask's `args` where there is no `prepare`, frozen and stored
+  on the work entry in the configuration.
+- **`forward(to)` answers with another's answer**: it stores `{ to, ask, args }` as plain data on the work entry
+  (carrying no runtime closure), launches `FORWARD_WORK` to ask `to` the same name with the same arguments, and
+  answers with the outcome, a refusal kept with its kind and what it carries. It may be returned from an answerer, a
+  `prepare` or a `done`, bare or beside a change via `answered(forward(to), next)` that stays in the answering state.
+  What is neither an address, a root nor a peer fails the handler.
 - **The log says where each handler's input came from.** An entry names, by its place, the entry of the handler that
   raised, told or reported what it handled in the same step (`cause`). An event or an ask may be given an `origin`,
   which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: plain
@@ -674,8 +672,7 @@ contract's definition back, having checked it. The shape says the fields of each
   tell it from a plain object; the kernel refuses it at run time.
 - **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
   `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
-  local, so none is called as a method of the table it was declared in. So is what a step gives as it runs: what
-  an effect gives `onExit`, and the work an answer awaits with the `then` and `failed` that answer of it.
+  local, so none is called as a method of the table it was declared in. So is what an effect gives `onExit`.
 - **An invariant is typed by its state.** It is given `{ at, data }` for each path at or inside its state, `at` a
   path and `data` the fields of the states on it, so reading `at` narrows `data`. A compound state's invariant reads
   a child's field only once `at` says which child it is.
@@ -1090,16 +1087,15 @@ What reading apack for them found:
   is, as a path of the shape that started it, and the fields that shape gives each, so `since` is read only once
   `at` says it is `busy`. One whose starter's shape says nothing of it reads as any value. `snapshot` is the
   handler's own state.
-- **What an answer awaits is typed through the answer.** `awaits(work, then?, failed?)` on the answer's scope holds
-  the value work gives to `then`, and what `then` answers, or the value where there is no `then`, to the ask's answer,
-  through a chain of them. An `awaits` from the contract, which is held to no ask, does not compile as an answer.
-  What a two-phase answer's `prepare` awaits, bare or beside a change, is held to the ask in the same way and is no
-  input of its work's: the work's input is what `prepare` hands on otherwise.
-  `forward(to)` compiles only to a state or peer of the net, or a state this one started, whose ask of that name
-  takes this ask's arguments and answers, refuses and reports within what this ask may. What `child` gave carries
-  the asks of the state the shape that started it says runs there, in a net or outside one, so
-  `forward(child(...))` holds that state's ask to this one, its progress included, and an ask that state does not
-  declare does not compile. One whose starter's shape says nothing of it may be forwarded to whatever it answers.
+- **A forwarded answer is typed through the answer.** `forward(to)` on the answer's scope compiles only to a state or
+  peer of the net, or a state this one started, whose ask of that name takes this ask's arguments and answers, refuses
+  and reports within what this ask may. A `forwarding(...)` from the contract, which is held to no ask, does not
+  compile as an answer. What a two-phase answer's `prepare` forwards, bare or beside a change, is held to the ask in
+  the same way and is no input of its work's: the work's input (and `done`'s `scope.input`) is what `prepare` hands on
+  otherwise. What `child` gave carries the asks of the state the shape that started it says runs there, in a net or
+  outside one, so `forward(child(...))` holds that state's ask to this one, its progress included, and an ask that
+  state does not declare does not compile. One whose starter's shape says nothing of it may be forwarded to whatever
+  it answers.
 
 ## The models
 
@@ -1161,12 +1157,8 @@ What it reads:
   where it is written moves only where a run of it returns (below); what its type says it returns, which TypeScript
   makes of every `return` in it and of a return type annotated wider, is a move only of one not read whole there,
   read in part or not at all; a helper it calls whose code is followed is read by its code likewise.
-- **What an answer awaits**: an answer, a `prepare` or a `done` that returns `awaits(work, then, failed)` moves where
-  its `then` and its `failed` move, each read as an answer is, another `awaits` included, and named as the answer is,
-  which is how the log names them. `answered(awaits(...), next)` moves to `next` as well. One given by name is read
-  by its code where that is followed, as a helper's is, and otherwise by what its type says it returns. An answer
-  that awaits work whose `then` and `failed` are not written where it is returned (held in a `let`, made by a
-  function the analyser does not follow) is not read, and is said as uncertain. A `forward(to)` moves nowhere.
+- **A forwarded answer**: `forward(to)` moves nowhere, and `answered(forward(to), next)` moves to `next`; a `prepare`
+  whose every run returns `forward(to)` launches neither its `work` nor its `done`.
 - **`exit`, and what an effect gives `onExit`**: neither moves, and each reaches whom it tells. An `arm`
   in an `exit` arms nothing, since the kernel refuses to set a timer there, so a timer
   armed nowhere else is said never to be armed. A `call` there of what the state left, or a state inside it,
@@ -1223,8 +1215,9 @@ What it reads:
   and a timer's `expired` once something arms it, named as the shape names them; `cancel` and `disarm` reach the call
   or the timer and make nothing run. A call or a timer named by a value that could not be read may be any the state
   or one around it declares, and one handed on in the scope (`helper({ call })`) any at all, each said as uncertain.
-- **Where a run ends**: every function read where it is written (a handler, an answer and what it awaits, a builder,
-  `entered`, `exit`, what an effect gives `onExit`, a function `initial`, a helper it calls and a getter it returns) is
+- **Where a run ends**: every function read where it is written (a handler, an answer, its `prepare` and its `done`, a
+  builder, `entered`, `exit`, what an effect gives `onExit`, a function `initial`, a helper it calls and a getter it
+  returns) is
   read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return` no
   run ends at moves nowhere and names no state, so a state only it would move to is said never to be entered, and a
   statement no run reaches tells and arms nothing; a function declared there is still read, since it is called where it
@@ -1477,15 +1470,13 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   which is what is acquired outside, so a kernel has none. A move an `entered` gives is the contract's `setup`'s
   (**A `setup` is part of the move that enters its state**), so it keeps every guarantee a `setup` has: it runs
   inside the move that enters its state and is never halted.
-- **A step is given no `onExit`.** What a state does inside the system as it is left is its `exit`, and what is
-  undone outside is given by its `effect`; the contract keeps `onExit`, which the door does not hand a step. What a
-  handler would have given it, it writes into its state's data for the `exit` to read, which a handler that fails
-  takes back as it took back what it gave `onExit`. A handler that leaves the state in the change that writes it is
-  leaving anyway, and an exit sees its state as it was, so it does the work itself: what it tells or raises comes
-  before the exits its move runs, where what it gave `onExit` came after them, and none of it is lost. Typed as
-  `Refused`, so one written does not compile, the compiler saying why.
+- **A step has no `onExit`.** Neither the contract's `StepScope` nor the door's step scope carries `onExit`. What a
+  state does inside the system as it is left is its `exit`, and what is undone outside is given by its `effect` or a
+  hold's `release`. What a handler would have given `onExit`, it writes into its state's data for the `exit` to read,
+  which a handler that fails takes back. A handler that leaves the state in the change that writes it is leaving
+  anyway, and an exit sees its state as it was, so it does the work itself.
 - **An exit may raise**, and what it raises is handled in the step that leaves its state, by whatever is then active
-  to handle it. It is refused only what needs its state to stay: a timer, a reload and an `onExit`. Its log entry is
+  to handle it. It is refused only what needs its state to stay: a timer and a reload. Its log entry is
   named by the state's path, the root's empty.
 - **An exit may call**, as a handler does, once it has returned: what a state that stays declares is launched, what a
   state it leaves declares is never launched, since the step leaves it, and an exit that fails has called nothing.
@@ -1504,10 +1495,10 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   target's asks are known, a state or a peer of the net, or a state this one started that its starter's shape says,
   whether or not there is a net, `forward(to)` compiles only to an ask the target declares whose progress is within
   this ask's.
-- **An exit and what `onExit` is given are steps, and do nothing outside.** They run in every leaving that is
-  attempted, one taken back included, and what they did is taken back with it. Running them only once a leaving is
-  known to be kept would part them from the step that leaves, where they tell and raise. Outside work at a leaving is
-  an effect's cleanup.
+- **An exit is a step, and does nothing outside.** It runs in every leaving that is attempted, one taken back
+  included, and what it did is taken back with it. Running it only once a leaving is known to be kept would part it
+  from the step that leaves, where it tells and raises. Outside work at a leaving is an effect's cleanup or a hold's
+  `release`.
 - **A unit runs its handler once, while it runs.** One that returns without running it, or runs it twice, fails
   it, as one that throws does; a call after it returned is refused and runs nothing.
 - **What a configuration keeps is held by a measure**: `Kernel.size`, one for each field, place and entry of what it

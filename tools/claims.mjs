@@ -128,9 +128,15 @@ export const CLAIMS = [
   },
   {
     id: 'step.keeps-what-is-live',
-    says: 'What a configuration keeps is bounded by what is live. A state entered and left any number of times, with what it gave `onExit`, the timers it set, the work it launched, what it kept, held and started, and the asks it answered, all settled, keeps no more once it is left than after it was left once, and no more than before it was entered. Each kernel says how much a configuration keeps (`size`).',
+    says: 'What a configuration keeps is bounded by what is live. A state entered and left any number of times, with the timers it set, the work it launched, what it kept, held and started, and the asks it answered, all settled, keeps no more once it is left than after it was left once, and no more than before it was entered. Each kernel says how much a configuration keeps (`size`).',
     from: 'review of pull request 217',
     needs: { conformance: 1 },
+  },
+  {
+    id: 'step.no-runtime-functions',
+    says: 'A configuration holds no function made at run time: every function reachable from a configuration is a definition’s own, read by name. Every work entry carries what its work was launched with, and a forwarded ask’s entry carries data (`{ to, ask, args }`) rather than functions.',
+    from: 'held-at-the-edge RFC §6.1, decision 1',
+    needs: BEHAVIOUR,
   },
   {
     id: 'step.whole-or-none',
@@ -146,7 +152,7 @@ export const CLAIMS = [
   },
   {
     id: 'step.runaway-halts',
-    says: 'The budget is looked at before each handler a step begins, and a move’s exits run whole. A step that has a handler to begin once it has run its budget is reported as a defect, once, saying how many handlers it ran, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it begins handlers for is its own queue and each update of a batch of progress. The exits a move runs are handlers inside the one that moved: they count against the budget, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves, the exit of each state it leaves and what each was given `onExit`.',
+    says: 'The budget is looked at before each handler a step begins, and a move’s exits run whole. A step that has a handler to begin once it has run its budget is reported as a defect, once, saying how many handlers it ran, and ends as halted: what it had accepted is committed, the rest of what it had to handle is dropped, and later inputs are still taken. What it begins handlers for is its own queue and each update of a batch of progress. The exits a move runs are handlers inside the one that moved: they count against the budget, but a move is not halted partway, so what a step runs past its budget is bounded by what the handler it began last leaves and the exit of each state it leaves.',
     from: `${GUARANTEES}, Atomicity and delivery; ${PAPER} §5.3`,
     needs: BEHAVIOUR,
   },
@@ -172,7 +178,7 @@ export const CLAIMS = [
   },
   {
     id: 'handler.called-unbound',
-    says: 'Every function a definition gives is called unbound, with `this` undefined, by either kernel and by the host: a handler, an answer or its phases, what an answer awaits and the `then` and `failed` that answer of it, an `exit` and what a handler gives `onExit`, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded with its `args`, `updated`, `done`, `progress` and `each`, `initial`, `setup`, a timer’s `expired` and an invariant; and at the door a step on entry, an effect with what it gives, defers and undoes on exit, an edit of a draft, what work defers, and a load that asks with its `args`, `done` and `progress`. One that declares a `this` does not compile, wherever it goes, nor does the function a table of them is built in.',
+    says: 'Every function a definition gives is called unbound, with `this` undefined, by either kernel and by the host: a handler, an answer or its phases, an `exit`, what is held, work and its `args`, `done` and `progress`, what is started, followed or loaded with its `args`, `updated`, `done`, `progress` and `each`, `initial`, `setup`, a timer’s `expired` and an invariant; and at the door a step on entry, an effect with what it gives, defers and undoes on exit, an edit of a draft, what work defers, and a load that asks with its `args`, `done` and `progress`. One that declares a `this` does not compile, wherever it goes, nor does the function a table of them is built in.',
     from: 'legacy types, `this: void` on every callback',
     needs: { types: 2, conformance: 1, differential: 4 },
   },
@@ -221,19 +227,13 @@ export const CLAIMS = [
   },
   {
     id: 'handler.exit-as-left',
-    says: 'A state’s `exit`, and what its handlers gave `onExit`, the last given first after `exit`, run in the step that leaves it, as it is left: innermost first, after the states it started have been stopped and their exits run, and before its timers, work and holds are taken down; in a move, before what the move enters is entered; in a stop, the root’s last. Each sees its state as it was while it was there. Past the limit on steps none runs.',
+    says: 'A state’s `exit` runs in the step that leaves it, as it is left: innermost first, after the states it started have been stopped and their exits run, and before its timers, work and holds are taken down; in a move, before what the move enters is entered; in a stop, the root’s last. Each sees its state as it was while it was there. Past the limit on steps none runs.',
     from: 'core-kernel parity, item 5',
     needs: BEHAVIOUR,
   },
   {
     id: 'handler.exit-changes-nothing',
-    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read, call and write rows; what it returns is not looked at, and it is refused setting or taking back a timer, reloading and `onExit`. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. A leaving that is taken back, a move whose entering fails, has run its exits, and what they did is taken back with it: an exit does nothing outside the system.',
-    from: 'core-kernel parity, item 5',
-    needs: BEHAVIOUR,
-  },
-  {
-    id: 'handler.on-exit',
-    says: 'What a handler gives `onExit` belongs to the state the handler belongs to, entered as it is now, and is taken back with everything else when the handler fails. Leaving that state runs it once in what is kept and drops it: a move that is taken back has run it, and takes back what it did, with the registration. A `setup` that gives one has a cleanup of its state as long as the state is active. What it is given is a step and does nothing outside the system; what is given back outside is a hold’s `release`, or an effect’s cleanup. What is not a function is refused. At the door a step is given no `onExit`: what its state does as it is left is its `exit`, and what is undone outside is given by its `effect`. One written does not compile, the compiler saying why, and a step is handed its scope without it.',
+    says: 'An exit is a handler of its own, logged as `exit`, in a unit inside the unit of whatever left its state. It may tell, raise, report, read, call and write rows; what it returns is not looked at, and it is refused setting or taking back a timer and reloading. One that fails is a defect and is taken back alone: the leaving goes on, and so do the exits after it. A leaving that is taken back, a move whose entering fails, has run its exits, and what they did is taken back with it: an exit does nothing outside the system.',
     from: 'core-kernel parity, item 5',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
@@ -339,7 +339,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.read-only-through',
-    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an exit’s and what is given `onExit` included, an effect’s and a step on entry’s too, in a handler’s `snapshot`, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. A list further in than a field stays typed as declared so values remain assignable to their declared types, and is frozen at run time. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
+    says: 'What an author is handed of data cannot be written where a kernel freezes it: in a handler’s or any scope, an exit’s included, an effect’s and a step on entry’s too, in a handler’s `snapshot`, in `initial`, in an `args`, a load that asks included, and so in what work is given from it, in an invariant, and in what a reader or a component is shown of a running state, a field is not assigned, a list or a table a field holds is not changed in place, and a field of a plain object is not assigned however far in it is. A list further in than a field stays typed as declared so values remain assignable to their declared types, and is frozen at run time. What was read is handed on as it is wherever a value of its type goes: raised, from an effect as well, told, asked with, followed with, reported, given back as a change, answered, reported as progress, sent and started with.',
     from: 'legacy types, `Read`; held-at-the-edge RFC §5.3',
     needs: TYPES,
   },
@@ -451,7 +451,7 @@ export const CLAIMS = [
   // ---- Work ----
   {
     id: 'work.declared',
-    says: 'Whatever awaits is declared work. The kernel launches it after the step that asks for it commits, unless that step has also dropped it, and what it gives is applied in a step of its own.',
+    says: 'Whatever waits is declared work. The kernel launches it after the step that asks for it commits, unless that step has also dropped it, and what it gives is applied in a step of its own.',
     from: `${RFC} §2.6 rule 2`,
     needs: BEHAVIOUR,
   },
@@ -511,7 +511,7 @@ export const CLAIMS = [
   },
   {
     id: 'work.signal-aborts-on-close',
-    says: 'The signal every piece of work is given, its state’s own, a read’s, an answer’s and what an answer awaits, is aborted when its system closes as well as when what launched it is dropped, so no signal of the system’s is needed beside it.',
+    says: 'The signal every piece of work is given, its state’s own, a read’s, a call’s and an answer’s, is aborted when its system closes as well as when what launched it is dropped, so no signal of the system’s is needed beside it.',
     from: 'core-kernel parity, item 15',
     needs: { real: 5 },
   },
@@ -563,7 +563,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.unsettled-exit-is-a-defect',
-    says: 'An answering state left while the work of its answer is in flight, launched by a step before the one that leaves, is reported as a defect that names the answer, and `done` does not run. Work the leaving step launched itself is taken back and never runs, and a leaving that leaves nothing of the answer in flight is no defect: work that ran before has settled, and its `then` may be what left.',
+    says: 'An answering state left while the work of its answer is in flight, launched by a step before the one that leaves, is reported as a defect that names the answer, and `done` does not run. Work the leaving step launched itself is taken back and never runs, and a leaving that leaves nothing of the answer in flight is no defect: work that ran before has settled, and its `done` may be what left.',
     from: `${RFC} §2.1`,
     needs: BEHAVIOUR,
   },
@@ -604,15 +604,9 @@ export const CLAIMS = [
     needs: BEHAVIOUR,
   },
   {
-    id: 'answer.awaits',
-    says: 'An answerer, a `prepare`, a `done` or what an answer awaits may return `awaits(work, then?, failed?)`: the work is launched after the step as the ask’s, and once it settles `then` is given its value, or `failed` its failure, in a step of its own while the answering state is active, and returns what an answerer returns, another `awaits` included, so that an answer is a chain of phases. Without `then` the answer is the value; without `failed`, a work that failed ends the ask `failed`. Beside a change in `answered`, a change that leaves the answering state is refused. Until it is answered the ask is owed as a two-phase answer’s is: its progress goes to the asker, and leaving the state ends it `abandoned`.',
-    from: 'core-kernel parity, item 6',
-    needs: { ...BEHAVIOUR, ...TYPES },
-  },
-  {
     id: 'answer.forward',
-    says: '`forward(to)` asks a state of this system, a root or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. What is neither an address, a root nor a peer is refused.',
-    from: 'core-kernel parity, item 6',
+    says: '`forward(to)` asks a state of this system, a root or a peer the same ask, by name and arguments, and answers with its outcome: its value, or its refusal, with the kind it was refused as and what that carries. Its entry in the configuration is plain data (`{ to, ask, args }`), not functions. Beside a change in `answered`, a change that leaves the answering state is refused; leaving the state while forwarded ends the ask `abandoned`. What is neither an address, a root nor a peer is refused.',
+    from: 'core-kernel parity, item 6; held-at-the-edge RFC §6.1',
     needs: { ...BEHAVIOUR, ...TYPES },
   },
   {
@@ -632,6 +626,12 @@ export const CLAIMS = [
     says: 'In a two-phase answer, `done` may be left out: when the work gives a value that value is the answer, and when the work fails the ask ends `failed`, while the ask remains owed until settled (so leaving the state ends it `abandoned`). A `done` that is neither absent nor a function is refused when the definition starts. At the door, a two-phase answer omits the repeated ask name and infers its ask from the table key, requiring `work` to return the ask’s answer type when `done` is omitted.',
     from: 'held-at-the-edge RFC §6.1, §6.3',
     needs: { ...BEHAVIOUR, ...TYPES },
+  },
+  {
+    id: 'answer.done-input',
+    says: 'A two-phase answer’s `done` is handed what its work was given, as `scope.input`, from the work’s entry in the configuration: what `prepare` returned, or the ask’s arguments where there is no `prepare`. At the door, `scope.input` is typed as `prepare`’s result (or the ask’s arguments when `prepare` is omitted).',
+    from: 'held-at-the-edge RFC §6.1',
+    needs: { ...BEHAVIOUR, ...TYPES, exemplar: 2 },
   },
   {
     id: 'answer.refusal-is-an-error',
@@ -1190,19 +1190,19 @@ export const CLAIMS = [
   },
   {
     id: 'graph.runs-read',
-    says: 'A function read where it is written, a handler, an answer and what it awaits, a builder, an `entered`, an `exit`, what an effect gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
+    says: 'A function read where it is written, a handler, an answer, a builder, an `entered`, an `exit`, what an effect gives `onExit`, a function `initial`, a helper it calls and a getter it returns, is read by where a run of it can end: a `return` no run ends at makes no move and names no state, and a statement no run reaches tells and arms nothing. No run reaches what follows a statement that always returns, throws, breaks, continues or calls what is typed `never` other than on one branch of a condition or past a `?.`, a branch whose condition is decided the other way, a loop body whose condition is always falsy, what follows a loop that never ends but by a `break` and has none, a `catch` around what cannot throw, a `case` neither switched to nor fallen into (one whose value an earlier `case` has is never switched to), any `case` of a `switch` one of whose labels every run works out calls what is typed `never` (the first, and in a switch decided by literals each up to the one that matches), nor a `return` that a `finally` always ending otherwise overrides. A condition is always truthy where its type is `true`, a number other than `0`, a string other than `""`, a bigint other than `0n` or an object type no falsy value is assignable to, and always falsy where it is `false`, `0`, `""`, `0n`, `null` or `undefined`; a name is read by the type it is declared with, and `!`, `&&`, `||`, `??`, `?:`, `,` and `=` from their operands. Without `strictNullChecks` a name of any type may hold `null` or `undefined`, so only a value written out is always truthy. Any other condition takes either branch. What is read whole where it is written moves only where it returns, whatever a type annotated wider allows; what is read there in part or not at all moves where its type says as well.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.sure-throw-makes-nothing',
-    says: 'A function run in a step that no run of returns, every run throwing, calling what is typed `never` or never ending, makes nothing, what a run of it did before the throw included: a handler, an answer, its `prepare` and `done`, a timer’s `expired`, what a declaration hears with, an `entered` and an `exit` call, arm, tell, ask, forward, raise and move nowhere, as the kernel undoes a handler that throws, and an `entered` that throws fails the move that entered its state. So does an answer, its `prepare` or its `done` every run of which that returns gives a refusal bare, which the kernel throws, and one that gives it beside a change makes what it does. A move fails the handler that made it where a state it enters fails as it is entered: one whose `entered` never returns, or every move of whose `entered` fails where no `entered` around it may move first; such a state is never the case, so every move into it enters it, and a move enters its target and the states that starts in, failing where any of them fails, so a state that may start in more than one child fails only where each of them does. So a handler or an `entered` every run of which that returns moves where that fails makes nothing, its move included, and one that may stay, or may move elsewhere, makes what it does. A `prepare` that makes nothing, or answers the ask itself on every run that returns, refusing, with `answered` or with `awaits`, launches no work, so neither what the work does nor the `done` that runs as it settles is made. An edit of a draft that no run of returns sets no field, since the change it is fails with it, and nor does one given beside a move that fails; a write in one that no run reaches sets none either. A throw that may not happen keeps what was done before it: one on a condition, one a `catch` swallows, and a call of a function whose type says it returns, whatever its body does. An async function throws nothing as it runs, and an `effect` runs outside any step, so what each does before a throw is made.',
+    says: 'A function run in a step that no run of returns, every run throwing, calling what is typed `never` or never ending, makes nothing, what a run of it did before the throw included: a handler, an answer, its `prepare` and `done`, a timer’s `expired`, what a declaration hears with, an `entered` and an `exit` call, arm, tell, ask, forward, raise and move nowhere, as the kernel undoes a handler that throws, and an `entered` that throws fails the move that entered its state. So does an answer, its `prepare` or its `done` every run of which that returns gives a refusal bare, which the kernel throws, and one that gives it beside a change makes what it does. A move fails the handler that made it where a state it enters fails as it is entered: one whose `entered` never returns, or every move of whose `entered` fails where no `entered` around it may move first; such a state is never the case, so every move into it enters it, and a move enters its target and the states that starts in, failing where any of them fails, so a state that may start in more than one child fails only where each of them does. So a handler or an `entered` every run of which that returns moves where that fails makes nothing, its move included, and one that may stay, or may move elsewhere, makes what it does. A `prepare` that makes nothing, or answers the ask itself on every run that returns, refusing, with `answered` or with `forward`, launches no work, so neither what the work does nor the `done` that runs as it settles is made. An edit of a draft that no run of returns sets no field, since the change it is fails with it, and nor does one given beside a move that fails; a write in one that no run reaches sets none either. A throw that may not happen keeps what was done before it: one on a condition, one a `catch` swallows, and a call of a function whose type says it returns, whatever its body does. An async function throws nothing as it runs, and an `effect` runs outside any step, so what each does before a throw is made.',
     from: GRAPH,
     needs: ANALYSED,
   },
   {
     id: 'graph.complete-names-every-move',
-    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer and what it awaits once that settles, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, a `setup`, which the door refuses, read as the `entered` it is, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
+    says: 'A graph that says it is complete names every move the kernel makes of its definition, under what began it, where the program’s values are what their types say: a handler of an event, an answer, the handlers of each builder under their labels, a load that asks among them, a timer’s expired, an `entered` once its state is entered, a `setup`, which the door refuses, read as the `entered` it is, and the state each part starts at. A change that is an edit of a draft is read as the change it is, alone or beside where it moves. Each move it names can be made.',
     from: GRAPH,
     needs: ANALYSED,
   },

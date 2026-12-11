@@ -54,7 +54,7 @@ export const handled = [
   }),
 ]
 
-// What an exit, `read`, `snapshot` and what an answer awaits are handed cannot be written either, and what
+// What an exit, `read`, `snapshot` and a two-phase answer's done are handed cannot be written either, and what
 // was read is an answer as it is
 type Lists = { LIST: { args: {}; answer: string[] } }
 
@@ -79,29 +79,27 @@ export const leaving = [
   }),
   state<Shelf, ShelfEvent, Lists>()({
     ...shelf,
-    answers: {
-      LIST: (_args, { awaits }) =>
-        awaits(
-          () => 1,
-          (_value, { data }) => {
-            // @ts-expect-error nor is what makes an answer of what work gave
-            data.items.push('pushed')
-            return data.items
-          },
-        ),
-    },
+    answers: (answer) => ({
+      LIST: answer({
+        work: () => 1,
+        done: (_outcome, { data }) => {
+          // @ts-expect-error nor is a two-phase answer's done
+          data.items.push('pushed')
+          return data.items
+        },
+      }),
+    }),
   }),
   state<Shelf, ShelfEvent, Lists>()({
     ...shelf,
-    answers: {
-      // What was read answers as it is, whether work gives it or a step makes it of what work gave
-      LIST: (_args, { data, awaits }) =>
-        awaits(
-          () => data.items,
-          (items) => items,
-          (_failure, { data }) => data.items,
-        ),
-    },
+    answers: (answer) => ({
+      // What was read answers as it is, whether prepare hands it to work or done returns it
+      LIST: answer({
+        prepare: (_args, { data }) => data.items,
+        work: (items) => items,
+        done: (outcome, { data }) => (outcome.ok ? outcome.value : data.items),
+      }),
+    }),
   }),
 ]
 
@@ -831,14 +829,13 @@ export const movedWith = [
     states: {
       open: {
         on: { CLOSE: (_event, { data }) => ({ at: 'done', data: { snapshot: data.items } }) },
-        answers: {
+        answers: (answer) => ({
           FINISH: (_args, { data }) => answered('done' as const, { at: 'done', data: { snapshot: data.items } }),
-          LATER: (_args, { awaits }) =>
-            awaits(
-              async () => 1,
-              (_value, { data }) => answered('done' as const, { at: 'done', data: { snapshot: data.items } }),
-            ),
-        },
+          LATER: answer({
+            work: async () => 1,
+            done: (_outcome, { data }) => answered('done' as const, { at: 'done', data: { snapshot: data.items } }),
+          }),
+        }),
       },
       done: { data: { snapshot: given } },
     },

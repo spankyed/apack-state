@@ -1,7 +1,7 @@
 // What an answer gives, at once or by its work, checked against what the ask declares, each refusal under the
 // `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { answered, state, type AnsweredWith } from '../door/index.ts'
+import { answered, prepared, state, type AnsweredWith } from '../door/index.ts'
 
 type Counter = { data: { count: number }; states: { open: {}; closed: { given: { reason: string } } } }
 type CounterAsks = {
@@ -401,30 +401,21 @@ export const optionalProgress = [
   }),
   reporting({
     data: { count: 0 },
-    answers: {
-      // What an answer awaits reports the same, whether its value is the answer or `then` makes one of it
-      MAYBE: (_args, { awaits }) =>
-        flag
-          ? awaits(({ progress }) => (progress(1), 1))
-          : awaits(
-              ({ progress }) => (progress(2), 'two'),
-              (value) => value.length,
-            ),
-    },
+    answers: (answer) => ({
+      // A two-phase answer without done reports progress the same way
+      MAYBE: answer({
+        work: (_input, { progress }) => (progress(1), 1),
+      }),
+    }),
   }),
   reporting({
     data: { count: 0 },
-    answers: {
-      MAYBE: (_args, { awaits }) =>
-        flag
-          ? // @ts-expect-error never undefined, in work whose value is the answer
-            awaits(({ progress }) => (progress(undefined), 1))
-          : awaits(
-              // @ts-expect-error nor in work whose value `then` makes one of
-              ({ progress }) => (progress(undefined), 'two'),
-              (value: string) => value.length,
-            ),
-    },
+    answers: (answer) => ({
+      MAYBE: answer({
+        // @ts-expect-error never undefined, in work without done
+        work: (_input, { progress }) => (progress(undefined), 1),
+      }),
+    }),
   }),
   reporting({
     data: { count: 0 },
@@ -663,6 +654,56 @@ export const optionalDone = [
             work: async ({ text }: { text: string }) => {
               void text
               return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+]
+
+// holds: answer.done-input
+type InputAsks = {
+  PREP: { args: { after: string }; answer: 'added'; refuses: 'empty' }
+  DIRECT: { args: { by: number }; answer: number }
+}
+const inputCounter = state<Counter, never, InputAsks>()
+export const doneInput = [
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          // With prepare: scope.input in done is typed as prepare's result (unwrapped from prepared(...) and excluding early answers/refusals)
+          PREP: answer({
+            prepare: ({ after }, { data, refuse }) => {
+              if (after === '') return refuse('empty', 'need text')
+              if (after === 'skip') return answered('added' as const)
+              return prepared({ label: after, before: data.count }, { data: { count: data.count + 1 } })
+            },
+            work: async (input) => input.label.length + input.before,
+            done: (outcome, { args, input }) => {
+              const label: string = input.label
+              const before: number = input.before
+              const raw: string = args.after
+              // @ts-expect-error input is prepare's result ({ label: string; before: number }), not a number
+              const bad: number = input.label
+              void [label, before, raw, bad, outcome]
+              return 'added' as const
+            },
+          }),
+          // Without prepare: scope.input in done is typed as the ask's args
+          DIRECT: answer({
+            work: async (input) => input.by * 2,
+            done: (outcome, { args, input }) => {
+              const by: number = input.by
+              const same: number = args.by
+              // @ts-expect-error input is the ask's args ({ by: number }), not string
+              const bad: string = input.by
+              void [by, same, bad]
+              return outcome.ok ? outcome.value : 0
             },
           }),
         }),

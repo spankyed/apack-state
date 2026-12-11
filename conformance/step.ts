@@ -565,10 +565,16 @@ export const step: readonly Case[] = [
         },
         states: {
           a: {
-            setup: ({ onExit }) => {
-              onExit(cleanup('one'))
-              onExit(cleanup('two'))
-              onExit(cleanup('three'))
+            initial: 'mid',
+            exit: cleanup('one'),
+            states: {
+              mid: {
+                initial: 'leaf',
+                exit: cleanup('two'),
+                states: {
+                  leaf: { exit: cleanup('three') },
+                },
+              },
             },
           },
           b: {},
@@ -580,7 +586,7 @@ export const step: readonly Case[] = [
       equal(
         [logOf(moved)?.status, logOf(moved)?.handled.length, ran, b.read('s')?.at, of(moved, 'defect')],
         ['committed', 4, ['three', 'two', 'one'], 'b', []],
-        'three onExits under a budget of 3: the move is not halted partway, and runs each of them whole, as a handler',
+        'three exits under a budget of 3: the move is not halted partway, and runs each of them whole, as a handler',
       )
       b.event('s', 'BACK')
       ran.length = 0

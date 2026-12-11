@@ -534,73 +534,6 @@ export const unbound = [
       return undefined
     },
   }),
-  define({
-    ...base,
-    answers: {
-      READ: (_args, { awaits }) =>
-        awaits(
-          // @ts-expect-error nor the work an answer awaits
-          function (this: Bound) {
-            return this.a
-          },
-        ),
-    },
-  }),
-  define({
-    ...base,
-    answers: {
-      READ: (_args, { awaits }) =>
-        awaits(
-          () => 1,
-          // @ts-expect-error nor what makes the answer of what it gave
-          function (this: Bound, value: number) {
-            return value + this.a
-          },
-        ),
-    },
-  }),
-  define({
-    ...base,
-    answers: {
-      READ: (_args, { awaits }) =>
-        awaits(
-          () => 1,
-          (value) => value,
-          // @ts-expect-error nor what answers its failure
-          function (this: Bound) {
-            return this.a
-          },
-        ),
-    },
-  }),
-  define({
-    ...base,
-    answers: {
-      READ: (_args, { awaits }) =>
-        awaits(
-          // @ts-expect-error nor the work whose value is made an answer
-          function (this: Bound) {
-            return this.a
-          },
-          (value: number) => value,
-        ),
-    },
-  }),
-  define({
-    ...base,
-    answers: {
-      READ: (_args, { awaits }) =>
-        awaits(
-          () => 1,
-          // @ts-expect-error nor what answers the failure of work whose value is the answer: no form takes it, and the
-          // compiler names the form that takes a `then`
-          undefined,
-          function (this: Bound) {
-            return this.a
-          },
-        ),
-    },
-  }),
   // A method that declares no `this` is taken wherever a function goes
   define({
     ...base,
@@ -624,23 +557,6 @@ export const unbound = [
     },
     exit() {
       return undefined
-    },
-  }),
-  define({
-    ...base,
-    answers: {
-      READ: (_args, { awaits }) =>
-        awaits(
-          function () {
-            return 1
-          },
-          function (value) {
-            return value + 1
-          },
-          function () {
-            return 0
-          },
-        ),
     },
   }),
 ]

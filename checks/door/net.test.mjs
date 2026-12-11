@@ -396,7 +396,7 @@ for (const [name, kernel] of kernels) {
         }),
     })
     equal(await ending(hooked), 'failed: "worse" is not a ref', 'and so has work that asked it after it had awaited')
-    // Work that asks it before it awaits anything rejects, and its rejection is the one thing to hear
+    // Work that asks it before it yields rejects, and its rejection is the one thing to hear
     const unheard = []
     const hears = (error) => void unheard.push(error.message)
     process.on('unhandledRejection', hears)
@@ -488,7 +488,7 @@ for (const [name, kernel] of kernels) {
     throws(() => equal(plain, []), 'and it is told something')
   })
 
-  test(`${name}: what an answer awaits, what it forwards to and what runs at exit resolve names as a handler does`, async () => {
+  test(`${name}: two-phase answers, what an answer forwards to and what runs at exit resolve names as a handler does`, async () => {
     const resolved = []
     const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`), peers: { far: true } })()
     const asked = []
@@ -498,32 +498,29 @@ for (const [name, kernel] of kernels) {
     const def = define({
       initial: 'a',
       starts: (start) => ({ kid: start({ state: kid }) }),
-      answers: {
-        AWAIT: (_args, { awaits }) =>
-          awaits(
-            ({ ask }) => ask('notes', 'GET', 1),
-            (value, { tell, awaits }) => (
-              tell({ peer: 'window' }, { type: 'GOT' }),
-              awaits(({ ask }) => ask({ peer: 'far' }, 'GET', value))
-            ),
-          ),
+      answers: (answer) => ({
+        WORK: answer({
+          work: (_input, { ask }) => ask('notes', 'GET', 1),
+          done: (_outcome, { tell, forward }) => {
+            tell({ peer: 'window' }, { type: 'GOT' })
+            return forward({ peer: 'far' })
+          },
+        }),
         FORWARD: (_args, { forward }) => forward('notes'),
         PEER: (_args, { forward }) => forward('far'),
         KID: (_args, { forward, child }) => forward(child('kid')),
-        FAILS: (_args, { awaits }) =>
-          awaits(
-            () => {
-              throw new Error('no')
-            },
-            undefined,
-            (_failure, { tell, awaits }) => (
-              tell({ peer: 'window' }, { type: 'FAILED' }),
-              awaits(({ ask }) => ask('notes', 'AGAIN', 1))
-            ),
-          ),
-        BESIDE: (_args, { awaits }) => answered(awaits(({ ask }) => ask('notes', 'GET', 1))),
-        TWO: { work: () => 1, done: (_out, { awaits }) => awaits(({ ask }) => ask('notes', 'GET', 2)) },
-      },
+        FAILS: answer({
+          work: () => {
+            throw new Error('no')
+          },
+          done: (_outcome, { tell, forward }) => {
+            tell({ peer: 'window' }, { type: 'FAILED' })
+            return forward('notes')
+          },
+        }),
+        BESIDE: (_args, { forward }) => answered(forward('notes')),
+        TWO: answer({ work: () => 1, done: (_out, { forward }) => forward('notes') }),
+      }),
       on: { READ: (_event, scope) => void read.push(scope.read(scope.child('kid'))?.data) },
       states: {
         a: {
@@ -543,12 +540,12 @@ for (const [name, kernel] of kernels) {
       return [launch.work, await launch.fn(launch.input, scope)]
     }
 
-    const [first, value] = await run(b.ask('pack/s', 'AWAIT', 'me'))
-    equal([asked, value], [[{ root: 'pack/notes' }], { ok: true, value: 3 }], 'what it awaits asks the name resolved')
+    const [first, value] = await run(b.ask('pack/s', 'WORK', 'me'))
+    equal([asked, value], [[{ root: 'pack/notes' }], { ok: true, value: 3 }], 'two-phase work asks the name resolved')
     const then = b.settle(first, { ok: true, value: 3 })
-    equal(only(then, 'send').peer, 'pack/window', 'and what runs when it settles tells the name resolved')
+    equal(only(then, 'send').peer, 'pack/window', 'and done tells the name resolved')
     await run(then)
-    equal(asked.at(-1), { peer: 'pack/far' }, 'as does what that awaits in turn')
+    equal(asked.at(-1), { peer: 'pack/far' }, 'as does what done forwards to')
 
     asked.length = 0
     resolved.length = 0
@@ -579,18 +576,18 @@ for (const [name, kernel] of kernels) {
     asked.length = 0
     const failing = only(b.ask('pack/s', 'FAILS', 'me'), 'launch').work
     const failed = b.settle(failing, { ok: false, failure: { kind: 'failed', message: 'no' } })
-    equal(only(failed, 'send').peer, 'pack/window', 'what runs when awaited work fails tells the name resolved')
+    equal(only(failed, 'send').peer, 'pack/window', 'done on failed work tells the name resolved')
     await run(failed)
-    equal(asked, [{ root: 'pack/notes' }], 'and what it awaits in turn asks it')
+    equal(asked, [{ root: 'pack/notes' }], 'and what it forwards to asks it')
 
     asked.length = 0
     await run(b.ask('pack/s', 'BESIDE', 'me'))
-    equal(asked, [{ root: 'pack/notes' }], 'what an answer awaits beside a change asks the name resolved')
+    equal(asked, [{ root: 'pack/notes' }], 'a forward beside answered(...) asks the name resolved')
 
     asked.length = 0
     const two = only(b.ask('pack/s', 'TWO', 'me'), 'launch').work
     await run(b.settle(two, { ok: true, value: 1 }))
-    equal(asked, [{ root: 'pack/notes' }], 'as does what a two-phase answer’s done awaits')
+    equal(asked, [{ root: 'pack/notes' }], 'as does what a two-phase answer’s done forwards')
   })
 
   test(`${name}: a name is resolved once, whatever the state declares`, async () => {
@@ -617,18 +614,16 @@ for (const [name, kernel] of kernels) {
         on: {
           TELL: (_event, { tell }) => (tell('svc', { type: 'BY_NAME' }), tell({ peer: 'svc' }, { type: 'AS_PEER' })),
         },
-        answers: {
+        answers: (answer) => ({
           BY_NAME: (_args, { forward }) => forward('svc'),
           AS_PEER: (_args, { forward }) => forward({ peer: 'svc' }),
           ROOT: (_args, { forward }) => forward('log'),
-          THEN: (_args, { awaits }) =>
-            awaits(
-              () => 1,
-              (_value, { forward }) => forward('svc'),
-            ),
-          AWAITS: (_args, { awaits }) => awaits(asks),
-          WORK: { work: (_input, given) => asks(given), done: (outcome) => outcome },
-        },
+          DONE_FWD: answer({
+            work: () => 1,
+            done: (_outcome, { forward }) => forward('svc'),
+          }),
+          WORK: answer({ work: (_input, given) => asks(given), done: (outcome) => outcome }),
+        }),
       })
       const b = bench(kernel)
       b.start('pack/s', def)
@@ -656,19 +651,11 @@ for (const [name, kernel] of kernels) {
         [[{ root: 'pack/log' }], ['log']],
         `${declared}: and one to a state of the net asks it as a root`,
       )
-      const then = only(b.ask('pack/s', 'THEN', 'me'), 'launch').work
+      const doneFwd = only(b.ask('pack/s', 'DONE_FWD', 'me'), 'launch').work
       equal(
-        await asking(() => b.settle(then, { ok: true, value: 1 })),
+        await asking(() => b.settle(doneFwd, { ok: true, value: 1 })),
         [[peer], ['svc']],
-        `${declared}: as does one that what runs when awaited work settles gives`,
-      )
-      equal(
-        await asking(() => b.ask('pack/s', 'AWAITS', 'me')),
-        [
-          [peer, peer],
-          ['svc', 'svc'],
-        ],
-        `${declared}: what an answer awaits asks the peer by its name and as { peer }, each at the name resolved once`,
+        `${declared}: as does a forward returned from done`,
       )
       equal(
         await asking(() => b.ask('pack/s', 'WORK', 'me')),
@@ -676,7 +663,7 @@ for (const [name, kernel] of kernels) {
           [peer, peer],
           ['svc', 'svc'],
         ],
-        `${declared}: as does work`,
+        `${declared}: work asks the peer by its name and as { peer }, each at the name resolved once`,
       )
       resolved.length = 0
       equal(

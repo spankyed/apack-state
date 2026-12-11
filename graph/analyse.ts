@@ -56,12 +56,12 @@ import { createNudgeCollector } from './nudges.ts'
 
 const VERBS = new Set(['tell', 'ask', 'call', 'cancel', 'arm', 'disarm', 'reload'])
 const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
-/** What a step's scope is given what runs as its state is left with. */
+/** What an effect's scope is given what runs as its state is left with. */
 const ON_EXIT = new Set(['onExit'])
 /** What an answer's scope answers with another's answer by: an ask of the same name, which its work makes. */
 const FORWARD = new Set(['forward'])
 /** What the package marks an answer with that a `prepare` may give instead of what it hands its work. */
-const ANSWERS_ITSELF = ['__@REFUSAL@', '__@ANSWERED@', '__@AWAITS@'] as const
+const ANSWERS_ITSELF = ['__@REFUSAL@', '__@ANSWERED@', '__@FORWARDED@'] as const
 /**
  * Where what runs as a state is left is written: the state's own site, and what it does there is the site's, but for
  * what leaving the state takes back. Setting a timer there is refused and arms nothing, and a call that the state, or
@@ -2168,8 +2168,8 @@ const analyseState = (
         const entries = flattenObjectLiteral(env, opts, spreadCache)
         const doneFound = findFlattenedOption(entries, 'done')
         // A `prepare` that hands nothing on, every run of it that returns answering the ask itself, refusing, with
-        // `answered(..)` or with `awaits(..)`, and one no run of which returns: its work is not launched, and what runs
-        // as that settles, its `done`, does not run.
+        // `answered(..)` or with `forward(..)`, and one no run of which returns: its work is not launched, and what
+        // runs as that settles, its `done`, does not run.
         const prepareFound = findFlattenedOption(entries, 'prepare')
         const prepareFn =
           prepareFound?.entry.kind === 'prop' && !prepareFound.overwrittenByUnread
