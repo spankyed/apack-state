@@ -367,7 +367,15 @@ test('checkStore catches broken nested rollback, broken mid-step crash, and brok
           }
         },
       }),
-    /step 3 row k3 was written on top of lost commit|system closed after tail loss/,
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('step 3 row k3 was written on top of lost commit') &&
+          error.message.includes('system closed after tail loss'),
+        `expected broken loseTail to report both k3 written and system not closed, got: ${error.message}`,
+      )
+      return true
+    },
   )
 })
 
@@ -615,7 +623,16 @@ test('checkStore Case 6 fails immediately instead of deadlocking when a broken w
           }
         },
       }),
-    /handler 1 row h1 survived mid-step crash|system closed after crash between handlers/,
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('handler 1 row h1 survived mid-step crash') &&
+          error.message.includes('system closed after crash between handlers') &&
+          error.message.includes('MULTI send did not settle with CommitFailed after mid-step crash'),
+        `expected Case 6 broken watermark store to report h1, not closed, and unsettled MULTI, got: ${error.message}`,
+      )
+      return true
+    },
   )
 })
 
@@ -784,7 +801,8 @@ test('checkStore Case 5 catches a store whose durable() lies (returns committed(
   )
 })
 
-test('checkStore fails promptly naming the case when sync() stops short of committed() (commit - 1)', async () => {
+test('checkStore fails promptly naming the case when sync() stalls or stops at commit - 1, and passes when sync() advances 1 commit per call', async () => {
+  // 1. sync() never advances durable past 0
   await rejects(
     () =>
       checkStore({
@@ -795,15 +813,117 @@ test('checkStore fails promptly naming the case when sync() stops short of commi
             store: s.store,
             put: s.store.put,
             get: s.store.get,
-            sync: () => {
-              const target = s.store.count() - 1
-              if (target > s.store.durableCount()) s.store.sync(target)
-            },
+            sync: () => {},
           }
         },
       }),
     /store check "commit advances monotonically and committed\(\) only reads" failed: PUT did not settle after sync\(\): store made no further durability progress \(durable=0, committed=1\)/,
   )
+
+  // 2. sync() advances 1 commit per call up to commit - 1 (makes partial progress on Case 4's 2 queued commits, then stalls)
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let told
+          let durable = 0
+          return {
+            store: {
+              ...s.store,
+              durable: () => durable,
+              watch: (t) => {
+                told = t
+                return () => {
+                  told = undefined
+                }
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              const cap = s.store.committed() <= 1 ? s.store.committed() : s.store.committed() - 1
+              if (durable < cap) {
+                durable += 1
+                told?.durable(durable)
+              }
+            },
+          }
+        },
+      }),
+    /store check "what a store calls durable never goes back" failed: PUT 2 did not settle after sync\(\): store made no further durability progress \(durable=1, committed=2\)/,
+  )
+
+  // 3. sync() advances 1 commit per call on Case 4's 2 queued commits (0 -> 1 on round 1), then stalls at 1 < 2 on round 2
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let told
+          let durable = 0
+          let wroteR = false
+          return {
+            store: {
+              ...s.store,
+              durable: () => durable,
+              watch: (t) => {
+                told = t
+                return () => {
+                  told = undefined
+                }
+              },
+            },
+            put: (k, v) => {
+              if (k === 'r1' || k === 'r2') wroteR = true
+              s.store.put(k, v)
+            },
+            get: s.store.get,
+            sync: () => {
+              const target = wroteR ? Math.min(s.store.committed() - 1, durable + 1) : s.store.committed()
+              if (target > durable) {
+                durable = target
+                told?.durable(durable)
+              }
+            },
+          }
+        },
+      }),
+    /store check "with a watermark, nothing leaves ahead of durability and outputs match committed rows" failed: watermark PUT steps did not settle after sync\(\): store made no further durability progress \(durable=1, committed=2\)/,
+  )
+
+  // 4. Valid watermark store whose sync() advances 1 commit per call (needs 2 rounds in Case 4) passes
+  const results = await checkStore({
+    create: () => {
+      const { schedule } = manualSchedule()
+      const s = sim(schedule, { watermark: true })
+      let told
+      let durable = 0
+      return {
+        store: {
+          ...s.store,
+          durable: () => durable,
+          watch: (t) => {
+            told = t
+            return () => {
+              told = undefined
+            }
+          },
+        },
+        put: s.store.put,
+        get: s.store.get,
+        sync: () => {
+          if (durable < s.store.committed()) {
+            durable += 1
+            told?.durable(durable)
+          }
+        },
+      }
+    },
+  })
+  equal(results.filter((r) => r.status === 'passed').length, 4)
 })
 
 test('checkStore Case 7 passes an epoch-compare store that only suspects tail loss (k2 survived recovery)', async () => {
@@ -1179,9 +1299,13 @@ test('checkStore has a firing lying store for every store-contract assertion in 
     (error) => {
       ok(error instanceof Error)
       ok(
-        error.message.includes('crashed multi-handler step emitted outputs: [BASE, H1, H2]') &&
+        error.message.includes('handler 1 row h1 survived mid-step crash') &&
+          error.message.includes('handler 2 row h2 survived mid-step crash') &&
+          error.message.includes('system closed after crash between handlers') &&
+          error.message.includes('expected CommitFailed on mid-step crash, got undefined') &&
+          error.message.includes('crashed multi-handler step emitted outputs: [BASE, H1, H2]') &&
           error.message.includes('reader did not stay at step 1 (got 3)'),
-        `expected Case 6 to report emitted outputs and advanced reader, got: ${error.message}`,
+        `expected Case 6 to report h1, h2, not closed, CommitFailed, emitted outputs, and advanced reader, got: ${error.message}`,
       )
       return true
     },

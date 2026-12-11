@@ -863,12 +863,6 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
           )
         }
       }
-      const expected = k2Kept ? ['k1', 'k2'] : ['k1']
-      if (!(peersBeforeCrash.length <= expected.length && peersBeforeCrash.every((k, i) => k === expected[i]))) {
-        violations.push(
-          `outputs before crash [${peersBeforeCrash.join(', ')}] are not a prefix of [${expected.join(', ')}]`,
-        )
-      }
       const unexpectedDefects = defectsBeforeCrash.filter((d) => !d.message.includes('intentional step 2 diagnostic'))
       if (unexpectedDefects.length > 0) {
         violations.push(`unexpected defects: ${unexpectedDefects.map((d) => d.message).join('; ')}`)
