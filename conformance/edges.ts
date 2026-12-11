@@ -369,10 +369,9 @@ export const edges: readonly Case[] = [
 
   // holds: step.function
   {
-    name: 'values that hold themselves are the same where every way into them holds the same',
+    name: 'a shared table held twice is compared by what each place holds, and a cycle in declaration args is refused',
     run: (kernel) => {
       const kindsOf = (outputs: readonly Output[]): string[] => outputs.map((output) => output.kind)
-      /** One that holds itself, and two that hold each other: every way into either comes to a table under `p`. */
       const loops = (): [object, object] => {
         const one: { p?: unknown } = {}
         one.p = one
@@ -380,65 +379,64 @@ export const edges: readonly Case[] = [
         two.p = { p: two }
         return [one, two]
       }
-      for (const first of [0, 1] as const) {
-        const state = define({
-          data: { page: 0 },
-          follows: {
-            rows: {
-              feature: 'f',
-              view: 'v',
-              from: ['page'],
-              args: (data) => {
-                const page = Number(data['page'])
-                if (page < 2) return loops()[page === 0 ? first : 1 - first]
-                if (page === 2) return { p: { p: 1 } }
-                // One table twice, then two tables of which one differs: in either place
-                const twice = { v: 1 }
-                if (page === 3) return { x: twice, y: twice }
-                return page === 4 ? { x: { v: 1 }, y: { v: 2 } } : { x: { v: 2 }, y: { v: 1 } }
-              },
-              updated: () => {},
+      const state = define({
+        data: { page: 3 },
+        follows: {
+          rows: {
+            feature: 'f',
+            view: 'v',
+            from: ['page'],
+            args: (data) => {
+              const page = Number(data['page'])
+              if (page === 0 || page === 1) return loops()[page]
+              // One table twice, then two tables of which one differs: in either place
+              const twice = { v: 1 }
+              if (page === 3) return { x: twice, y: twice }
+              if (page === 6) return { x: { v: 1 }, y: { v: 1 } }
+              return page === 4 ? { x: { v: 1 }, y: { v: 2 } } : { x: { v: 2 }, y: { v: 1 } }
             },
+            updated: () => {},
           },
-          on: { PAGE: (event) => ({ data: { page: (event as { page?: unknown }).page } }) },
-        })
-        const b = bench(kernel)
-        b.start('s', state)
+        },
+        on: { PAGE: (event) => ({ data: { page: (event as { page?: unknown }).page } }) },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+      equal(
+        kindsOf(b.event('s', { type: 'PAGE', page: 6 } as AnyEvent)),
+        ['publish', 'log'],
+        'a table held twice is equal to two tables holding the same',
+      )
+      for (const page of [4, 3, 5, 3]) {
         equal(
-          kindsOf(b.event('s', { type: 'PAGE', page: 1 } as AnyEvent)),
-          ['publish', 'log'],
-          'one that holds itself and two that hold each other are the same, whichever was asked for first',
-        )
-        equal(
-          kindsOf(b.event('s', { type: 'PAGE', page: 2 } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
+          kindsOf(b.event('s', { type: 'PAGE', page } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
           ['unfollow', 'follow'],
-          'and one that comes to an end is another',
+          'a table held twice is not the same as two tables of which one differs, wherever that one is',
         )
-        b.event('s', { type: 'PAGE', page: 3 } as AnyEvent)
-        for (const page of [4, 3, 5, 3]) {
-          equal(
-            kindsOf(b.event('s', { type: 'PAGE', page } as AnyEvent)).filter((kind) => kind.endsWith('follow')),
-            ['unfollow', 'follow'],
-            'a table held twice is not the same as two tables of which one differs, wherever that one is',
-          )
-        }
+      }
+      for (const page of [0, 1]) {
+        const out = b.event('s', { type: 'PAGE', page } as AnyEvent)
+        ok(
+          only(out, 'defect').message.includes('holds itself'),
+          `cycle page ${page}: cyclic declaration args is refused with a defect`,
+        )
       }
     },
   },
 
   // holds: reconcile.follows-data
   {
-    name: 'what a declaration is given is the same by every key it has, and what is not plain by which it is',
+    name: 'what a declaration is given is the same by every key it has, and non-plain args are refused',
     run: (kernel) => {
       const under = Symbol('under')
       const hidden = (h: number): object => Object.defineProperty({}, 'h', { value: h, enumerable: false })
-      const table = new Map([[1, 1]])
+      const bare = (v: number): object => Object.assign(Object.create(null) as Record<string, unknown>, { m: v })
       /** Pairs of args: each first and second differ, and a kernel that looked at less would take them as one. */
       const pairs: readonly (readonly [string, () => unknown, () => unknown])[] = [
         ['a key that is a symbol', () => ({ [under]: 1 }), () => ({ [under]: 2 })],
         ['a key that is not listed', () => hidden(1), () => hidden(2)],
         ['a key of another name that holds nothing', () => ({ a: undefined }), () => ({ b: undefined })],
-        ['what is not plain, by which it is', () => ({ m: new Map([[1, 1]]) }), () => ({ m: new Map([[1, 1]]) })],
+        ['null-prototype objects with different values', () => bare(1), () => bare(2)],
         ['zero and zero below it', () => ({ n: 0 }), () => ({ n: -0 })],
       ]
       /** Pairs that are the same, made anew each time. */
@@ -446,7 +444,7 @@ export const edges: readonly Case[] = [
         ['a key that is a symbol', () => ({ [under]: { v: 1 } })],
         ['a key that is not listed', () => hidden(1)],
         ['what is no number, which is the same as itself', () => ({ n: Number.NaN })],
-        ['what is not plain, where it is the one thing', () => ({ m: table })],
+        ['null-prototype objects with the same value', () => bare(1)],
       ]
       const followed = (first: () => unknown, second: () => unknown): string[] => {
         const state = define({
@@ -473,6 +471,23 @@ export const edges: readonly Case[] = [
         equal(followed(first, second), ['unfollow', 'follow'], `${what}: two that differ there are asked for anew`)
       }
       for (const [what, make] of alike) equal(followed(make, make), [], `${what}: two alike go on as one`)
+
+      // Non-plain declaration args are refused with a defect
+      const badFollow = define({
+        data: { page: 0 },
+        follows: {
+          rows: {
+            feature: 'f',
+            view: 'v',
+            from: ['page'],
+            args: () => ({ m: new Map([[1, 1]]) }),
+            updated: () => {},
+          },
+        },
+      })
+      const bf = bench(kernel)
+      const bfOut = bf.start('s', badFollow)
+      ok(only(bfOut, 'defect').message.includes('Map'), 'non-plain follows args is refused with a defect')
 
       /** Whether args are asked again, and with what, when a field named in `from` goes from one value to another. */
       const asked = (one: number, other: number): unknown[] => {
@@ -1145,9 +1160,10 @@ export const edges: readonly Case[] = [
       const b = bench(kernel)
       const out = b.start('s', byHand)
       equal([b.read('s'), of(out, 'defect').length], [undefined, 1], 'a definition frozen by hand is not started')
-      const shared = define({ data: { when: new Date(0) }, on: { X: () => {} } })
-      b.start('t', shared)
-      equal(b.read('t')?.at, '', 'and a value in data that is not plain is the definition’s to hold')
+      ok(
+        throws(() => define({ data: { when: new Date(0) }, on: { X: () => {} } })),
+        'a value in data that is not plain is not defined',
+      )
     },
   },
 

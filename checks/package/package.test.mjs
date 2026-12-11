@@ -2,7 +2,10 @@
 //
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, rejects, throws } from 'node:assert'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { setImmediate as turn } from 'node:timers/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -701,64 +704,6 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
   const expectedFromSro = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: shallowReadonly(bound.state.value.data) })
   equal(bound.state.value.data.saved, expectedFromSro, 'Bound.send accepts shallowReadonly(bound.state.value.data)')
-  class MyArr extends Array {}
-  const sub = new MyArr()
-  sub.push(42)
-  await bound.send({ type: 'SAVE', snapshot: { d: bound.state.value.data, sub } })
-  ok(
-    bound.state.value.data.saved.sub instanceof MyArr,
-    'unwrap preserves subclassed Array prototype beside mirror proxy',
-  )
-  const subWithProxy = new MyArr()
-  const expectedSubData = sys.read(h).data
-  subWithProxy.push(bound.state.value.data)
-  subWithProxy.extra = bound.state.value.data
-  await bound.send({ type: 'SAVE', snapshot: subWithProxy })
-  ok(
-    bound.state.value.data.saved instanceof MyArr,
-    'unwrap preserves subclassed Array prototype when it holds a mirror proxy',
-  )
-  equal(bound.state.value.data.saved[0], expectedSubData, 'mirror proxy element inside subclassed Array is unwrapped')
-  equal(
-    bound.state.value.data.saved.extra,
-    expectedSubData,
-    'mirror proxy own property on subclassed Array is unwrapped',
-  )
-
-  // Prototype-inherited `__v_raw` getters/values and plain own `{ __v_raw }` objects are never invoked or collapsed
-  let protoRawCalls = 0
-  const protoWithGetter = Object.defineProperty({}, '__v_raw', {
-    get() {
-      protoRawCalls += 1
-      throw new Error('boom from prototype __v_raw')
-    },
-  })
-  const opaqueWithProtoGetter = Object.create(protoWithGetter)
-  await bound.send({ type: 'SAVE', snapshot: opaqueWithProtoGetter })
-  equal(protoRawCalls, 0, 'prototype __v_raw getter is never invoked by unwrap')
-  ok(
-    bound.state.value.data.saved === opaqueWithProtoGetter,
-    'opaque object with prototype __v_raw getter passes untouched',
-  )
-
-  const customWithProtoRaw = Object.create({ __v_raw: bound.state.value.data })
-  customWithProtoRaw.tag = 'keep-me'
-  await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
-  ok(bound.state.value.data.saved === customWithProtoRaw, 'non-plain object with prototype __v_raw is never collapsed')
-
-  // Opaque class instance wrapped in a Proxy whose get trap throws passes untouched through Bound.send (zero property reads)
-  class Opaque {}
-  let opaqueGetCalls = 0
-  const opaqueProxy = new Proxy(new Opaque(), {
-    get() {
-      opaqueGetCalls += 1
-      throw new Error('opaque proxy get should not be called')
-    },
-  })
-  await bound.send({ type: 'SAVE', snapshot: opaqueProxy })
-  equal(opaqueGetCalls, 0, 'opaque Proxy get trap is never invoked by unwrap')
-  ok(bound.state.value.data.saved === opaqueProxy, 'opaque Proxy passes untouched through Bound.send')
-
   const plainOwnRaw = { __v_raw: bound.state.value.data, tag: 'keep-me' }
   const expectedOwnRawData = sys.read(h).data
   await bound.send({ type: 'SAVE', snapshot: plainOwnRaw })
@@ -811,18 +756,72 @@ test('a binding updates atomically for sync watchers, supports Vue watch/isReact
     expectedNullProtoData,
     'mirror proxy inside null-prototype container is unwrapped',
   )
+  equal(
+    defects,
+    [],
+    'sending mirror proxies, arrays, refs, readonly wrappers and null-prototype containers raises no defect',
+  )
+
+  // Non-plain objects and cycles are handed through unwrap without invoking prototype getters/traps or hanging, and refused by the kernel
+  const savedBeforeNonPlain = sys.read(h).data.saved
+  class MyArr extends Array {}
+  const sub = new MyArr()
+  sub.push(42)
+  await bound.send({ type: 'SAVE', snapshot: { d: bound.state.value.data, sub } })
+  ok(
+    defects.at(-1)?.includes('snapshot.sub') && defects.at(-1)?.includes('MyArr'),
+    'Array subclass is refused by kernel',
+  )
+
+  let protoRawCalls = 0
+  const protoWithGetter = Object.defineProperty({}, '__v_raw', {
+    get() {
+      protoRawCalls += 1
+      throw new Error('boom from prototype __v_raw')
+    },
+  })
+  const opaqueWithProtoGetter = Object.create(protoWithGetter)
+  await bound.send({ type: 'SAVE', snapshot: opaqueWithProtoGetter })
+  equal(protoRawCalls, 0, 'prototype __v_raw getter is never invoked by unwrap')
+  ok(defects.at(-1)?.includes('snapshot'), 'non-plain object with prototype __v_raw is refused by kernel')
+
+  const customWithProtoRaw = Object.create({ __v_raw: bound.state.value.data })
+  customWithProtoRaw.tag = 'keep-me'
+  await bound.send({ type: 'SAVE', snapshot: customWithProtoRaw })
+  ok(defects.at(-1)?.includes('snapshot'), 'non-plain object with prototype __v_raw is never collapsed and refused')
+
+  class Opaque {}
+  let opaqueGetCalls = 0
+  const opaqueProxy = new Proxy(new Opaque(), {
+    get() {
+      opaqueGetCalls += 1
+      throw new Error('opaque proxy get should not be called')
+    },
+  })
+  await bound.send({ type: 'SAVE', snapshot: opaqueProxy })
+  equal(opaqueGetCalls, 0, 'opaque Proxy get trap is never invoked by unwrap')
+  ok(
+    defects.at(-1)?.includes('snapshot') && defects.at(-1)?.includes('Opaque'),
+    'opaque Proxy is refused without invoking get',
+  )
 
   const cycPlain = { type: 'SAVE', snapshot: { n: 1 } }
   cycPlain.snapshot.self = cycPlain.snapshot
   await bound.send(cycPlain)
+  ok(
+    defects.at(-1)?.includes('snapshot.self') && defects.at(-1)?.includes('holds itself'),
+    'plain cycle is refused by kernel',
+  )
+
   const cycWithProxy = { type: 'SAVE', snapshot: { d: bound.state.value.data } }
   cycWithProxy.snapshot.self = cycWithProxy.snapshot
   await bound.send(cycWithProxy)
-  equal(
-    defects,
-    [],
-    'sending mirror proxies, arrays, refs, readonly wrappers, subclassed arrays and cycles raises no defect',
+  ok(
+    defects.at(-1)?.includes('snapshot.self') && defects.at(-1)?.includes('holds itself'),
+    'cycle holding mirror proxy does not loop in unwrap and is refused by kernel',
   )
+  equal(sys.read(h).data.saved, savedBeforeNonPlain, 'none of the refused non-plain or cyclic payloads altered state')
+  defects.length = 0
 
   // Accessor descriptors before/after a mirror proxy and on arrays are preserved without invoking getters (kernel refuses them)
   let getterCalled = 0
@@ -3251,4 +3250,704 @@ test('system() from the package ignores any dynamically passed calls option and 
   await sys.settled()
   equal(customCallsInvoked, 0, 'package system never invokes a dynamically supplied calls port')
   equal(sys.read(h)?.data.done, true, 'work still settles on the host default promise runner')
+})
+
+// holds: data.plain-values
+test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.2 Map row) and normalises thrown work errors', async (t) => {
+  // Appendix A.11 & A.2 Map row: Map in state data is refused by state()/define()
+  throws(
+    () =>
+      state()({
+        data: { counts: new Map([['x', 1]]), n: 0 },
+        on: { KEPT: () => ({ data: (draft) => void draft.counts.set('x', 2) }) },
+      }),
+    /counts.*Map|Map.*counts/,
+    'A.11 / A.2 Map row: Map in state data is refused at definition time naming the path',
+  )
+
+  // Appendix A.6: function and class instance in event/data are refused naming the path
+  class Thing {
+    #n = 1
+    get n() {
+      return this.#n
+    }
+  }
+  const defects = []
+  const sys = system({ clock: manualClock(), onDefect: (d) => void defects.push(d.message) })
+  t.after(() => sys.close())
+  const s = sys.start(
+    's',
+    state()({
+      data: { fn: null, thing: null, seen: null },
+      on: {
+        SET: (e) => ({ data: { fn: e.fn, thing: e.thing } }),
+        BAD_CHANGE: () => ({ data: { seen: { nested: new Map([['a', 1]]) } } }),
+      },
+      answers: {
+        BAD_ANS: () => ({ at: new Date(0) }),
+      },
+    }),
+  )
+  await sys.send(s, { type: 'SET', fn: () => 42, thing: new Thing() })
+  equal(sys.read(s)?.data, { fn: null, thing: null, seen: null }, 'A.6: refused event keeps nothing')
+  ok(defects.at(-1)?.includes('fn') && defects.at(-1)?.includes('function'), `A.6 names fn/function: ${defects.at(-1)}`)
+
+  await sys.send(s, { type: 'SET', fn: null, thing: new Thing() })
+  ok(defects.at(-1)?.includes('thing') && defects.at(-1)?.includes('Thing'), `A.6 names thing/Thing: ${defects.at(-1)}`)
+
+  // Cross-realm Date refused without relying on instanceof
+  await sys.send(s, { type: 'SET', fn: null, thing: vm.runInNewContext('new Date(0)') })
+  ok(
+    defects.at(-1)?.includes('thing') && defects.at(-1)?.includes('Date'),
+    `cross-realm Date refused: ${defects.at(-1)}`,
+  )
+
+  // Non-plain handler change & answer refused
+  await sys.send(s, { type: 'BAD_CHANGE' })
+  ok(
+    defects.at(-1)?.includes('seen.nested') && defects.at(-1)?.includes('Map'),
+    `handler change refuses nested Map: ${defects.at(-1)}`,
+  )
+  const badAns = await sys.ask(s, 'BAD_ANS', {})
+  ok(!badAns.ok && badAns.failure.kind === 'failed', 'non-plain answer fails ask')
+  ok(defects.at(-1)?.includes('at') && defects.at(-1)?.includes('Date'), `answer refuses Date at at: ${defects.at(-1)}`)
+
+  // Work-error normalisation across both kernels: throwing Error / code / cause / class / plain object / cycle / null-proto / cross-realm Error is an ordinary failed outcome, never a defect
+  class CustomFailure {
+    constructor(label) {
+      this.label = label
+    }
+    toString() {
+      return `CustomFailure(${this.label})`
+    }
+  }
+  const cases = [
+    [
+      'plain Error',
+      () => {
+        throw new Error('x')
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.message, 'x')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'x')
+        ok(typeof failure.error.stack === 'string' && failure.error.stack.length > 0)
+      },
+    ],
+    [
+      'Error with text code',
+      () => {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      },
+      (failure) => {
+        equal(failure.message, 'missing')
+        equal(failure.error.code, 'ENOENT')
+      },
+    ],
+    [
+      'Error with numeric code',
+      () => {
+        throw Object.assign(new Error('http'), { code: 503 })
+      },
+      (failure) => {
+        equal(failure.error.code, 503)
+      },
+    ],
+    [
+      'Error with non-plain code omits code without a defect',
+      () => {
+        throw Object.assign(new Error('bad code'), { code: new Map() })
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'bad code')
+        ok(!('code' in failure.error))
+      },
+    ],
+    [
+      'thrown Array subclass becomes { name: Thrown, message }',
+      () => {
+        class SubArray extends Array {}
+        throw new SubArray(1, 2)
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '1,2' })
+      },
+    ],
+    [
+      'thrown root function becomes { name: Thrown, message }',
+      () => {
+        throw () => 42
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+        ok(failure.error.message.includes('42'))
+      },
+    ],
+    [
+      'thrown plain object holding a function becomes { name: Thrown, message }',
+      () => {
+        throw { fn: () => 42 }
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '[object Object]' })
+      },
+    ],
+    [
+      'thrown plain object holding a getter becomes { name: Thrown, message }',
+      () => {
+        throw Object.defineProperty({}, 'g', { get: () => 1, enumerable: true })
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '[object Object]' })
+      },
+    ],
+    [
+      'thrown Array with Object.prototype becomes { name: Thrown, message }',
+      () => {
+        throw Object.setPrototypeOf([1, 2], Object.prototype)
+      },
+      (failure) => {
+        equal(failure.error, { name: 'Thrown', message: '[object Array]' })
+      },
+    ],
+    [
+      'thrown Uint8Array with Object.prototype becomes { name: Thrown, message }',
+      () => {
+        throw Object.setPrototypeOf(new Uint8Array([1, 2]), Object.prototype)
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+      },
+    ],
+    [
+      'thrown plain object preserves non-enumerable own property descriptor',
+      () => {
+        throw Object.defineProperty({ a: 1 }, 'hidden', { value: 2, enumerable: false, configurable: true })
+      },
+      (failure) => {
+        equal(failure.error.a, 1)
+        const desc = Object.getOwnPropertyDescriptor(failure.error, 'hidden')
+        equal(desc?.value, 2)
+        equal(desc?.enumerable, false)
+      },
+    ],
+    [
+      'Error with nested cause (Error -> CustomFailure)',
+      () => {
+        const inner = new Error('inner', { cause: new CustomFailure('root') })
+        throw new Error('outer', { cause: inner })
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'outer')
+        equal(failure.error.cause.name, 'Error')
+        equal(failure.error.cause.message, 'inner')
+        equal(failure.error.cause.cause, { name: 'Thrown', message: 'CustomFailure(root)' })
+      },
+    ],
+    [
+      'Error with cyclic cause',
+      () => {
+        const loop = new Error('loop')
+        loop.cause = loop
+        throw loop
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'loop')
+        equal(failure.error.cause, { name: 'Thrown', message: '[Circular]' })
+      },
+    ],
+    [
+      'thrown class instance becomes { name: Thrown, message }',
+      () => {
+        throw new CustomFailure('boom')
+      },
+      (failure) => {
+        equal(failure.message, 'CustomFailure(boom)')
+        equal(failure.error, { name: 'Thrown', message: 'CustomFailure(boom)' })
+      },
+    ],
+    [
+      'thrown plain acyclic object is kept as-is',
+      () => {
+        throw { reason: 'quota', retryAfter: 30 }
+      },
+      (failure) => {
+        equal(failure.error, { reason: 'quota', retryAfter: 30 })
+        ok(Object.isFrozen(failure.error))
+      },
+    ],
+    [
+      'thrown plain sparse array preserves length and holes',
+      () => {
+        const a = []
+        a[2] = 'x'
+        a.length = 5
+        throw a
+      },
+      (failure) => {
+        equal(failure.error.length, 5)
+        equal(0 in failure.error, false)
+        equal(4 in failure.error, false)
+        equal(failure.error[2], 'x')
+        ok(Object.isFrozen(failure.error))
+      },
+    ],
+    [
+      'thrown plain DAG preserves shared object identity after cloning',
+      () => {
+        const leaf = { v: 1 }
+        throw { left: leaf, right: leaf }
+      },
+      (failure) => {
+        equal(failure.error.left, { v: 1 })
+        ok(failure.error.left === failure.error.right)
+      },
+    ],
+    [
+      'Error with deep cause chain stops at MAX_CAUSE_DEPTH without stack overflow',
+      () => {
+        let cur = new Error('leaf')
+        for (let i = 0; i < 20; i++) cur = new Error(`e${i}`, { cause: cur })
+        throw cur
+      },
+      (failure) => {
+        let node = failure.error
+        for (let i = 0; i < 16; i++) node = node.cause
+        equal(node.name, 'Thrown')
+        ok(!('cause' in node))
+      },
+    ],
+    [
+      'Error with throwing message getter is normalised without crashing',
+      () => {
+        const err = new Error('ok')
+        Object.defineProperty(err, 'message', {
+          get() {
+            throw new Error('getter threw')
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+      },
+    ],
+    [
+      'Error with stateful TOCTOU getters on name, message, and stack never leaks a Map into the kernel',
+      () => {
+        const flip = (first) => {
+          let reads = 0
+          return () => (++reads === 1 ? first : new Map())
+        }
+        const err = new Error('initial')
+        Object.defineProperty(err, 'name', { get: flip('FlipErr'), configurable: true })
+        Object.defineProperty(err, 'message', { get: flip('first-msg'), configurable: true })
+        Object.defineProperty(err, 'stack', { get: flip('first-stack'), configurable: true })
+        throw err
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(typeof failure.message, 'string')
+        equal(typeof failure.error.name, 'string')
+        equal(typeof failure.error.message, 'string')
+        ok(failure.error.stack === undefined || typeof failure.error.stack === 'string')
+      },
+    ],
+    [
+      'Error with stateful TOCTOU getter on message flipping on third read (inside plainThrown) never leaks a Map',
+      () => {
+        let reads = 0
+        const err = new Error('initial')
+        Object.defineProperty(err, 'message', {
+          get() {
+            reads += 1
+            return reads <= 2 ? 'ok-msg' : new Map()
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(typeof failure.message, 'string')
+        equal(typeof failure.error.message, 'string')
+      },
+    ],
+    [
+      'thrown cyclic plain object becomes { name: Thrown, message }',
+      () => {
+        const cyc = { a: 1 }
+        cyc.self = cyc
+        throw cyc
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string')
+      },
+    ],
+    [
+      'thrown null-prototype object is kept as-is without crashing String()',
+      () => {
+        const bare = Object.create(null)
+        bare.k = 'v'
+        throw bare
+      },
+      (failure) => {
+        equal(failure.message, '[object Object]')
+        equal(Object.getPrototypeOf(failure.error), null)
+        equal(failure.error.k, 'v')
+      },
+    ],
+    [
+      'Error with throwing name, code, and cause getters is normalised without crashing',
+      () => {
+        const err = new Error('getters')
+        Object.defineProperty(err, 'name', {
+          get() {
+            throw new Error('name threw')
+          },
+          configurable: true,
+        })
+        Object.defineProperty(err, 'code', {
+          get() {
+            throw new Error('code threw')
+          },
+          configurable: true,
+        })
+        Object.defineProperty(err, 'cause', {
+          get() {
+            throw new Error('cause threw')
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, 'getters')
+        ok(!('code' in failure.error))
+        ok(!('cause' in failure.error))
+      },
+    ],
+    [
+      'Error with stateful TOCTOU getters on code and cause reads each once',
+      () => {
+        let codeReads = 0
+        let causeReads = 0
+        const err = new Error('toctou-code-cause')
+        Object.defineProperty(err, 'code', {
+          get() {
+            codeReads += 1
+            return codeReads === 1 ? 'E_ONCE' : new Map()
+          },
+          configurable: true,
+        })
+        Object.defineProperty(err, 'cause', {
+          get() {
+            causeReads += 1
+            return causeReads === 1 ? 'root-cause' : undefined
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (failure) => {
+        equal(failure.error.code, 'E_ONCE')
+        equal(failure.error.cause, 'root-cause')
+      },
+    ],
+    [
+      'Error with empty message and falsy defined cause preserves both verbatim',
+      () => {
+        throw new Error('', { cause: 0 })
+      },
+      (failure) => {
+        equal(failure.message, '')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+        ok('cause' in failure.error)
+        equal(failure.error.cause, 0)
+      },
+    ],
+    [
+      'Error with numeric non-string message falls back to safeText(error) rather than String(raw)',
+      () => {
+        const err = new Error('orig')
+        Object.defineProperty(err, 'message', { value: 123, configurable: true })
+        throw err
+      },
+      (failure) => {
+        equal(failure.message, 'Error: 123')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+      },
+    ],
+    [
+      'thrown plain object holding a nested non-enumerable getter becomes { name: Thrown, message }',
+      () => {
+        throw {
+          nested: Object.defineProperty({}, 'g', {
+            get: () => 1,
+            enumerable: false,
+          }),
+        }
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+      },
+    ],
+    [
+      'Error with non-string name, message, stack and undefined cause is normalised plain without a defect',
+      () => {
+        const err = new Error('orig', { cause: undefined })
+        Object.defineProperty(err, 'name', { value: new Map(), configurable: true })
+        Object.defineProperty(err, 'message', { value: new Map(), configurable: true })
+        Object.defineProperty(err, 'stack', { value: new Map(), configurable: true })
+        throw err
+      },
+      (failure) => {
+        equal(typeof failure.message, 'string')
+        equal(failure.error.name, 'Error')
+        equal(failure.error.message, '')
+        ok(!('stack' in failure.error))
+        ok(!('cause' in failure.error))
+      },
+    ],
+    [
+      'object whose prototype has name Error without empty message is not treated as Error',
+      () => {
+        const fakeProto = { name: 'Error' }
+        throw Object.create(fakeProto)
+      },
+      (failure) => {
+        equal(failure.error.name, 'Thrown')
+      },
+    ],
+    [
+      'thrown cross-realm Error is normalised as Error',
+      () => {
+        throw vm.runInNewContext('Object.assign(new TypeError("cross"), { code: "E_CROSS" })')
+      },
+      (failure) => {
+        equal(failure.message, 'cross')
+        equal(failure.error.name, 'TypeError')
+        equal(failure.error.message, 'cross')
+        equal(failure.error.code, 'E_CROSS')
+      },
+    ],
+    [
+      'thrown revoked Proxy is normalised as Thrown without rejecting',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {})
+        revoke()
+        throw proxy
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        equal(failure.error.message, '[unprintable]')
+      },
+    ],
+    [
+      'thrown Proxy with throwing getPrototypeOf trap is normalised as Thrown without rejecting',
+      () => {
+        throw new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('proto trap threw')
+            },
+          },
+        )
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+    [
+      'thrown lying Proxy hiding a non-plain Map on first ownKeys call is cloned plain without a defect',
+      () => {
+        let lied = false
+        throw new Proxy(
+          { a: 1, hid: new Map() },
+          {
+            ownKeys(t) {
+              if (!lied) {
+                lied = true
+                return ['a']
+              }
+              return Reflect.ownKeys(t)
+            },
+          },
+        )
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error, { a: 1 })
+      },
+    ],
+    [
+      'thrown Proxy with cyclic prototype chain (lying on first getPrototypeOf) is normalised as Thrown without hanging',
+      () => {
+        let calls = 0
+        const p = new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              calls += 1
+              return calls === 1 ? Object.prototype : p
+            },
+          },
+        )
+        throw p
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+    [
+      'thrown Proxy with direct self-prototype cycle is normalised as Thrown without hanging',
+      () => {
+        const p = new Proxy({}, { getPrototypeOf: () => p })
+        throw p
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+    [
+      'thrown Proxy fabricating an unbounded prototype chain is normalised as Thrown without hanging',
+      () => {
+        const chain = () => new Proxy({}, { getPrototypeOf: () => chain() })
+        throw chain()
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+  ]
+
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  for (const [kname, kernel] of [
+    ['reference', reference],
+    ['core', core],
+  ]) {
+    for (const mode of ['async', 'sync']) {
+      const kdefects = []
+      const ksys = runtime(kernel)({ clock: manualClock(), onDefect: (d) => void kdefects.push(d.message) })
+      t.after(() => ksys.close())
+      let thrower = () => {
+        throw new Error('x')
+      }
+      const wh = ksys.start(
+        'w',
+        state()({
+          data: { last: null },
+          calls: (call) => ({
+            run: call.single({
+              work: mode === 'async' ? async () => thrower() : () => thrower(),
+              done: (outcome) => ({ data: { last: outcome.ok ? null : outcome.failure } }),
+            }),
+          }),
+          on: { GO: (_e, { call }) => void call('run') },
+        }),
+      )
+      for (const [label, fn, check] of cases) {
+        thrower = fn
+        await ksys.send(wh, { type: 'GO' })
+        await ksys.settled()
+        equal(kdefects, [], `${kname} (${mode}) / ${label}: throwing from work produces zero defects`)
+        check(ksys.read(wh)?.data.last)
+      }
+    }
+  }
+  equal(unhandled, [], 'no unhandled rejections from hostile thrown work values')
+})
+
+// holds: data.plain-values
+test('emitted declarations enforce strict Error identity under the required lib: es2022 floor (and show why es2021 is below the floor)', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+  const distDoor = path.join(root, 'dist', 'door', 'index.d.ts')
+  if (!fs.existsSync(distDoor)) {
+    execFileSync(process.execPath, [tsc, '-b'], { cwd: root, encoding: 'utf8' })
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apack-state-es2022-floor-'))
+  try {
+    const probe = path.join(dir, 'probe.ts')
+    const importPath = path.join(root, 'dist', 'package', 'index.js').replaceAll('\\', '/')
+    fs.writeFileSync(
+      probe,
+      [
+        `import { state } from '${importPath}'`,
+        'type MutableErrorRecord = { name: string; message: string; stack?: string }',
+        'export const recOk = state<{ data: { err: MutableErrorRecord | null } }>()({ data: { err: null } })',
+        'export const errRefused = state<{ data: { err: Error | null } }>()({',
+        '  // @ts-expect-error real Error is refused under strict identity',
+        '  data: { err: null },',
+        '})',
+      ].join('\n'),
+    )
+    const runTsc = (lib) => {
+      try {
+        execFileSync(
+          process.execPath,
+          [
+            tsc,
+            '--ignoreConfig',
+            '--noEmit',
+            '--strict',
+            '--module',
+            'nodenext',
+            '--moduleResolution',
+            'nodenext',
+            '--target',
+            'es2022',
+            '--lib',
+            lib,
+            '--skipLibCheck',
+            'false',
+            probe,
+          ],
+          { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        )
+        return { ok: true, output: '' }
+      } catch (error) {
+        const out = `${String(error.stdout ?? '')}\n${String(error.stderr ?? '')}`
+        return { ok: false, output: out }
+      }
+    }
+    const es2022 = runTsc('es2022')
+    ok(es2022.ok, `emitted .d.ts must compile cleanly with --lib es2022:\n${es2022.output}`)
+
+    // Under --lib es2021 (below the declared floor), ES2021 Error lacks `cause?: unknown`, so MutableErrorRecord is
+    // structurally identical to ES2021 Error and is refused — pinning why `lib: es2022` is required.
+    const es2021 = runTsc('es2021')
+    ok(!es2021.ok, 'emitted .d.ts must reject MutableErrorRecord under --lib es2021 (below es2022 floor)')
+    ok(
+      es2021.output.includes('data holds an Error, which is not plain data'),
+      `expected ES2021 Error-shape refusal under --lib es2021, got:\n${es2021.output}`,
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -488,7 +488,29 @@ const must = <T>(value: T | undefined): T => {
   return value
 }
 
-const textOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const isRefused = (error: unknown): error is Refused => {
+  try {
+    return error instanceof Refused
+  } catch {
+    return false
+  }
+}
+
+const textOf = (error: unknown): string => {
+  try {
+    if (error instanceof Error) {
+      const message: unknown = error.message
+      if (typeof message === 'string') return message
+    }
+  } catch {
+    // Proxy prototype/message trap threw
+  }
+  try {
+    return String(error)
+  } catch {
+    return '[unprintable]'
+  }
+}
 
 const nextId = (w: Working): number => ++w.s.ids
 
@@ -1110,7 +1132,7 @@ const changeOf = (next: Next | void): Taken | undefined => {
   const give: unknown = next.data === undefined ? {} : next.data
   if (!table(give)) throw new Refused('the data of a change is its fields')
   // What a handler returns is the kernel's from here, whether or not the change is made
-  freeze(give)
+  freeze(give, 'data')
   return { at: next.at, give: give as Data }
 }
 
@@ -1390,7 +1412,7 @@ const dispatch = (w: Working, from: number): void => {
       const { args } = declared
       const given = args === undefined ? calling.input : args(calling.input, visible(r, depth), key)
       if (thenable(given)) throw new Error(`the args of ${name} is synchronous, and gives what could be awaited`)
-      freeze(given)
+      freeze(given, 'args')
       if (declared.kind !== 'many') {
         // Oldest first: within one call, what is launched is launched in the order it was called
         for (const id of flying.sort((a, b) => a - b)) takeBack(w, id)
@@ -1439,7 +1461,7 @@ const againOf = (place: number, key: string | undefined): string => `${place}${k
  * holds text. It is looked at once frozen, when it can no longer say of its type what is not so.
  */
 const eventOf = (value: unknown): AnyEvent => {
-  freeze(value)
+  freeze(value, 'event')
   if (!table(value) || typeof value['type'] !== 'string')
     throw new Refused('it is not an event, which is a table whose type is text')
   return value as unknown as AnyEvent
@@ -1628,7 +1650,7 @@ function within<T>(
       const { call, depth: declared, entry } = callAt(name)
       named(`the call ${name}`, call.kind === 'each', key, false)
       // What it is called with is the kernel's from here, as what a handler returns is
-      freeze(input)
+      freeze(input, 'input')
       w.calling.push({ kind: 'call', ref, depth: declared, entry, name, input, key })
     }),
     cancel: held((name, key) => {
@@ -1832,7 +1854,7 @@ const run = (
     w.reloads.length = saved.reloads
     w.finished.length = saved.finished
     w.calling.length = saved.calling
-    const refused = error instanceof Refused || isRefusal(error)
+    const refused = isRefused(error) || isRefusal(error)
     w.handled.push({ ...record, outcome: refused ? 'refused' : 'threw' })
     if (failed !== undefined) failed(error)
     else reportFailure(w, record, error)
@@ -1843,17 +1865,33 @@ const run = (
 }
 
 const reportFailure = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): void => {
-  const how = error instanceof Refused ? 'returned a change that was refused' : 'threw'
+  const refused = isRefused(error)
+  const how = refused ? 'returned a change that was refused' : 'threw'
   defect(
     w,
     `${record.ref}: the handler of ${record.kind} ${record.name} ${how}, and nothing it did was kept: ${textOf(error)}`,
-    { ref: record.ref, inStep: true, ...(error instanceof Refused ? {} : { error }) },
+    { ref: record.ref, inStep: true, ...(refused ? {} : { error }) },
   )
+}
+
+/** Freezes a refusal's data, kind, and message and assembles its failure outcome. */
+const refusalOutcome = (r: Refusal): Outcome => {
+  const { data, kind, message } = r
+  freeze(data, 'refusal')
+  freeze(kind, 'refusal.kind')
+  freeze(message, 'refusal.message')
+  return { ok: false, failure: { ...data, kind, message } }
 }
 
 /** What an ask ends with when its handler failed: the refusal it threw, or `failed` and a defect. */
 const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): Outcome => {
-  if (isRefusal(error)) return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+  if (isRefusal(error)) {
+    try {
+      return refusalOutcome(error)
+    } catch (refused) {
+      error = refused
+    }
+  }
   reportFailure(w, record, error)
   return failure('failed', `${record.name} failed, and nothing it did was kept: ${textOf(error)}`)
 }
@@ -1931,17 +1969,22 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
+    if (isRefusal(told)) {
+      const outcome = refusalOutcome(told)
+      apply(w, ref, value.next)
+      return outcome
+    }
+    if (!isAwaits(told)) freeze(told, 'answer')
     apply(w, ref, value.next)
     if (isAwaits(told)) {
       if (current(w, ref).levels[asked.depth]?.entry !== asked.entry)
         throw new Refused(`the change beside what the answer to ${asked.name} awaits left the state that answers it`)
       return void launchAnswer(w, ref, asked, told.work, told.input, undefined, told)
     }
-    return isRefusal(told)
-      ? { ok: false, failure: { ...told.data, kind: told.kind, message: told.message } }
-      : { ok: true, value: told }
+    return { ok: true, value: told }
   }
   if (thenable(value)) throw new Refused('a handler is synchronous')
+  freeze(value, 'answer')
   return { ok: true, value }
 }
 
@@ -2071,11 +2114,15 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         }
         if (isPrepared(made)) {
           if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
+          freeze(made.input, 'prepared')
           apply(w, r.ref, made.next)
           input = made.input
         } else if (thenable(made)) {
           throw new Refused('a handler is synchronous')
-        } else input = made
+        } else {
+          freeze(made, 'prepared')
+          input = made
+        }
         if (current(w, r.ref).levels[depth]?.entry !== entry) {
           throw new Refused(`the prepare of ${item.name} left the state that answers it`)
         }
@@ -2692,7 +2739,7 @@ const askFor = (
   if (!none && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
-  freeze(args)
+  freeze(args, 'args')
   return { key, args }
 }
 
@@ -2704,7 +2751,7 @@ const unasked = (w: Working, d: Decl, { kind, name }: Declaration, where: string
     {
       ref: d.ref,
       inStep: true,
-      ...(error instanceof Refused ? {} : { error }),
+      ...(isRefused(error) ? {} : { error }),
     },
   )
 
@@ -3380,13 +3427,17 @@ const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => 
  */
 const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled; wrong?: string } => {
   const read = (field: string): unknown => {
-    const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, field) : undefined
-    return held !== undefined && 'value' in held ? held.value : undefined
+    try {
+      const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, field) : undefined
+      return held !== undefined && 'value' in held ? held.value : undefined
+    } catch {
+      return undefined
+    }
   }
   let wrong: string | undefined
   try {
     // Frozen here, so that what hides a getter from one look is found now, while how it ended can still be said
-    freeze(outcome)
+    freeze(outcome, 'outcome')
   } catch (error) {
     wrong = textOf(error)
   }
@@ -3491,11 +3542,11 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
   try {
     if (input.kind === 'event' || input.kind === 'reported') eventOf(input.event)
-    if (input.kind === 'event' || input.kind === 'ask') freeze(input.origin)
-    if (input.kind === 'ask') freeze(input.args)
-    if (input.kind === 'start') freeze(input.given)
-    if (input.kind === 'progress') freeze(input.updates)
-    if (input.kind === 'view') freeze(input.rows)
+    if (input.kind === 'event' || input.kind === 'ask') freeze(input.origin, 'origin')
+    if (input.kind === 'ask') freeze(input.args, 'args')
+    if (input.kind === 'start') freeze(input.given, 'given')
+    if (input.kind === 'progress') freeze(input.updates, 'progress')
+    if (input.kind === 'view') freeze(input.rows, 'rows')
   } catch (error) {
     // An input that is not one value is not taken: no handler sees it
     const why = textOf(error)

@@ -232,13 +232,7 @@ type Picking = {
   states: { idle: {}; open: { data: { since: number } }; asking: { given: { why: string } } }
 }
 const picking = { items: [], picked: [], byId: {} }
-type Counting = { data: { count: number; next: () => number } }
 export const drafts = [
-  // A field that is a function is held as it is, so a draft calls it
-  state<Counting, E>()({
-    data: { count: 0, next: () => 1 },
-    on: { GO: () => ({ data: (draft) => void (draft.count = draft.next()) }) },
-  }),
   state<Picking, E>()({
     data: picking,
     initial: 'idle',

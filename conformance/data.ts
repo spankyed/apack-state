@@ -1,6 +1,6 @@
-// Data and definitions: frozen through, and read by their own keys only.
-import { define, given, type AnyEvent, type Def, type Handler } from '../contract/index.ts'
-import { answersTo, bench, logOf, of, type Case } from './bench.ts'
+// Data and definitions: plain values with no cycles, frozen through, and read by their own keys only.
+import { answered, define, defined, given, prepared, type AnyEvent, type Def, type Handler } from '../contract/index.ts'
+import { answersTo, bench, logOf, of, only, type Case } from './bench.ts'
 import { equal, ok, throws } from './expect.ts'
 
 const valueOf = (event: AnyEvent): unknown => (event as AnyEvent & { value: unknown }).value
@@ -10,6 +10,8 @@ class Thing {
   n = 1
 }
 
+class MyArr extends Array<unknown> {}
+
 export const data: readonly Case[] = [
   // holds: data.frozen
   {
@@ -18,7 +20,7 @@ export const data: readonly Case[] = [
       const seen: boolean[] = []
       const handed = { deep: [1] }
       const state = define({
-        data: { list: given, thing: given, extra: null },
+        data: { list: given, extra: null },
         setup: ({ data }) => {
           const list = data['list'] as unknown[]
           seen.push(Object.isFrozen(data), Object.isFrozen(list), Object.isFrozen(list[0]))
@@ -32,12 +34,10 @@ export const data: readonly Case[] = [
         },
       })
       const b = bench(kernel)
-      const thing = new Thing()
-      b.start('s', state, { list: [{ a: 1 }], thing })
+      b.start('s', state, { list: [{ a: 1 }] })
       equal(seen, [true, true, true], 'what the state was started with is frozen through when its setup runs')
       const started = b.read('s')
       ok(Object.isFrozen(started) && Object.isFrozen(started?.data), 'what a reader is given is frozen')
-      ok(started?.data['thing'] === thing && !Object.isFrozen(thing), 'an instance of a class is left as it is')
 
       b.event('s', carrying('SET', { deep: [{ x: 1 }] }))
       const extra = b.read('s')?.data['extra'] as { deep: { x: number }[] }
@@ -52,10 +52,13 @@ export const data: readonly Case[] = [
         'so a write to it throws',
       )
 
-      const ring: { self?: unknown; inner: unknown[] } = { inner: [] }
-      ring.self = ring
-      b.event('s', carrying('SET', ring))
-      ok(Object.isFrozen(ring) && Object.isFrozen(ring.inner), 'a value that holds itself is frozen through too')
+      const shared = { x: 2 }
+      b.event('s', carrying('SET', { a: shared, b: shared }))
+      const both = b.read('s')?.data['extra'] as { a: { x: number }; b: { x: number } }
+      ok(
+        both.a === both.b && Object.isFrozen(both) && Object.isFrozen(both.a),
+        'a plain value reached twice without holding itself is frozen and kept as the same object',
+      )
 
       for (const made of ['MAKE', 'TOP']) {
         b.event('s', made)
@@ -85,6 +88,886 @@ export const data: readonly Case[] = [
         Object.isFrozen(handed) && Object.isFrozen(handed.deep),
         'and what it handed over is frozen all the same: a handler gives up what it returns',
       )
+    },
+  },
+
+  // holds: data.plain-values
+  {
+    name: 'non-plain values and cycles are refused at any depth naming the path, while shared plain values and null-prototype objects are kept',
+    run: (kernel) => {
+      const makeCycle = (): Record<string, unknown> => {
+        const node: Record<string, unknown> = { ok: 1 }
+        node['self'] = node
+        return node
+      }
+      const makeMutualCycle = (): Record<string, unknown> => {
+        const a: Record<string, unknown> = {}
+        const b: Record<string, unknown> = { back: a }
+        a['next'] = b
+        return a
+      }
+      const makeArrayCycle = (): unknown[] => {
+        const list: unknown[] = [1]
+        list.push(list)
+        return list
+      }
+      const customProto = (): object => Object.create({ inherited: 1 })
+      const badKinds: readonly (readonly [string, () => unknown, string])[] = [
+        ['Map', () => new Map([['a', 1]]), 'Map'],
+        ['Set', () => new Set([1]), 'Set'],
+        ['WeakMap', () => new WeakMap(), 'WeakMap'],
+        ['WeakSet', () => new WeakSet(), 'WeakSet'],
+        ['Date', () => new Date(0), 'Date'],
+        ['RegExp', () => /abc/, 'RegExp'],
+        ['Uint8Array', () => new Uint8Array([1, 2]), 'Uint8Array'],
+        ['ArrayBuffer', () => new ArrayBuffer(4), 'ArrayBuffer'],
+        ['Error', () => new Error('boom'), 'Error'],
+        ['Promise', () => Promise.resolve(1), 'Promise'],
+        ['function', () => () => 42, 'function'],
+        ['class instance', () => new Thing(), 'Thing'],
+        ['Array subclass', () => new MyArr(1, 2), 'MyArr'],
+        ['custom prototype', customProto, 'non-plain object'],
+      ]
+
+      // 1. define() refuses non-plain values and cycles in state data (top and nested), leaving def unfrozen
+      for (const [label, make] of badKinds) {
+        const raw: Def = { data: { nested: { items: [0, make()] } } }
+        ok(
+          throws(() => define(raw)),
+          `define refuses ${label} in data`,
+        )
+        ok(!Object.isFrozen(raw), `define leaves def unfrozen after refusing ${label}`)
+      }
+      const cycDef: Def = { initial: 'a', states: { a: { data: { loop: makeCycle() } } } }
+      ok(
+        throws(() => define(cycDef)),
+        'define refuses a cycle in nested state data',
+      )
+      ok(!Object.isFrozen(cycDef), 'define leaves def unfrozen after refusing a cycle')
+
+      // Lying Proxy in define(): hides a non-plain value or cycle until pass 2 (after freezeThrough), caught by post-freeze settleDef
+      const makeLyingDefData = (revealed: unknown): Record<string, unknown> => {
+        let looks = 0
+        const target: Record<string, unknown> = { secret: revealed }
+        return new Proxy(target, {
+          getOwnPropertyDescriptor: (t, k) =>
+            k === 'secret' && looks++ < 2
+              ? { value: { ok: 1 }, writable: true, enumerable: true, configurable: true }
+              : Reflect.getOwnPropertyDescriptor(t, k),
+        })
+      }
+      ok(
+        throws(() => define({ data: makeLyingDefData(new Map()) })),
+        'define refuses a lying Proxy that reveals a Map only after freezing',
+      )
+      ok(
+        throws(() => define({ data: makeLyingDefData(makeCycle()) })),
+        'define refuses a lying Proxy that reveals a cycle only after freezing',
+      )
+      const makeLieProto = (): object => new Proxy(new Map(), { getPrototypeOf: () => Object.prototype })
+      const makeLieProtoOnce = (): object => {
+        let lied = false
+        return new Proxy(new Map(), {
+          getPrototypeOf: (target) => {
+            if (!lied) {
+              lied = true
+              return Object.prototype
+            }
+            return Reflect.getPrototypeOf(target)
+          },
+        })
+      }
+      ok(
+        throws(() => define({ data: { hidden: makeLieProto() } })),
+        'define refuses a Proxy that lies about its prototype',
+      )
+      {
+        let getterMsg = ''
+        try {
+          define({
+            data: {
+              nested: {
+                get g() {
+                  return 1
+                },
+              },
+            },
+          })
+        } catch (error) {
+          getterMsg = error instanceof Error ? error.message : String(error)
+        }
+        ok(
+          getterMsg.includes('at nested.g') && getterMsg.includes('reads g through a getter'),
+          `define refuses nested getter naming its path: ${getterMsg}`,
+        )
+      }
+      {
+        const throwRawProto = () =>
+          new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                throw 'raw-boom'
+              },
+            },
+          )
+        let dataProtoErr: unknown
+        try {
+          define({ data: { bad: throwRawProto() } })
+        } catch (error) {
+          dataProtoErr = error
+        }
+        ok(
+          dataProtoErr instanceof TypeError && dataProtoErr.message.includes('at bad'),
+          `define wraps throwing getPrototypeOf in data as TypeError naming path: ${String(dataProtoErr)}`,
+        )
+        let tableProtoErr: unknown
+        try {
+          define({ on: throwRawProto() as never })
+        } catch (error) {
+          tableProtoErr = error
+        }
+        ok(
+          tableProtoErr instanceof TypeError,
+          `define wraps throwing getPrototypeOf in table as TypeError: ${String(tableProtoErr)}`,
+        )
+        // Function directly as define({ data }) is refused
+        ok(
+          throws(() => define({ data: (() => {}) as unknown as Record<string, unknown> })),
+          'define refuses a function passed directly as data',
+        )
+        // Deep diamond DAG in define({ data }) is checked in linear time (seen.has prevents exponential re-walk)
+        let diamond: Record<string, unknown> = { leaf: 1 }
+        for (let i = 0; i < 30; i++) diamond = { l: diamond, r: diamond }
+        ok(
+          Object.isFrozen(define({ data: { diamond } })),
+          'define accepts a 30-level diamond DAG without exponential walk',
+        )
+        // Array index, symbol key, and non-identifier string key path formatting in define({ data })
+        for (const [label, data, expectedPath] of [
+          ['array index', { list: [new Date(0)] }, 'at list[0]'],
+          ['numeric key on plain object', { '0': new Date(0) }, 'at ["0"]'],
+          ['symbol key', { [Symbol('k')]: new Date(0) }, 'at [Symbol(k)]'],
+          ['non-identifier key', { 'a-b': new Date(0) }, 'at ["a-b"]'],
+        ] as const) {
+          let pathMsg = ''
+          try {
+            define({ data })
+          } catch (error) {
+            pathMsg = error instanceof Error ? error.message : String(error)
+          }
+          ok(pathMsg.includes(expectedPath), `define formats ${label} path as ${expectedPath}: ${pathMsg}`)
+        }
+        // Exotic Array and ArrayBufferView with mutated Object.prototype or null prototype are refused without freezing
+        for (const [label, makeExotic, expectedKind] of [
+          ['Array with Object.prototype', () => Object.setPrototypeOf([1, 2], Object.prototype), 'Array'],
+          ['Array with null prototype', () => Object.setPrototypeOf([1, 2], null), 'Array'],
+          [
+            'Uint8Array(4) with Object.prototype',
+            () => Object.setPrototypeOf(new Uint8Array([1, 2, 3, 4]), Object.prototype),
+            'ArrayBufferView',
+          ],
+          [
+            'Uint8Array(0) with Object.prototype',
+            () => Object.setPrototypeOf(new Uint8Array(0), Object.prototype),
+            'ArrayBufferView',
+          ],
+        ] as const) {
+          const defObj = { data: { v: makeExotic() } }
+          let exoticMsg = ''
+          try {
+            define(defObj)
+          } catch (error) {
+            exoticMsg = error instanceof Error ? error.message : String(error)
+          }
+          ok(
+            exoticMsg.includes('at v') && exoticMsg.includes(`(${expectedKind})`),
+            `define refuses ${label} naming path and (${expectedKind}): ${exoticMsg}`,
+          )
+          ok(!Object.isFrozen(defObj) && !Object.isFrozen(defObj.data), `define leaves ${label} def unfrozen`)
+        }
+        // Mutated-prototype Uint8Array, mutated-prototype Array, and Array subclass passed directly as a table to define() are refused via isPlain()
+        const exoticTable = Object.setPrototypeOf(new Uint8Array(0), Object.prototype)
+        ok(
+          throws(() => define({ on: exoticTable as unknown as Record<string, Handler> })),
+          'define refuses mutated-prototype Uint8Array as a handler table',
+        )
+        ok(
+          throws(() =>
+            define({ on: Object.setPrototypeOf([], Object.prototype) as unknown as Record<string, Handler> }),
+          ),
+          'define refuses mutated-prototype Array as a handler table',
+        )
+        ok(
+          throws(() => define({ on: new MyArr() as unknown as Record<string, Handler> })),
+          'define refuses Array subclass as a handler table',
+        )
+        // Non-plain object whose prototype is a revoked Proxy throws path-named TypeError in define()
+        {
+          const { proxy: revokedProto, revoke } = Proxy.revocable({}, {})
+          revoke()
+          const badProto = new Proxy({}, { getPrototypeOf: () => revokedProto })
+          let revokedProtoMsg = ''
+          try {
+            define({ data: { v: badProto } })
+          } catch (error) {
+            revokedProtoMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            revokedProtoMsg.includes('at v') && revokedProtoMsg.includes('is not plain data (non-plain object)'),
+            `define refuses revoked-prototype Proxy naming path: ${revokedProtoMsg}`,
+          )
+        }
+        // Anonymous constructor with empty name reports (non-plain object), not ()
+        {
+          const Anon = Object.defineProperty(function () {}, 'name', { value: '' }) as unknown as new () => object
+          let anonMsg = ''
+          try {
+            define({ data: { v: new Anon() } })
+          } catch (error) {
+            anonMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            anonMsg.includes('at v') && anonMsg.includes('is not plain data (non-plain object)'),
+            `define formats empty-name constructor as (non-plain object): ${anonMsg}`,
+          )
+        }
+        // Root data non-plain value and throwing-prototype Proxy throw clean TypeError without `at `
+        {
+          let rootDateMsg = ''
+          try {
+            define({ data: new Date(0) as unknown as Record<string, unknown> })
+          } catch (error) {
+            rootDateMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            rootDateMsg.includes("the definition's data is not plain data (Date)") && !rootDateMsg.includes(' at '),
+            `define refuses root Date data cleanly: ${rootDateMsg}`,
+          )
+          let rootThrowMsg = ''
+          try {
+            define({
+              data: new Proxy(
+                {},
+                {
+                  getPrototypeOf() {
+                    throw new Error('root proto threw')
+                  },
+                },
+              ) as unknown as Record<string, unknown>,
+            })
+          } catch (error) {
+            rootThrowMsg = error instanceof TypeError ? error.message : ''
+          }
+          ok(
+            rootThrowMsg.includes("the definition's data is not plain data (non-plain object)") &&
+              !rootThrowMsg.includes(' at '),
+            `define refuses root throwing-prototype Proxy data cleanly: ${rootThrowMsg}`,
+          )
+        }
+        // Proxy that lies during freezeThrough (pass 3) to avoid being frozen is refused on pass 2 (never left mutable)
+        {
+          const makePass3Liar = (target: Record<string, unknown>, sealOnPass4 = false) => {
+            let calls = 0
+            return new Proxy(target, {
+              getPrototypeOf() {
+                calls += 1
+                if (calls === 3) return Date.prototype
+                if (sealOnPass4 && calls === 4) Object.preventExtensions(target)
+                return Object.prototype
+              },
+            })
+          }
+          // Empty targets isolate `isExtensible` on pass 2 (no own keys to trip writable/configurable)
+          const nestedEmptyDef = { data: { p: makePass3Liar({}) } }
+          ok(
+            throws(() => define(nestedEmptyDef)),
+            'define refuses empty nested data Proxy left extensible after freezeThrough',
+          )
+          equal(defined(nestedEmptyDef), false, 'refused nested empty pass-3 liar def is not marked defined')
+
+          const rootEmptyDef = { data: makePass3Liar({}) }
+          ok(
+            throws(() => define(rootEmptyDef)),
+            'define refuses empty root data Proxy left extensible after freezeThrough',
+          )
+          equal(defined(rootEmptyDef), false, 'refused root empty pass-3 liar def is not marked defined')
+
+          const tableEmptyDef = { on: makePass3Liar({}) as unknown as Record<string, Handler> }
+          ok(
+            throws(() => define(tableEmptyDef)),
+            'define refuses empty handler-table Proxy left extensible after freezeThrough',
+          )
+          equal(defined(tableEmptyDef), false, 'refused empty table pass-3 liar def is not marked defined')
+
+          // Isolate both arms of `held.configurable || held.writable` in `checkPlainData` and `settle`:
+          // (a) configurable: true, writable: false (dodged freezeThrough via pass-3 lie, sealed on pass 4)
+          const cfgReadOnlyData = Object.defineProperty({}, 'x', {
+            value: 1,
+            writable: false,
+            configurable: true,
+            enumerable: true,
+          })
+          const cfgDataDef = { data: { p: makePass3Liar(cfgReadOnlyData, true) } }
+          ok(
+            throws(() => define(cfgDataDef)),
+            'define refuses non-extensible configurable non-writable data Proxy',
+          )
+          equal(defined(cfgDataDef), false, 'refused configurable data liar def is not marked defined')
+
+          const cfgReadOnlyTable = Object.defineProperty({}, 'A', {
+            value: () => {},
+            writable: false,
+            configurable: true,
+            enumerable: true,
+          })
+          const cfgTableDef = { on: makePass3Liar(cfgReadOnlyTable, true) as unknown as Record<string, Handler> }
+          ok(
+            throws(() => define(cfgTableDef)),
+            'define refuses non-extensible configurable non-writable handler-table Proxy',
+          )
+          equal(defined(cfgTableDef), false, 'refused configurable table liar def is not marked defined')
+
+          // (b) configurable: false, writable: true (posed as accessor during Object.freeze so writable stayed true)
+          const makeAccessorFreezeLiar = (target: Record<string, unknown>, key: string) => {
+            let freezing = false
+            return new Proxy(target, {
+              preventExtensions(t) {
+                freezing = true
+                return Reflect.preventExtensions(t)
+              },
+              getOwnPropertyDescriptor(t, k) {
+                if (freezing && k === key) {
+                  freezing = false
+                  return { get: () => 1, set: () => {}, enumerable: true, configurable: true }
+                }
+                return Reflect.getOwnPropertyDescriptor(t, k)
+              },
+            })
+          }
+          const wrDataDef = { data: { p: makeAccessorFreezeLiar({ x: 1 }, 'x') } }
+          ok(
+            throws(() => define(wrDataDef)),
+            'define refuses non-configurable writable data Proxy left unfrozen by Object.freeze accessor lie',
+          )
+          equal(defined(wrDataDef), false, 'refused writable data accessor-lie def is not marked defined')
+
+          const wrTableDef = {
+            on: makeAccessorFreezeLiar({ A: () => {} }, 'A') as unknown as Record<string, Handler>,
+          }
+          ok(
+            throws(() => define(wrTableDef)),
+            'define refuses non-configurable writable handler-table Proxy left unfrozen by Object.freeze accessor lie',
+          )
+          equal(defined(wrTableDef), false, 'refused writable table accessor-lie def is not marked defined')
+
+          // Empty Proxy that dodges freezeThrough AND throws from isExtensible trap is refused (isExtensible catch returns true)
+          let extCalls = 0
+          const throwExtProxy = new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                extCalls += 1
+                return extCalls === 3 ? Date.prototype : Object.prototype
+              },
+              isExtensible() {
+                throw new Error('isExtensible trap threw')
+              },
+            },
+          )
+          const throwExtDef = { data: throwExtProxy }
+          ok(
+            throws(() => define(throwExtDef)),
+            'define refuses pass-3 liar Proxy whose isExtensible trap throws',
+          )
+          equal(defined(throwExtDef), false, 'refused throwing-isExtensible def is not marked defined')
+        }
+      }
+
+      // Null-prototype objects are plain and allowed in define(), start(), events, changes, and answers
+      const bareDefault = Object.assign(Object.create(null) as Record<string, unknown>, { k: 1 })
+      let makeBad: () => unknown = () => new Date(0)
+      const state = define({
+        data: { n: 0, bare: bareDefault, kept: null as unknown },
+        on: {
+          SET: (event) => ({ data: { kept: valueOf(event), n: 1 } }),
+          MAKE_BAD: (_event, { raise }) => {
+            raise({ type: 'SIDE' })
+            return { data: { kept: { nested: [makeBad()] }, n: 99 } }
+          },
+          SIDE: () => ({ data: { n: 55 } }),
+          RAISE_BAD: (_event, { raise }) => {
+            raise({ type: 'SIDE', raiseBadKey: makeBad() } as AnyEvent)
+            return { data: { n: 77 } }
+          },
+          CALL_BAD: (_event, { call }) => {
+            call('badArgs')
+            return { data: { n: 66 } }
+          },
+          CALL_BAD_INPUT: (_event, { call }) => {
+            call('badArgs', { callIn: makeBad() })
+            return { data: { n: 67 } }
+          },
+        },
+        calls: {
+          badArgs: {
+            kind: 'single',
+            args: () => ({ callBad: makeBad() }),
+            work: () => 1,
+            done: () => {},
+          },
+        },
+        answers: {
+          ECHO: (args) => args,
+          BAD_DIRECT: () => ({ wrap: { bad: makeBad() } }),
+          BAD_ANSWERED: () => answered({ wrap: makeBad() }, { data: { n: 88 } }),
+          BAD_REFUSE_DATA: (_args, { refuse }) => {
+            throw refuse('bad', 'nope', { inner: makeBad() })
+          },
+          BAD_KEPT_REFUSE: (_args, { refuse }) =>
+            answered(refuse('bad', 'nope', { inner: makeBad() }), { data: { n: 88 } }),
+          BAD_REFUSE_KIND_THROWN: (_args, { refuse }) => {
+            throw refuse(makeBad() as unknown as string, 'nope')
+          },
+          BAD_REFUSE_KIND_RETURNED: (_args, { refuse }) => refuse(makeBad() as unknown as string, 'nope'),
+          BAD_REFUSE_KIND_KEPT: (_args, { refuse }) =>
+            answered(refuse(makeBad() as unknown as string, 'nope'), { data: { n: 88 } }),
+          BAD_REFUSE_MSG: (_args, { refuse }) => {
+            const r = refuse('bad', 'ok')
+            Object.defineProperty(r, 'message', { value: makeBad(), configurable: true })
+            return answered(r, { data: { n: 88 } })
+          },
+          TWO_PHASE_PREPARE: {
+            prepare: () => prepared({ prepBadKey: makeBad() }, { data: { n: 88 } }),
+            work: () => 1,
+            done: () => 1,
+          },
+          TWO_PHASE_PREPARE_DIRECT: {
+            prepare: () => ({ prepDirectBad: makeBad() }),
+            work: () => 1,
+            done: () => 1,
+          },
+          TWO_PHASE_DONE: { work: () => 1, done: () => ({ doneBadKey: makeBad() }) },
+          TWO_PHASE_OK: { work: () => 1, done: () => 1 },
+        },
+        run: {
+          work: () => 1,
+          progress: (u) => ({ data: { kept: u } }),
+          done: (outcome) => ({ data: { kept: outcome.ok ? outcome.value : outcome.failure } }),
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', state)
+      const runId = only(started, 'launch').work
+      ok(
+        Object.getPrototypeOf(b.read('s')?.data['bare']) === null && Object.isFrozen(b.read('s')?.data['bare']),
+        'null-prototype default data is accepted and frozen',
+      )
+
+      // Null-prototype in event, change, ask args, and answer
+      const bareIn = Object.assign(Object.create(null) as Record<string, unknown>, { a: [1, 2] })
+      equal(of(b.event('s', carrying('SET', bareIn)), 'defect'), [], 'null-prototype in event is accepted')
+      ok(
+        Object.getPrototypeOf(b.read('s')?.data['kept']) === null && Object.isFrozen(b.read('s')?.data['kept']),
+        'null-prototype in event/data is preserved and frozen',
+      )
+      const echoBare = answersTo(b.ask('s', 'ECHO', 'eb', Object.assign(Object.create(null), { z: 3 })), 'eb')[0]
+      ok(
+        echoBare?.ok === true && Object.getPrototypeOf(echoBare.value) === null && Object.isFrozen(echoBare.value),
+        'null-prototype in ask args and answer is accepted and frozen',
+      )
+
+      // Shared acyclic value (DAG) is kept as the same frozen object
+      const sharedLeaf = { v: 7 }
+      const dag = { left: sharedLeaf, right: [sharedLeaf] }
+      equal(of(b.event('s', carrying('SET', dag)), 'defect'), [], 'shared acyclic value is accepted')
+      const keptDag = b.read('s')?.data['kept'] as { left: { v: number }; right: [{ v: number }] }
+      ok(
+        keptDag.left === keptDag.right[0] && Object.isFrozen(keptDag.left),
+        'shared acyclic value keeps object identity and is frozen',
+      )
+
+      // 2. Every refused kind at nested path in event, ask args, start given, handler change, answer, and work result
+      for (const [label, make, kindText] of badKinds) {
+        const evWrap = { a: { b: [0, make()] } }
+        const evOut = b.event('s', carrying('SET', evWrap))
+        const evDefect = only(evOut, 'defect').message
+        ok(
+          evDefect.includes('at event.value.a.b[1]') && evDefect.includes(kindText),
+          `event refuses nested ${label} naming path: ${evDefect}`,
+        )
+        ok(!Object.isFrozen(evWrap), `event leaves refused ${label} unfrozen`)
+        equal(logOf(evOut), undefined, `event holding ${label} takes no step`)
+
+        const askWrap = { askBadKey: make() }
+        const askOut = b.ask('s', 'ECHO', `ask-${label}`, askWrap)
+        const askDefect = only(askOut, 'defect').message
+        const [askAns] = answersTo(askOut, `ask-${label}`)
+        ok(
+          askDefect.includes('at args.askBadKey') && askDefect.includes(kindText),
+          `ask args refuses nested ${label} naming path: ${askDefect}`,
+        )
+        ok(askAns?.ok === false && askAns.failure.kind === 'failed', `ask holding ${label} answers failed`)
+        ok(!Object.isFrozen(askWrap), `ask leaves refused ${label} unfrozen`)
+
+        const startOut = b.start(`bad-${label}`, state, { kept: { inStart: make() } })
+        const startDefect = only(startOut, 'defect').message
+        ok(
+          startDefect.includes('at given.kept.inStart') && startDefect.includes(kindText),
+          `start given refuses nested ${label} naming path: ${startDefect}`,
+        )
+        equal(b.read(`bad-${label}`), undefined, `start holding ${label} starts nothing`)
+
+        makeBad = make
+        const before = b.read('s')?.data['n']
+        const chOut = b.event('s', 'MAKE_BAD')
+        const chDefect = only(chOut, 'defect').message
+        ok(
+          chDefect.includes('at data.kept.nested[0]') && chDefect.includes(kindText),
+          `handler change refuses nested ${label} naming path: ${chDefect}`,
+        )
+        equal(b.read('s')?.data['n'], before, `refused handler change for ${label} keeps nothing`)
+      }
+
+      // Top-level non-plain values name their slot so different inputs produce distinct paths
+      const topArgsMsg = only(b.ask('s', 'ECHO', 'top-args', new Map()), 'defect').message
+      const topOriginMsg = only(
+        b.step({ kind: 'event', to: 's', event: { type: 'SIDE' }, origin: new Map() as unknown as undefined }),
+        'defect',
+      ).message
+      ok(topArgsMsg.includes('at args') && topArgsMsg.includes('Map'), `top-level args names slot: ${topArgsMsg}`)
+      ok(
+        topOriginMsg.includes('at origin') && topOriginMsg.includes('Map'),
+        `top-level origin names slot: ${topOriginMsg}`,
+      )
+      ok(topArgsMsg !== topOriginMsg, 'top-level args and origin refusal messages are distinct')
+
+      // Root-level Proxy hiding a Map until preventExtensions/freeze runs is refused on Pass 2 in both kernels
+      const makeRootPostFreezeLieProto = (): object => {
+        let frozen = false
+        return new Proxy(new Map([['a', 1]]), {
+          preventExtensions(t) {
+            frozen = true
+            return Reflect.preventExtensions(t)
+          },
+          getPrototypeOf(t) {
+            return frozen ? Reflect.getPrototypeOf(t) : Object.prototype
+          },
+        })
+      }
+      const rootLieOut = b.ask('s', 'ECHO', 'root-lie-proto', makeRootPostFreezeLieProto())
+      const rootLieMsg = only(rootLieOut, 'defect').message
+      const [rootLieAns] = answersTo(rootLieOut, 'root-lie-proto')
+      ok(
+        rootLieMsg.includes('at args') && rootLieMsg.includes('Map'),
+        `root post-freeze lying-proto Proxy refused at args naming Map: ${rootLieMsg}`,
+      )
+      ok(rootLieAns?.ok === false && rootLieAns.failure.kind === 'failed', 'root post-freeze lying-proto ask failed')
+
+      // Exotic Array / ArrayBufferView with mutated Object.prototype or null prototype refused cleanly without freezing
+      for (const [label, makeExotic, expectedKind] of [
+        ['Array with Object.prototype', () => Object.setPrototypeOf([1, 2], Object.prototype), 'Array'],
+        ['Array with null prototype', () => Object.setPrototypeOf([1, 2], null), 'Array'],
+        [
+          'Uint8Array(4) with Object.prototype',
+          () => Object.setPrototypeOf(new Uint8Array([1, 2, 3, 4]), Object.prototype),
+          'ArrayBufferView',
+        ],
+        [
+          'Uint8Array(0) with Object.prototype',
+          () => Object.setPrototypeOf(new Uint8Array(0), Object.prototype),
+          'ArrayBufferView',
+        ],
+      ] as const) {
+        const wrap = { inner: makeExotic() }
+        const out = b.event('s', carrying('SET', wrap))
+        const msg = only(out, 'defect').message
+        ok(
+          msg.includes('at event.value.inner') && msg.includes(expectedKind),
+          `event refuses ${label} naming path and kind: ${msg}`,
+        )
+        ok(!Object.isFrozen(wrap), `event leaves ${label} wrapper unfrozen`)
+      }
+
+      // Path formatting for symbol keys and non-identifier string keys in both kernels
+      {
+        const sym = Symbol('k')
+        const symMsg = only(b.event('s', carrying('SET', { [sym]: new Date(0) })), 'defect').message
+        ok(
+          symMsg.includes('at event.value[Symbol(k)]') && symMsg.includes('Date'),
+          `refusal formats symbol key path: ${symMsg}`,
+        )
+        const dashMsg = only(b.event('s', carrying('SET', { 'a-b': new Date(0) })), 'defect').message
+        ok(
+          dashMsg.includes('at event.value["a-b"]') && dashMsg.includes('Date'),
+          `refusal formats non-identifier key path: ${dashMsg}`,
+        )
+        const numObjMsg = only(b.event('s', carrying('SET', { '0': new Date(0) })), 'defect').message
+        ok(
+          numObjMsg.includes('at event.value["0"]') && numObjMsg.includes('Date'),
+          `refusal formats numeric string key on plain object as ["0"]: ${numObjMsg}`,
+        )
+      }
+
+      // Mutated-prototype Uint8Array passed directly as an input table is rejected via plain() / table()
+      {
+        const exoticInput = Object.assign(Object.setPrototypeOf(new Uint8Array(0), Object.prototype), {
+          kind: 'stop',
+          at: 1,
+        })
+        const out = kernel.step(b.config, exoticInput as never).outputs
+        const msg = only(out, 'defect').message
+        ok(msg.includes('input'), `step rejects mutated-prototype Uint8Array as input table: ${msg}`)
+      }
+
+      // Non-plain object whose prototype is a revoked Proxy is refused with path (not thrown) in both event and handler change
+      {
+        const { proxy: revokedProto, revoke } = Proxy.revocable({}, {})
+        revoke()
+        const makeRevokedProtoObj = () => new Proxy({}, { getPrototypeOf: () => revokedProto })
+        const evOut = b.event('s', carrying('SET', { bad: makeRevokedProtoObj() }))
+        const evMsg = only(evOut, 'defect').message
+        ok(
+          evMsg.includes('at event.value.bad') && evMsg.includes('is not plain data (non-plain object)'),
+          `event refuses revoked-prototype Proxy naming path: ${evMsg}`,
+        )
+        makeBad = makeRevokedProtoObj
+        const chOut = b.event('s', 'MAKE_BAD')
+        const chDefect = only(chOut, 'defect')
+        ok(
+          chDefect.message.includes('at data.kept.nested[0]') &&
+            chDefect.message.includes('is not plain data (non-plain object)'),
+          `handler change refuses revoked-prototype Proxy naming path: ${chDefect.message}`,
+        )
+        equal(chDefect.error, undefined, 'revoked-prototype Proxy in handler change is refused, not thrown')
+        equal(logOf(chOut)?.handled[0]?.outcome, 'refused', 'revoked-prototype Proxy logs outcome refused')
+      }
+
+      // Anonymous constructor with empty name reports (non-plain object), not () in both kernels
+      {
+        const Anon = Object.defineProperty(function () {}, 'name', { value: '' }) as unknown as new () => object
+        const anonMsg = only(b.event('s', carrying('SET', { v: new Anon() })), 'defect').message
+        ok(
+          anonMsg.includes('at event.value.v') && anonMsg.includes('is not plain data (non-plain object)'),
+          `event formats empty-name constructor as (non-plain object): ${anonMsg}`,
+        )
+      }
+
+      // 3. Cycles refused at any depth naming the exact cycle edge, leaving input unfrozen and step unkept
+      const cycles: readonly (readonly [string, () => unknown, string])[] = [
+        ['self-cycle', makeCycle, 'at event.value.self'],
+        ['mutual cycle', makeMutualCycle, 'at event.value.next.back'],
+        ['array cycle', makeArrayCycle, 'at event.value[1]'],
+      ]
+      for (const [label, make, expectedPath] of cycles) {
+        const val = make()
+        const out = b.event('s', carrying('SET', val))
+        const msg = only(out, 'defect').message
+        ok(
+          msg.includes(expectedPath) && msg.includes('holds itself'),
+          `event refuses ${label} at ${expectedPath}: ${msg}`,
+        )
+        ok(!Object.isFrozen(val), `event leaves refused ${label} unfrozen`)
+        equal(logOf(out), undefined, `event holding ${label} takes no step`)
+      }
+
+      // 4. Answers (direct, answered, refuse data thrown & kept, two-phase prepare, two-phase done) & raise
+      makeBad = () => new Date(0)
+      const beforeAns = b.read('s')?.data['n']
+      for (const [askName, expectedPath] of [
+        ['BAD_DIRECT', 'at answer.wrap.bad'],
+        ['BAD_ANSWERED', 'at answer.wrap'],
+        ['BAD_REFUSE_DATA', 'at refusal.inner'],
+        ['BAD_KEPT_REFUSE', 'at refusal.inner'],
+        ['BAD_REFUSE_KIND_THROWN', 'at refusal.kind'],
+        ['BAD_REFUSE_KIND_RETURNED', 'at refusal.kind'],
+        ['BAD_REFUSE_KIND_KEPT', 'at refusal.kind'],
+        ['BAD_REFUSE_MSG', 'at refusal.message'],
+        ['TWO_PHASE_PREPARE', 'at prepared.prepBadKey'],
+        ['TWO_PHASE_PREPARE_DIRECT', 'at prepared.prepDirectBad'],
+      ] as const) {
+        const out = b.ask('s', askName, askName)
+        const msg = only(out, 'defect').message
+        const [ans] = answersTo(out, askName)
+        ok(msg.includes(expectedPath) && msg.includes('Date'), `${askName} refuses Date at ${expectedPath}: ${msg}`)
+        ok(ans?.ok === false && ans.failure.kind === 'failed', `${askName} answers failed`)
+        equal(b.read('s')?.data['n'], beforeAns, `${askName} rolls back its change`)
+      }
+      const launchedDone = only(b.ask('s', 'TWO_PHASE_DONE', 'tpd'), 'launch').work
+      const doneOut = b.settle(launchedDone, { ok: true, value: 'ok' })
+      const doneMsg = only(doneOut, 'defect').message
+      const [doneAns] = answersTo(doneOut, 'tpd')
+      ok(
+        doneMsg.includes('at answer.doneBadKey') && doneMsg.includes('Date'),
+        `TWO_PHASE_DONE refuses Date at answer.doneBadKey: ${doneMsg}`,
+      )
+      ok(doneAns?.ok === false && doneAns.failure.kind === 'failed', 'TWO_PHASE_DONE answers failed')
+
+      const raiseOut = b.event('s', 'RAISE_BAD')
+      const raiseMsg = only(raiseOut, 'defect').message
+      ok(
+        raiseMsg.includes('at event.raiseBadKey') && raiseMsg.includes('Date'),
+        `raise refuses Date at event.raiseBadKey: ${raiseMsg}`,
+      )
+      equal(b.read('s')?.data['n'], beforeAns, 'refused raise rolls back handler')
+
+      const callBadOut = b.event('s', 'CALL_BAD')
+      const callBadMsg = only(callBadOut, 'defect').message
+      ok(
+        callBadMsg.includes('at args.callBad') && callBadMsg.includes('Date'),
+        `call args refuses Date at args.callBad: ${callBadMsg}`,
+      )
+      equal(b.read('s')?.data['n'], beforeAns, 'refused call args rolls back handler')
+
+      const callInOut = b.event('s', 'CALL_BAD_INPUT')
+      const callInMsg = only(callInOut, 'defect').message
+      ok(
+        callInMsg.includes('at input.callIn') && callInMsg.includes('Date'),
+        `call input refuses Date at input.callIn: ${callInMsg}`,
+      )
+      equal(b.read('s')?.data['n'], beforeAns, 'refused call input rolls back handler')
+
+      const loadBadState = define({
+        data: { n: 0 },
+        loads: {
+          badLoad: {
+            args: () => ({ loadBad: new Date(0) }),
+            work: () => 1,
+            done: () => {},
+          },
+        },
+      })
+      const loadBadOut = b.start('load-bad-args', loadBadState)
+      const loadBadMsg = only(loadBadOut, 'defect').message
+      ok(
+        loadBadMsg.includes('at args.loadBad') && loadBadMsg.includes('Date'),
+        `declaration args refuses Date at args.loadBad: ${loadBadMsg}`,
+      )
+
+      const progBadOut = b.step({ kind: 'progress', work: runId, updates: [{ badProg: new Date(0) }] })
+      const progBadMsg = only(progBadOut, 'defect').message
+      ok(
+        progBadMsg.includes('at progress[0].badProg') && progBadMsg.includes('Date'),
+        `progress input refuses Date at progress[0].badProg: ${progBadMsg}`,
+      )
+
+      const viewBadOut = b.step({ kind: 'view', follow: 1, rows: [{ badRow: new Date(0) }] })
+      const viewBadMsg = only(viewBadOut, 'defect').message
+      ok(
+        viewBadMsg.includes('at rows[0].badRow') && viewBadMsg.includes('Date'),
+        `view rows input refuses Date at rows[0].badRow: ${viewBadMsg}`,
+      )
+
+      const origBadOut = b.step({
+        kind: 'event',
+        to: 's',
+        event: { type: 'SIDE' },
+        origin: { badOrig: new Date(0) } as unknown as undefined,
+      })
+      const origBadMsg = only(origBadOut, 'defect').message
+      ok(
+        origBadMsg.includes('at origin.badOrig') && origBadMsg.includes('Date'),
+        `origin input refuses Date at origin.badOrig: ${origBadMsg}`,
+      )
+
+      // Proxy that poses an own key as an accessor during Object.freeze leaves that data property writable; both
+      // kernels must refuse it naming the path and never cache it as verified-frozen
+      {
+        const target: Record<string, unknown> = { x: 1 }
+        let freezing = false
+        const accessorFreezeLiar = new Proxy(target, {
+          preventExtensions(t) {
+            freezing = true
+            return Reflect.preventExtensions(t)
+          },
+          getOwnPropertyDescriptor(t, k) {
+            if (freezing && k === 'x') {
+              freezing = false
+              return { get: () => 1, set: () => {}, enumerable: true, configurable: true }
+            }
+            return Reflect.getOwnPropertyDescriptor(t, k)
+          },
+        })
+        const beforeLiar = b.read('s')?.data['n']
+        const liarOut1 = b.event('s', carrying('SET', accessorFreezeLiar))
+        const liarMsg1 = only(liarOut1, 'defect').message
+        ok(
+          liarMsg1.includes('at event.value.x') && liarMsg1.includes('could not be frozen'),
+          `kernel refuses Object.freeze accessor-lie Proxy naming path: ${liarMsg1}`,
+        )
+        equal(b.read('s')?.data['n'], beforeLiar, 'accessor-lie Proxy event is not taken')
+        // Verify it was NOT cached as verifiedFrozen/alreadyFrozen: mutating target to a Date/cycle is still refused
+        target['x'] = new Date(0)
+        const liarOut2 = b.event('s', carrying('SET', accessorFreezeLiar))
+        const liarMsg2 = only(liarOut2, 'defect').message
+        ok(
+          liarMsg2.includes('at event.value.x') && liarMsg2.includes('Date'),
+          `uncached accessor-lie Proxy with mutated Date is refused on re-entry: ${liarMsg2}`,
+        )
+      }
+
+      // 5. Lying-prototype Proxy refused identically at every entry point (never leaks Map into state)
+      for (const [label, makeProxy] of [
+        ['always-lies prototype Proxy', makeLieProto],
+        ['lies-once prototype Proxy', makeLieProtoOnce],
+      ] as const) {
+        const prevN = b.read('s')?.data['n']
+        const evProxyOut = b.event('s', carrying('SET', makeProxy()))
+        ok(
+          only(evProxyOut, 'defect').message.includes('is not plain data'),
+          `${label}: event refused naming plain-data refusal`,
+        )
+        equal(b.read('s')?.data['n'], prevN, `${label}: event does not mutate state`)
+
+        makeBad = makeProxy
+        const chProxyOut = b.event('s', 'MAKE_BAD')
+        ok(only(chProxyOut, 'defect').message.includes('is not plain data'), `${label}: handler change refused`)
+        equal(b.read('s')?.data['n'], prevN, `${label}: handler change rolls back`)
+
+        const givenProxyOut = b.start(`lp-${label}`, state, { kept: makeProxy() })
+        ok(only(givenProxyOut, 'defect').message.includes('is not plain data'), `${label}: start given refused`)
+        equal(b.read(`lp-${label}`), undefined, `${label}: start given starts nothing`)
+
+        const askProxyOut = b.ask('s', 'ECHO', `lp-ask-${label}`, { askBadKey: makeProxy() })
+        ok(only(askProxyOut, 'defect').message.includes('is not plain data'), `${label}: ask args refused`)
+
+        const ansProxyOut = b.ask('s', 'BAD_DIRECT', `lp-ans-${label}`)
+        ok(only(ansProxyOut, 'defect').message.includes('is not plain data'), `${label}: answer refused`)
+
+        const originProxyOut = b.step({
+          kind: 'event',
+          to: 's',
+          event: { type: 'SIDE' },
+          origin: { bad: makeProxy() } as unknown as undefined,
+        })
+        ok(only(originProxyOut, 'defect').message.includes('is not plain data'), `${label}: origin refused`)
+
+        const progProxyOut = b.step({ kind: 'progress', work: runId, updates: [makeProxy()] })
+        ok(only(progProxyOut, 'defect').message.includes('is not plain data'), `${label}: progress refused`)
+
+        const raiseProxyOut = b.event('s', 'RAISE_BAD')
+        ok(only(raiseProxyOut, 'defect').message.includes('is not plain data'), `${label}: raise refused`)
+
+        const resWorkId = only(b.ask('s', 'TWO_PHASE_OK', `lp-wres-${label}`), 'launch').work
+        const wresOut = b.settle(resWorkId, { ok: true, value: makeProxy() })
+        ok(only(wresOut, 'defect').message.includes('is not plain data'), `${label}: work result refused`)
+
+        const errWorkId = only(b.ask('s', 'TWO_PHASE_OK', `lp-werr-${label}`), 'launch').work
+        const werrOut = b.settle(errWorkId, {
+          ok: false,
+          failure: { kind: 'failed', message: 'bad', error: makeProxy() },
+        })
+        ok(only(werrOut, 'defect').message.includes('is not plain data'), `${label}: work error refused`)
+      }
+
+      // 6. Work result holding non-plain value is refused with defect naming path and settled as failed (never left in flight)
+      const badWork = b.settle(runId, { ok: true, value: { got: new Map() } })
+      const workMsg = only(badWork, 'defect').message
+      ok(
+        workMsg.includes('at outcome.value.got') && workMsg.includes('Map'),
+        `work result refuses Map at outcome.value.got: ${workMsg}`,
+      )
+      equal((b.read('s')?.data['kept'] as { kind?: string })?.kind, 'failed', 'work settles as failed')
     },
   },
 
@@ -220,6 +1103,305 @@ export const data: readonly Case[] = [
       equal(of(b.event('s', 'MOVE'), 'defect').length, 1, 'a move to no state is refused')
       ok(Object.isFrozen(handed) && Object.isFrozen(handed.list), 'and what it was handed is frozen all the same')
       ok(Object.isFrozen(kernel.snapshot(b.config)), 'and a snapshot is frozen as each state in it is')
+    },
+  },
+
+  // holds: data.checked-once
+  {
+    name: 'a value is read for plainness once on entry, not re-read once frozen by the kernel, and a post-accept throwing Proxy rolls back the handler with a defect',
+    run: (kernel) => {
+      const counted = (target: Record<string, unknown>) => {
+        const counts = { getPrototypeOf: 0, ownKeys: 0, getOwnPropertyDescriptor: 0 }
+        const proxy = new Proxy(target, {
+          getPrototypeOf(t) {
+            counts.getPrototypeOf += 1
+            return Reflect.getPrototypeOf(t)
+          },
+          ownKeys(t) {
+            counts.ownKeys += 1
+            return Reflect.ownKeys(t)
+          },
+          getOwnPropertyDescriptor(t, k) {
+            counts.getOwnPropertyDescriptor += 1
+            return Reflect.getOwnPropertyDescriptor(t, k)
+          },
+        })
+        return { proxy, counts }
+      }
+      // Single-key plain object { a: 1 }:
+      // - Kernel freeze (Pass 1: proto 1, ownKeys 1, desc 1; Pass 2: proto 1 + Object.freeze internal ownKeys 1/desc 1 +
+      //   post-freeze proto 1 + ownKeys 1 + desc 1) -> exact { 3, 3, 3 }, identical in both reference and core.
+      // - contract.define() walks and freezes definition data once before any kernel runs -> { 4, 5, 5 }, and start adds 0.
+      const EXPECTED_DEFINE = { getPrototypeOf: 4, ownKeys: 5, getOwnPropertyDescriptor: 5 }
+      const EXPECTED_ONCE = { getPrototypeOf: 3, ownKeys: 3, getOwnPropertyDescriptor: 3 }
+
+      const cDefine = counted({ a: 1 })
+      const cGiven = counted({ a: 1 })
+      const cEvent = counted({ a: 1 })
+      const cAsk = counted({ a: 1 })
+      const cAskNested = counted({ a: 1 })
+      const cChange = counted({ a: 1 })
+      const cAnswer = counted({ a: 1 })
+      const cWorkOk = counted({ a: 1 })
+      const cWorkErr = counted({ a: 1 })
+      const cProgress = counted({ a: 1 })
+      const cRefusal = counted({ a: 1 })
+
+      const state = define({
+        data: { init: cDefine.proxy, g: given, kept: null, n: 0 },
+        on: {
+          KEEP: (event) => ({ data: { kept: valueOf(event), n: 1 } }),
+          CHANGE: () => ({ data: { kept: cChange.proxy, n: 2 } }),
+          READ_TRAP: (_event, { data }) => {
+            const v = (data['kept'] as { readonly x: number }).x
+            return { data: { n: v + 100 } }
+          },
+        },
+        answers: {
+          ECHO: (args) => answered((args as { readonly v: unknown }).v),
+          ECHO_WRAPPED: (args) => answered({ wrapped: (args as { readonly v: unknown }).v }),
+          FRESH_ANS: () => answered({ wrapped: cAnswer.proxy }),
+          REFUSE: (_args, { refuse }) => refuse('declined', 'no', { payload: cRefusal.proxy }),
+          WORK: {
+            work: () => 1,
+            done: (outcome) => answered({ wrapped: outcome.ok ? outcome.value : outcome.failure }),
+          },
+        },
+        run: {
+          work: () => 1,
+          progress: (u) => ({ data: { kept: u } }),
+          done: () => ({ data: { n: 3 } }),
+        },
+      })
+      equal(cDefine.counts, EXPECTED_DEFINE, 'define reads data once with exact trap counts')
+
+      const b = bench(kernel)
+      const started = b.start('s', state, { g: cGiven.proxy })
+      equal(of(started, 'defect'), [], 'start accepted counted given')
+      equal(cDefine.counts, EXPECTED_DEFINE, 'start does not re-read definition data')
+      equal(cGiven.counts, EXPECTED_ONCE, 'start reads given once with exact trap counts')
+      const runWork = only(started, 'launch').work
+
+      // Event -> change keeping the exact same value: zero additional trap calls on change or on a second event
+      const keepOut = b.event('s', carrying('KEEP', cEvent.proxy))
+      equal(of(keepOut, 'defect'), [], 'event + change keeping same value accepted')
+      equal(cEvent.counts, EXPECTED_ONCE, 'event + change keeping same frozen value reads traps only once')
+      const reenterOut = b.event('s', carrying('KEEP', cEvent.proxy))
+      equal(of(reenterOut, 'defect'), [], 're-entering already-frozen value in second event accepted')
+      equal(cEvent.counts, EXPECTED_ONCE, 're-entering already-frozen value calls zero traps')
+
+      // Shared acyclic DAG inside a single entry is walked once per node (`seen.has`), not once per incoming edge
+      const cShared = counted({ a: 1 })
+      const sharedOut = b.event('s', carrying('KEEP', { left: cShared.proxy, right: [cShared.proxy] }))
+      equal(of(sharedOut, 'defect'), [], 'shared acyclic DAG accepted')
+      equal(cShared.counts, EXPECTED_ONCE, 'shared acyclic node in one input is walked only once')
+      let deepDag: Record<string, unknown> = { leaf: 1 }
+      for (let i = 0; i < 30; i++) deepDag = { l: deepDag, r: deepDag }
+      equal(of(b.event('s', carrying('KEEP', deepDag)), 'defect'), [], '30-level diamond DAG accepted without blowup')
+
+      // Ask args -> answer returning the exact same value:
+      // - Top-level answer runs `isRefusal(told)` (`instanceof Error`) once on the top answer object, adding 1 prototype
+      //   check identically in both kernels and 0 ownKeys/getOwnPropertyDescriptor calls.
+      // - Wrapped inside an answer object, the already-frozen value incurs 0 additional calls on all 3 traps.
+      const echoOut = b.ask('s', 'ECHO', 'a1', { v: cAsk.proxy })
+      equal(of(echoOut, 'defect'), [], 'ask + top-level answer returning same value accepted')
+      equal(
+        cAsk.counts,
+        { getPrototypeOf: 4, ownKeys: 3, getOwnPropertyDescriptor: 3 },
+        'ask args + top-level answer returning same frozen value has exact identical trap counts in both kernels',
+      )
+      const echoWrappedOut = b.ask('s', 'ECHO_WRAPPED', 'a1w', { v: cAskNested.proxy })
+      equal(of(echoWrappedOut, 'defect'), [], 'ask + wrapped answer returning same value accepted')
+      equal(
+        cAskNested.counts,
+        EXPECTED_ONCE,
+        'ask args + wrapped answer returning same frozen value calls zero extra traps',
+      )
+
+      // Fresh change, answer, refusal, progress, work result, work error each read once
+      equal(of(b.event('s', 'CHANGE'), 'defect'), [], 'fresh change accepted')
+      equal(cChange.counts, EXPECTED_ONCE, 'fresh change reads traps once')
+
+      equal(of(b.ask('s', 'FRESH_ANS', 'a2'), 'defect'), [], 'fresh answer accepted')
+      equal(cAnswer.counts, EXPECTED_ONCE, 'fresh answer reads traps once')
+
+      equal(of(b.ask('s', 'REFUSE', 'a3'), 'defect'), [], 'refusal carrying counted payload accepted')
+      equal(cRefusal.counts, EXPECTED_ONCE, 'refusal payload reads traps once')
+
+      equal(
+        of(b.step({ kind: 'progress', work: runWork, updates: [cProgress.proxy] }), 'defect'),
+        [],
+        'progress carrying counted value accepted',
+      )
+      equal(cProgress.counts, EXPECTED_ONCE, 'progress update reads traps once')
+
+      const wOk = only(b.ask('s', 'WORK', 'a4'), 'launch').work
+      equal(of(b.settle(wOk, { ok: true, value: cWorkOk.proxy }), 'defect'), [], 'work result accepted')
+      equal(cWorkOk.counts, EXPECTED_ONCE, 'work result reads traps once')
+
+      const wErr = only(b.ask('s', 'WORK', 'a5'), 'launch').work
+      equal(
+        of(b.settle(wErr, { ok: false, failure: { kind: 'failed', message: 'm', error: cWorkErr.proxy } }), 'defect'),
+        [],
+        'work error accepted',
+      )
+      equal(cWorkErr.counts, EXPECTED_ONCE, 'work error reads traps once')
+
+      // Honest until accepted and frozen, then throws when a handler later reads it: rolled back with a defect
+      let armed = false
+      const delayedTrap = new Proxy(
+        { x: 7 },
+        {
+          get(t, k, r) {
+            if (armed && k === 'x') throw new Error('post-accept trap')
+            return Reflect.get(t, k, r)
+          },
+        },
+      )
+      equal(of(b.event('s', carrying('KEEP', delayedTrap)), 'defect'), [], 'accepted before armed')
+      armed = true
+      const readOut = b.event('s', 'READ_TRAP')
+      const defects = of(readOut, 'defect')
+      equal(defects.length, 1, 'post-accept throwing Proxy produces one defect when read by a handler')
+      ok(defects[0]?.message.includes('post-accept trap'), 'defect names the thrown error')
+      equal(b.read('s')?.data['n'], 1, 'handler was rolled back and kept prior state')
+    },
+  },
+
+  // holds: data.plain-values
+  {
+    name: 'a handler, prepare, or done that throws a revoked Proxy or throwing-getPrototypeOf Proxy is a defect and never throws out of step',
+    run: (kernel) => {
+      const makeRevoked = () => {
+        const { proxy, revoke } = Proxy.revocable({}, {})
+        revoke()
+        return proxy
+      }
+      const makeThrowingProto = () =>
+        new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('proto trap threw')
+            },
+          },
+        )
+      const makeHostile = (which: string) => (which === 'revoked' ? makeRevoked() : makeThrowingProto())
+
+      const state = define({
+        data: { n: 0 },
+        on: {
+          THROW: (event) => {
+            throw makeHostile(String(valueOf(event)))
+          },
+        },
+        answers: {
+          PREP_THROW: {
+            prepare: (args) => {
+              throw makeHostile(String(args))
+            },
+            work: () => 1,
+            done: () => answered(1),
+          },
+          DONE_THROW: {
+            prepare: (args) => prepared(args),
+            work: () => 1,
+            done: (_outcome, { args }) => {
+              throw makeHostile(String(args))
+            },
+          },
+          SETTLE_HOSTILE: { work: () => 1 },
+        },
+      })
+      const b = bench(kernel)
+      b.start('s', state)
+
+      for (const which of ['revoked', 'throwing-proto']) {
+        const evOut = b.event('s', carrying('THROW', which))
+        const evDefects = of(evOut, 'defect')
+        equal(evDefects.length, 1, `on handler throwing ${which} Proxy produces a defect without throwing`)
+        if (which === 'revoked') {
+          ok(
+            evDefects[0]?.message.includes('[unprintable]'),
+            `revoked Proxy throw formats via textOf [unprintable] fallback: ${evDefects[0]?.message}`,
+          )
+        }
+        equal(b.read('s')?.data['n'], 0, `on handler throwing ${which} Proxy leaves state unchanged`)
+
+        const prepOut = b.ask('s', 'PREP_THROW', `p-${which}`, which)
+        equal(of(prepOut, 'defect').length, 1, `prepare throwing ${which} Proxy produces a defect without throwing`)
+        const [prepOutcome] = answersTo(prepOut, `p-${which}`)
+        ok(
+          prepOutcome !== undefined && !prepOutcome.ok && prepOutcome.failure.kind === 'failed',
+          `prepare ${which} fails ask`,
+        )
+
+        const launchOut = b.ask('s', 'DONE_THROW', `d-${which}`, which)
+        const w = only(launchOut, 'launch').work
+        const doneOut = b.settle(w, { ok: true, value: 1 })
+        equal(of(doneOut, 'defect').length, 1, `done throwing ${which} Proxy produces a defect without throwing`)
+        const [doneOutcome] = answersTo(doneOut, `d-${which}`)
+        ok(
+          doneOutcome !== undefined && !doneOutcome.ok && doneOutcome.failure.kind === 'failed',
+          `done ${which} fails ask`,
+        )
+
+        // Settling live work with a hostile Proxy outcome fails the work/ask cleanly instead of leaving it in flight
+        const hostileWorkOut = b.ask('s', 'SETTLE_HOSTILE', `s-${which}`)
+        const hw = only(hostileWorkOut, 'launch').work
+        const settledOut = b.step({
+          kind: 'settled',
+          work: hw,
+          outcome: makeHostile(which) as unknown as { ok: true; value: unknown },
+        })
+        equal(
+          of(settledOut, 'defect').length,
+          1,
+          `settled with ${which} Proxy outcome produces one defect without throwing`,
+        )
+        ok(kernel.idle(b.config), `settled with ${which} Proxy outcome does not leave work in flight`)
+        const [settledAns] = answersTo(settledOut, `s-${which}`)
+        ok(
+          settledAns !== undefined && !settledAns.ok && settledAns.failure.kind === 'failed',
+          `settled with ${which} Proxy outcome fails the ask`,
+        )
+
+        // loads.args throwing a hostile Proxy produces a defect cleanly without throwing out of step
+        const loadState = define({
+          data: { n: 0 },
+          loads: {
+            l: {
+              args: () => {
+                throw makeHostile(which)
+              },
+              work: () => 1,
+              done: () => {},
+            },
+          },
+        })
+        const loadOut = b.start(`load-${which}`, loadState)
+        equal(
+          of(loadOut, 'defect').length,
+          1,
+          `loads.args throwing ${which} Proxy produces one defect without throwing out of step`,
+        )
+      }
+
+      // Throwing an Error with a non-string Symbol message never throws out of step
+      const symErrState = define({
+        data: { n: 0 },
+        on: {
+          BOOM: () => {
+            const err = new Error('x')
+            Object.defineProperty(err, 'message', { value: Symbol('boom'), configurable: true })
+            throw err
+          },
+        },
+      })
+      b.start('sym-err', symErrState)
+      const symErrOut = b.event('sym-err', 'BOOM')
+      equal(of(symErrOut, 'defect').length, 1, 'Error with Symbol message produces one defect without throwing')
+      equal(b.read('sym-err')?.data['n'], 0, 'Error with Symbol message leaves state unchanged')
     },
   },
 ]

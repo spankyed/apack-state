@@ -415,22 +415,38 @@ Settled in it, each a claim in [claims.md](claims.md):
   or not the change is made. Freezing has to come before anything reads the data, an `initial`, an `args`, a
   `setup`, and any of those may refuse the change, so a refused change that left its values unfrozen would need
   every value copied. This replaces "what it was handed stays unfrozen".
-- **What is plain, and what is opaque.** A kernel reads into and freezes plain objects and arrays, through every own
-  key, text or symbol, listed or not, and calls no getter. A plain value that reads a key through a getter, at any
-  depth, is not one value: a getter can answer differently each time, so freezing settles nothing. It is taken
-  nowhere. A definition holding one is not defined, a change holding one is refused, and an event, an ask or a start
-  holding one is a defect that runs no handler, the ask answered `failed`. Work that ended with one has still ended,
-  so it is settled as `failed` and never left in flight. An acquire or a release gives the kernel nothing but whether
-  it went well, so one that does not say it failed is taken to have gone well, whatever else it says or fails to say:
-  that is the reading that leaks nothing, since what may be held is then released when its state is left. What it
-  could not read is a defect. A value is read whole before any of it is frozen, so what is not taken is left as it
-  was. An input's own fields are read once each, through no getter; an input that reads one through a getter is a
-  defect and nothing else. A value can be made to say a key is a field once and read it through a getter after; once
-  frozen it cannot, so each key is looked at again as its value is frozen, and a getter found then is refused. That
-  value is left partly frozen, which only a value made to lie is. Any other value, a class instance, a `Map`, a date,
-  bytes, an error, is opaque: not frozen, not read, and its owner's to keep unchanged. A failure carries an error and
-  work gives bytes, so such values cannot be refused; a step is a function of its input for as long as they are left
-  alone.
+- **What is plain.** A kernel keeps only plain data with no cycles: primitives (`null`, `undefined`, booleans, numbers,
+  text, bigints, symbols), plain arrays (`Array.isArray` with `Array.prototype`), and plain objects (`Object.prototype`
+  or `Object.create(null)`). It reads into and freezes plain objects and arrays through every own key, text or symbol,
+  listed or not, and calls no getter. Any getter, non-plain object or function (such as a `Map`, `Set`, `Date`, bytes,
+  `Error`, `RegExp`, `Promise`, or class instance — including an `Array` subclass — from any realm), or cycle, at any
+  depth, is refused with a message naming its path. A plain value reached twice without holding itself is kept as the
+  same frozen object. A definition holding a getter, non-plain value, or cycle in its data is not defined; a change or
+  answer holding one is refused; an event, an ask, or a start holding one is a defect that runs no handler, with the
+  ask answered `failed`; and work that ended with one has still ended, so it is settled as `failed` and never left in
+  flight. The host normalises whatever work threw into plain data before handing it to the kernel: an `Error` becomes
+  `{ name, message, stack? }` with its `code` (text or number) and `cause` normalised the same way, an acyclic plain
+  value is cloned into fresh plain objects and arrays (so no lying Proxy enters the kernel), and anything else becomes
+  `{ name: 'Thrown', message }`. An acquire or a release gives the kernel
+  nothing but whether it went well, so one that does not say it failed is taken to have gone well, whatever else it
+  says or fails to say: that is the reading that leaks nothing, since what may be held is then released when its state
+  is left. What it could not read is a defect. A value is read whole before any of it is frozen, so what is not taken
+  is left as it was. An input's own fields are read once each, through no getter; an input that reads one through a
+  getter is a defect and nothing else. A value can be made to say a key is a field once and read it through a getter or
+  hide a non-plain child after; once frozen it cannot, so each key and prototype is looked at again as its value is
+  frozen, and a violation found then is refused. That value is left partly frozen, which only a value made to lie is. A
+  value is walked for plainness and frozen once when it first enters a kernel, and a value the kernel has already frozen
+  is skipped by that walk when it re-enters (with top-level structural checks such as `isRefusal` still running
+  identically in both kernels when returned at the top level of an answer); a Proxy that is honest until accepted and
+  frozen and throws later when a handler reads it is not caught at entry, and instead throws inside the handler, rolling
+  the handler back with a defect. At the door, the types refuse concrete non-plain kinds on string/number-keyed
+  properties up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array hops; deeper positions,
+  symbol-keyed properties, and unresolved type parameters are checked at run time). Under the required TypeScript 5.7+
+  and `lib: es2022` floor (also required by source use of `Object.hasOwn`), strict identity refuses `Error` and
+  built-ins with the exact `Error` shape (`TypeError`, `RangeError`, `EvalError`, `SyntaxError`, `ReferenceError`,
+  `URIError`, and mutable `{ name: string; message: string; stack?: string; cause?: unknown }`), while
+  `AggregateError`, `DOMException`, subclasses with extra fields, `Error & { ... }`, `Readonly<Error>`,
+  `Partial<Error>`, and `{ name; message; stack? }` records compile and are checked by prototype at run time.
 - **The fields of a change are the ones its data lists.** A field that is not enumerable is no field of it, with a
   move or without. Data that is no plain table, `null` included, is refused.
 - **What could be awaited** is an object or a function whose `then` is a function.
@@ -542,11 +558,11 @@ Settled in it, each a claim in [claims.md](claims.md):
   address, a root nor a peer fails the handler.
 - **The log says where each handler's input came from.** An entry names, by its place, the entry of the handler that
   raised, told or reported what it handled in the same step (`cause`). An event or an ask may be given an `origin`,
-  which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: a
-  plain object or array frozen through with the input, and any other value as it was given, never read. What
-  handles work's result or a timer's expiry says the step the work was launched or the timer set in (`since`). And a
-  step's log lists what the step sent and answered, in the order of its outputs, with no payload (`sent`). Progress
-  handed to an asker is no step, so no step's log lists it.
+  which the runtime sets to the tie of what arrived from another system, and the entry that takes it carries it: plain
+  data frozen through with the input (a non-plain or cyclic `origin` is refused with the input). What handles work's
+  result or a timer's expiry says the step the work was launched or the timer set in (`since`). And a step's log lists
+  what the step sent and answered, in the order of its outputs, with no payload (`sent`). Progress handed to an asker
+  is no step, so no step's log lists it.
 
 Reconciling, in the contract and the reference:
 
@@ -649,17 +665,13 @@ contract's definition back, having checked it. The shape says the fields of each
   in. A list further in than a field keeps the type it was declared with, as legacy's did, and is frozen when it
   runs. Wherever a value is handed on, as a change, an event, an ask, a view's args, an answer, progress or what a
   state is started with, the door takes what was read as it is, so nothing read needs a copy to be passed along.
-- **`Read` types as frozen only what a kernel freezes**, a plain object or an array. What a kernel leaves alone
-  keeps its own type: a `Map`, a `Set`, a `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, a promise and an `Error`,
-  which `door/read.ts` names (a map by the set, since the compiler takes a read-only map as a read-only set of its
-  entries), and two kinds told apart because a table of their fields is not assignable to them: a function, which a
-  table cannot call, and an instance of a class with private members. A field declared `unknown` or `any` is read as
-  declared: neither is taken to be an object, since one may hold `null`. Two cases the compiler cannot tell apart,
-  since its types are structural: an instance of a class whose members are all public has the type of a table of
-  them, so `Read` types its fields as frozen though the kernel leaves it alone, and it is still taken wherever the
-  class is; and a plain object whose type has every member of one of the kinds above, an `Error`'s `name` and
-  `message` for one, is typed as that kind and left writable in its type though the kernel freezes it. Legacy's
-  `Read` mapped every object, and lost a class's private members.
+- **What the kernel keeps is plain data, so `Read` types plain objects and arrays as frozen.** A `Map`, a `Set`, a
+  `WeakMap`, a `WeakSet`, a `Date`, a `RegExp`, bytes, a `Promise`, an `Error`, a function, an instance of a class,
+  and a cycle are refused at run time naming the path; the door's types refuse non-plain kinds where declared (and
+  `Error` only where declared as `Error`, since plain records may carry `name`, `message`, and `stack`). A field
+  declared `unknown` or `any` is read as declared: neither is taken to be an object, since one may hold `null`. An
+  instance of a class whose members are all public has the structural type of a table of them, so the compiler cannot
+  tell it from a plain object; the kernel refuses it at run time.
 - **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
   `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
   local, so none is called as a method of the table it was declared in. So is what a step gives as it runs: what
@@ -838,15 +850,14 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
 - **A change may be an edit of a draft**: `{ data: (draft) => { draft.runs[id].status = 'done' } }`, wherever a
   change goes and with a move into a state that needs nothing given. The door copies the plain objects and arrays of
   the data, through every own key, runs the edit, and gives the kernel the top-level fields that changed, each
-  sharing every part the edit did not touch with the value it had. What is not plain, a class instance, a map, a
-  date, is held as the very value. The copy and the comparison walk a list and never the stack. An edit that gives
-  something back, a promise included, or removes a field, fails its handler. In a move, what the edit made of a
-  field of a state the move leaves is gone with that state. A draft's fields are typed writable at every depth,
-  maps, sets and dates whole, so a list that was read, which is not, is not assigned into one; a change given as
-  fields takes it, as `Givable` says, so the two forms sit side by side. An object that was read is assigned, since
-  a read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the
-  handler, and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it
-  cannot write, and a load that asks is given the fields its `from` names, as every other load is.
+  sharing every part the edit did not touch with the value it had. The copy and the comparison walk a list and never
+  the stack. An edit that gives something back, a promise included, or removes a field, fails its handler. In a move,
+  what the edit made of a field of a state the move leaves is gone with that state. A draft's fields are typed
+  writable at every depth, so a list that was read, which is not, is not assigned into one; a change given as fields
+  takes it, as `Givable` says, so the two forms sit side by side. An object that was read is assigned, since a
+  read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the handler,
+  and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it cannot write,
+  and a load that asks is given the fields its `from` names, as every other load is.
 - **An `effect` is a hold**: one named `@apackdev/state/effect` on its state, which a definition may not declare
   itself. It runs after the step that enters the state, with the data the state was entered with, `raise`, which is
   the hold's `report`, `tell` and `report`, a signal of its own, and `onExit(fn)` and `defer(fn)`, which gives a way
@@ -1131,8 +1142,9 @@ and, when asked, a system told or asked that is not in the set and an event or a
 validators are built on it.
 
 It is a layer that sees none of the others: it imports Node and `typescript`, and reads the door only as the types a
-program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7, a peer
-dependency, since TypeScript 7 has none. It loads the one beside the files it reads, then the one the working
+program it is given was checked against. It needs the compiler API of a TypeScript from 5.7 up to 7 (with `lib` at
+least `es2022`, the package's compiler floor, matching `Object.hasOwn` in source and ES2022 `Error` in the door), a
+peer dependency, since TypeScript 7 has none. It loads the one beside the files it reads, then the one the working
 directory resolves, then its own, and passes over one with no compiler API; a program handed to it has to be one the
 TypeScript it loaded made.
 

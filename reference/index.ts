@@ -366,7 +366,29 @@ const must = <T>(value: T | undefined): T => {
   return value
 }
 
-const textOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const isRefused = (error: unknown): error is Refused => {
+  try {
+    return error instanceof Refused
+  } catch {
+    return false
+  }
+}
+
+const textOf = (error: unknown): string => {
+  try {
+    if (error instanceof Error) {
+      const message: unknown = error.message
+      if (typeof message === 'string') return message
+    }
+  } catch {
+    // Proxy prototype/message trap threw
+  }
+  try {
+    return String(error)
+  } catch {
+    return '[unprintable]'
+  }
+}
 
 const nextId = (w: Working): number => {
   w.cfg = { ...w.cfg, ids: w.cfg.ids + 1 }
@@ -642,10 +664,16 @@ const wrong = (
 
 // ---- Data ----
 
-/** Whether a value is a plain object or an array: what a kernel reads into and freezes. Anything else is opaque. */
+/**
+ * Whether an object is plain data: a plain object (`Object.prototype` or `Object.create(null)`) or a plain array
+ * (`Array.isArray` with `Array.prototype`). A null-prototype object is plain data; any class instance (including an
+ * `Array` subclass), built-in object (`Map`, `Set`, `Date`, `Error`, `RegExp`, `Promise`, typed arrays / buffers), or
+ * object from another realm is not.
+ */
 const plain = (value: object): boolean => {
+  if (ArrayBuffer.isView(value)) return false
   const proto: unknown = Object.getPrototypeOf(value)
-  return proto === null || proto === Object.prototype || Array.isArray(value)
+  return Array.isArray(value) ? proto === Array.prototype : proto === null || proto === Object.prototype
 }
 
 /** A table of declarations or fields: a plain object that is no array. */
@@ -655,27 +683,105 @@ const table = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** Whether a table has a field of its own that is listed: the only fields of a change or of what is given. */
 const lists = (fields: object, field: string): boolean => Object.prototype.propertyIsEnumerable.call(fields, field)
 
-/** Whether a value is walked into: a plain object or an array that this walk has not been into. */
-const walked = (value: unknown, seen: Set<object>): value is object =>
-  typeof value === 'object' && value !== null && !seen.has(value) && plain(value)
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+const kindOf = (value: object, proto: unknown): string => {
+  if (proto === Object.prototype || proto === null) {
+    if (ArrayBuffer.isView(value)) return 'ArrayBufferView'
+    if (Array.isArray(value)) return 'Array'
+  }
+  if (typeof proto === 'object' && proto !== null) {
+    try {
+      const ctor = Object.getOwnPropertyDescriptor(proto, 'constructor')
+      if (ctor !== undefined && 'value' in ctor && typeof ctor.value === 'function') {
+        const named = Object.getOwnPropertyDescriptor(ctor.value, 'name')
+        if (named !== undefined && 'value' in named && typeof named.value === 'string' && named.value.length > 0) {
+          return named.value
+        }
+      }
+    } catch {
+      return 'non-plain object'
+    }
+  }
+  return 'non-plain object'
+}
+
+const pathOf = (
+  open: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[],
+  root: string,
+): string => {
+  let out = root
+  for (let i = 0; i < open.length; i++) {
+    const frame = open[i] as { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }
+    const key = frame.keys[frame.next - 1] as PropertyKey
+    if (Array.isArray(frame.value) && typeof key === 'string' && /^\d+$/.test(key)) {
+      out += `[${key}]`
+    } else if (typeof key === 'string' && IDENT.test(key)) {
+      out += `.${key}`
+    } else if (typeof key === 'symbol') {
+      out += `[${String(key)}]`
+    } else {
+      out += `[${JSON.stringify(String(key))}]`
+    }
+  }
+  return out
+}
+
+const safePlain = (
+  value: object,
+  open: readonly { readonly value: object; readonly keys: readonly PropertyKey[]; readonly next: number }[] | undefined,
+  root: string,
+): void => {
+  let ok: boolean
+  let proto: unknown
+  try {
+    proto = Object.getPrototypeOf(value)
+    ok =
+      !ArrayBuffer.isView(value) &&
+      (Array.isArray(value) ? proto === Array.prototype : proto === null || proto === Object.prototype)
+  } catch {
+    const at = open !== undefined ? pathOf(open, root) : root
+    throw new Refused(`a value at ${at} is not plain data (non-plain object)`)
+  }
+  if (!ok) {
+    const at = open !== undefined ? pathOf(open, root) : root
+    throw new Refused(`a value at ${at} is not plain data (${kindOf(value, proto)})`)
+  }
+}
+
+const nothing = (): void => {}
+
+/**
+ * Plain objects and arrays this kernel has already checked and frozen: once frozen here, a value is plain, acyclic,
+ * and cannot gain a getter or another prototype, so it is not read again when it re-enters.
+ */
+const alreadyFrozen = new WeakSet<object>()
 
 /**
  * Walks a value's plain objects and arrays, each once, in the order a walk that went into each field as it met it
  * would: `enter` for an object as it is come to, then each of its fields in turn. Every own key is walked, whatever
- * it is and whether or not it is listed, and no getter is called to look: one is `Refused`. What is still to walk
- * is kept here and not on the stack, so how deep a value goes is no limit on it.
+ * it is and whether or not it is listed, and no getter is called to look: one is `Refused`. Any non-plain object,
+ * function, or cycle at any depth is `Refused`, naming its path. A shared acyclic value reached twice is walked once
+ * and kept. What this kernel has already frozen is skipped without reading its traps again. What is still to walk is
+ * kept here and not on the stack, so how deep a value goes is no limit on it.
  */
-const walk = (value: unknown, enter: (value: object) => void): void => {
-  const seen = new Set<object>()
-  if (!walked(value, seen)) return
-  seen.add(value)
+const walk = (value: unknown, enter: (value: object) => void, root: string, kept?: object[]): void => {
+  if (typeof value === 'function') throw new Refused(`a value at ${root} is not plain data (function)`)
+  if (typeof value !== 'object' || value === null || alreadyFrozen.has(value)) return
+  safePlain(value, undefined, root)
+  const seen = new Set<object>([value])
+  const onStack = new Set<object>([value])
   enter(value)
+  // Re-check prototype after freezing so a Proxy over a non-plain target that lied before freeze is refused
+  if (enter !== nothing) safePlain(value, undefined, root)
+  kept?.push(value)
   const todo: { readonly value: object; readonly keys: readonly PropertyKey[]; next: number }[] = [
     { value, keys: Reflect.ownKeys(value), next: 0 },
   ]
   for (let top = todo.at(-1); top !== undefined; top = todo.at(-1)) {
     if (top.next === top.keys.length) {
       todo.pop()
+      onStack.delete(top.value)
       continue
     }
     const key = top.keys[top.next] as PropertyKey
@@ -683,27 +789,43 @@ const walk = (value: unknown, enter: (value: object) => void): void => {
     const held = Object.getOwnPropertyDescriptor(top.value, key)
     if (held === undefined) continue
     // A getter may answer differently each time it is read, which freezing does not end
-    if (!('value' in held)) throw new Refused(`a value reads ${String(key)} through a getter, so it is not one value`)
+    if (!('value' in held))
+      throw new Refused(
+        `a value at ${pathOf(todo, root)} reads ${String(key)} through a getter, so it is not one value`,
+      )
+    // A Proxy that posed an own key as an accessor during Object.freeze leaves that data property writable
+    if (enter !== nothing && held.writable)
+      throw new Refused(`a value at ${pathOf(todo, root)} could not be frozen, so it is not one value`)
     const under: unknown = held.value
-    if (!walked(under, seen)) continue
+    if (typeof under === 'function') throw new Refused(`a value at ${pathOf(todo, root)} is not plain data (function)`)
+    if (typeof under !== 'object' || under === null || alreadyFrozen.has(under)) continue
+    if (onStack.has(under)) throw new Refused(`a value at ${pathOf(todo, root)} holds itself, so it is not plain data`)
+    if (seen.has(under)) continue
+    safePlain(under, todo, root)
     seen.add(under)
+    onStack.add(under)
     enter(under)
+    if (enter !== nothing) safePlain(under, todo, root)
+    kept?.push(under)
     todo.push({ value: under, keys: Reflect.ownKeys(under), next: 0 })
   }
 }
 
-/** Throws `Refused` for a getter anywhere in a value's plain objects and arrays, having changed nothing. */
-const single = (value: unknown): void => walk(value, () => {})
+/** Throws `Refused` for a getter, non-plain value, or cycle anywhere in a value, having changed nothing. */
+const single = (value: unknown, root: string): void => walk(value, nothing, root)
 
 /**
- * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not one value and
- * leaves it as it was. One that is frozen already is walked all the same, since what is frozen at its top may
- * hold what is not.
+ * Freezes a value through its plain objects and arrays, or throws `Refused` for one that is not plain data, reads a
+ * key through a getter, or holds itself in a cycle, leaving it as it was. A value frozen from outside is still walked
+ * through, since what is frozen at its top may hold what is not; a value already frozen by this kernel is not walked
+ * again.
  */
-const freeze = (value: unknown): void => {
-  single(value)
-  // Once it is frozen a value cannot say of a key what is not so, so one that hid a getter until now is found
-  walk(value, Object.freeze)
+const freeze = (value: unknown, root: string): void => {
+  single(value, root)
+  // Once it is frozen a value cannot say of a key or prototype what is not so, so a liar is found here
+  const kept: object[] = []
+  walk(value, Object.freeze, root, kept)
+  for (const item of kept) alreadyFrozen.add(item)
 }
 
 /**
@@ -711,7 +833,7 @@ const freeze = (value: unknown): void => {
  * holds text. It is looked at once frozen, when it can no longer say of its type what is not so.
  */
 const eventOf = (value: unknown): AnyEvent => {
-  freeze(value)
+  freeze(value, 'event')
   if (!table(value) || typeof value['type'] !== 'string')
     throw new Refused('it is not an event, which is a table whose type is text')
   return value as unknown as AnyEvent
@@ -1124,7 +1246,6 @@ const place = (
   if (held !== undefined)
     throw new Refused(`${held.where} is left only by its write's done, and its write has not settled`)
 
-  for (const field of Object.keys(data)) freeze(data[field])
   for (const state of defsOn(r.def, r.path).slice(keep + 1)) for (const field of fieldsOf(state)) touched.add(field)
 
   const entered = r.entered.slice(0, keep + 1)
@@ -1155,7 +1276,6 @@ const place = (
       declared.add(field)
       const value = lists(give, field) ? give[field] : must(decl(def, 'data'))[field]
       if (value === given) throw new Refused(`${whereOf(r.ref, into)} is entered without its field ${field}`)
-      freeze(value)
       fields[field] = value
     }
     w.changes.push({ ref: r.ref, fields: fieldsOf(def), moved: true })
@@ -1227,7 +1347,7 @@ const changeOf = (next: Next | void): Taken | undefined => {
   const give: unknown = next.data === undefined ? {} : next.data
   if (!table(give)) throw new Refused('the data of a change is its fields')
   // What a handler returns is the kernel's from here, whether or not the change is made
-  freeze(give)
+  freeze(give, 'data')
   return { at: next.at, give: give as Data }
 }
 
@@ -1253,7 +1373,6 @@ const make = (w: Working, ref: string, { at, give }: Taken): void => {
       if (value === given) throw new Refused(`the field ${field} is set to the mark for a field that must be given`)
       data[field] = value
     }
-    for (const field of fields) freeze(data[field])
     setRunning(w, { ...r, data: Object.freeze(data) }, ref)
     w.changes.push({ ref, fields, moved: false })
     return
@@ -1410,7 +1529,7 @@ const dispatch = (w: Working, from: number): void => {
       const { args } = declared
       const given = args === undefined ? calling.input : args(calling.input, visible(r, depth), key)
       if (thenable(given)) throw new Error(`the args of ${name} is synchronous, and gives what could be awaited`)
-      freeze(given)
+      freeze(given, 'args')
       if (held) {
         takeBack(w, flying)
         w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => !waiting.includes(one)) }
@@ -1605,7 +1724,7 @@ function within<T>(
       const { call, entry } = callAt(name)
       keyed(`the call ${name}`, call.kind === 'each', key, false)
       // What it is called with is the kernel's from here, as what a handler returns is
-      freeze(input)
+      freeze(input, 'input')
       w.calling.push({ kind: 'call', ref, entry, name, input, key })
     }),
     cancel: held((name, key) => {
@@ -1788,7 +1907,7 @@ const run = (
     w.reloads.length = saved.reloads
     w.handled.length = saved.handled
     w.calling.length = saved.calling
-    const refused = error instanceof Refused || isRefusal(error)
+    const refused = isRefused(error) || isRefusal(error)
     w.handled.push({ ...record, outcome: refused ? 'refused' : 'threw' })
     if (failed !== undefined) failed(error)
     else reportFailure(w, record, error)
@@ -1800,21 +1919,37 @@ const run = (
 }
 
 const reportFailure = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): void => {
-  const how = error instanceof Refused ? 'returned a change that was refused' : 'threw'
+  const refused = isRefused(error)
+  const how = refused ? 'returned a change that was refused' : 'threw'
   defect(
     w,
     `${record.ref}: the handler of ${record.kind} ${record.name} ${how}, and nothing it did was kept: ${textOf(error)}`,
     {
       ref: record.ref,
       inStep: true,
-      ...(error instanceof Refused ? {} : { error }),
+      ...(refused ? {} : { error }),
     },
   )
 }
 
+/** Freezes a refusal's data, kind, and message and assembles its failure outcome. */
+const refusalOutcome = (r: Refusal): Outcome => {
+  const { data, kind, message } = r
+  freeze(data, 'refusal')
+  freeze(kind, 'refusal.kind')
+  freeze(message, 'refusal.message')
+  return { ok: false, failure: { ...data, kind, message } }
+}
+
 /** What an ask ends with when its handler failed: the refusal it threw, or `failed` and a defect. */
 const failedAsk = (w: Working, record: Omit<Handled, 'outcome'>, error: unknown): Outcome => {
-  if (isRefusal(error)) return { ok: false, failure: { ...error.data, kind: error.kind, message: error.message } }
+  if (isRefusal(error)) {
+    try {
+      return refusalOutcome(error)
+    } catch (refused) {
+      error = refused
+    }
+  }
   reportFailure(w, record, error)
   return failure('failed', `${record.name} failed, and nothing it did was kept: ${textOf(error)}`)
 }
@@ -1883,17 +2018,22 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
+    if (isRefusal(told)) {
+      const outcome = refusalOutcome(told)
+      apply(w, ref, value.next)
+      return outcome
+    }
+    if (!isAwaits(told)) freeze(told, 'answer')
     apply(w, ref, value.next)
     if (isAwaits(told)) {
       if (!current(w, ref).entered.includes(asked.entry))
         throw new Refused(`the change beside what the answer to ${asked.name} awaits left the state that answers it`)
       return void launchAnswer(w, ref, asked, told.work, told.input, told)
     }
-    return isRefusal(told)
-      ? { ok: false, failure: { ...told.data, kind: told.kind, message: told.message } }
-      : { ok: true, value: told }
+    return { ok: true, value: told }
   }
   if (thenable(value)) throw new Refused('a handler is synchronous')
+  freeze(value, 'answer')
   return { ok: true, value }
 }
 
@@ -2008,11 +2148,15 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
           }
           if (isPrepared(made)) {
             if (thenable(made.input)) throw new Refused('a handler is synchronous, and so is what it prepares')
+            freeze(made.input, 'prepared')
             apply(w, r.ref, made.next)
             input = made.input
           } else if (thenable(made)) {
             throw new Refused('a handler is synchronous')
-          } else input = made
+          } else {
+            freeze(made, 'prepared')
+            input = made
+          }
           if (!current(w, r.ref).entered.includes(entry)) {
             throw new Refused(`the prepare of ${item.name} left the state that answers it`)
           }
@@ -2522,7 +2666,7 @@ const askFor = (d: Decl, declared: Declared, data: Data, key: string | undefined
   if (!none && (args === undefined || args === null || args === false)) return undefined
   if (thenable(args)) throw new Error('its args is synchronous, and gives what could be awaited')
   if (d.kind === 'starts' && !table(args)) throw new Error('its args gives what is not the fields of a state')
-  freeze(args)
+  freeze(args, 'args')
   return { key, args }
 }
 
@@ -2531,7 +2675,7 @@ const unasked = (w: Working, d: Decl, where: string, error: unknown): void =>
   defect(
     w,
     `${where} ${d.kind} ${d.name}: it could not be asked what it wants, so it goes on as it was: ${textOf(error)}`,
-    { ref: d.ref, inStep: true, ...(error instanceof Refused ? {} : { error }) },
+    { ref: d.ref, inStep: true, ...(isRefused(error) ? {} : { error }) },
   )
 
 /**
@@ -3034,13 +3178,17 @@ const SAYS: Readonly<Record<string, Readonly<Record<string, (value: unknown) => 
  */
 const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled; wrong?: string } => {
   const read = (field: string): unknown => {
-    const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, field) : undefined
-    return held !== undefined && 'value' in held ? held.value : undefined
+    try {
+      const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, field) : undefined
+      return held !== undefined && 'value' in held ? held.value : undefined
+    } catch {
+      return undefined
+    }
   }
   let wrong: string | undefined
   try {
     // Frozen here, so that what hides a getter from one look is found now, while how it ended can still be said
-    freeze(outcome)
+    freeze(outcome, 'outcome')
   } catch (error) {
     wrong = textOf(error)
   }
@@ -3141,11 +3289,11 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
   try {
     if (input.kind === 'event' || input.kind === 'reported') eventOf(input.event)
-    if (input.kind === 'event' || input.kind === 'ask') freeze(input.origin)
-    if (input.kind === 'ask') freeze(input.args)
-    if (input.kind === 'start') freeze(input.given)
-    if (input.kind === 'progress') freeze(input.updates)
-    if (input.kind === 'view') freeze(input.rows)
+    if (input.kind === 'event' || input.kind === 'ask') freeze(input.origin, 'origin')
+    if (input.kind === 'ask') freeze(input.args, 'args')
+    if (input.kind === 'start') freeze(input.given, 'given')
+    if (input.kind === 'progress') freeze(input.updates, 'progress')
+    if (input.kind === 'view') freeze(input.rows, 'rows')
   } catch (error) {
     // An input that is not one value is not taken: no handler sees it
     const why = textOf(error)

@@ -135,8 +135,9 @@ Each is in `docs/design.md` with its reason. The ones most worth a second look:
 
 - What a handler returns as data is frozen whether or not the change is made. This replaced a claim that a refused
   change leaves its values unfrozen, which cannot hold without copying every value.
-- Values that are not plain objects or arrays are opaque to a kernel: not frozen, not read. A plain value that
-  reads a key through a getter is taken nowhere.
+- A kernel keeps only plain data with no cycles: primitives, plain arrays, and plain objects (including
+  `Object.create(null)`). Any getter, non-plain object (`Map`, `Set`, `Date`, bytes, `Error`, `RegExp`, `Promise`,
+  function, class instance), or cycle is refused at any depth, naming the path.
 - What is no input is a defect, and `step` does not throw for it. Work that does not say how it ended failed; an
   acquire or a release that does not say it failed is taken to have gone well, so what may be held is released.
 - A handler that raises or tells what is no event has failed.

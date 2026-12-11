@@ -199,13 +199,25 @@ export const handlers: readonly Case[] = [
     run: (kernel) => {
       const ran: string[] = []
       const carried = (event: AnyEvent): Next => (event as AnyEvent & { value: Next }).value
+      const wrong: Record<string, unknown> = {
+        text: 'b',
+        'a list': [{ at: 'b' }],
+        'a promise': Promise.resolve({ at: 'b' }),
+        'a key that is neither at nor data': { at: 'b', to: 'b' },
+        'a path that is not text': { at: 7 },
+        'data that is a list': { data: [] },
+        'data that is text': { data: '' },
+        'a field no state on the path declares': { data: { nowhere: 1 } },
+        'a field no state on the new path declares': { at: 'b', data: { nowhere: 1 } },
+      }
       const state = define({
         data: { n: 0 },
         initial: 'a',
         on: {
           RETURN: (event, { raise }) => {
             raise({ type: 'SAID' })
-            return carried(event)
+            const what = (event as AnyEvent & { what?: string }).what
+            return (what !== undefined ? wrong[what] : carried(event)) as Next
           },
           SAID: () => void ran.push('SAID'),
         },
@@ -222,21 +234,10 @@ export const handlers: readonly Case[] = [
         },
         states: { a: {}, b: {} },
       })
-      const wrong: Record<string, unknown> = {
-        text: 'b',
-        'a list': [{ at: 'b' }],
-        'a promise': Promise.resolve({ at: 'b' }),
-        'a key that is neither at nor data': { at: 'b', to: 'b' },
-        'a path that is not text': { at: 7 },
-        'data that is a list': { data: [] },
-        'data that is text': { data: '' },
-        'a field no state on the path declares': { data: { nowhere: 1 } },
-        'a field no state on the new path declares': { at: 'b', data: { nowhere: 1 } },
-      }
       const b = bench(kernel)
       b.start('s', state)
-      for (const [what, value] of Object.entries(wrong)) {
-        const out = b.event('s', Object.assign({ type: 'RETURN' }, { value }))
+      for (const what of Object.keys(wrong)) {
+        const out = b.event('s', Object.assign({ type: 'RETURN' }, { what }))
         equal(
           logOf(out)?.handled,
           [{ ref: 's', kind: 'event', name: 'RETURN', outcome: 'refused' }],

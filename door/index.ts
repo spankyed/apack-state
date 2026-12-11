@@ -38,6 +38,7 @@ import {
   type Nameable,
   type Unwritten,
 } from './from.ts'
+import type { PlainDeclared } from './plain.ts'
 import type { Givable, Read } from './read.ts'
 import type { Refused, Unshadowed } from './shadow.ts'
 
@@ -2598,6 +2599,7 @@ export const state =
       OnlyStarts<D, S> &
       OnlyAnswers<D, A> &
       Unshadowed<S> &
+      PlainDeclared<S, E, A, I> &
       ArgsDeclared<S, A, never, D> &
       EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, never, DefinedStarts<D>>> =>
@@ -2823,7 +2825,13 @@ export const stateIn =
   ) =>
   <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
   <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
-    def: D & OnlyStarts<D, S> & OnlyAnswers<D, A> & Unshadowed<S> & ArgsDeclared<S, A, N, D> & EnteredUndoesNothing<D>,
+    def: D &
+      OnlyStarts<D, S> &
+      OnlyAnswers<D, A> &
+      Unshadowed<S> &
+      PlainDeclared<S, E, A, I> &
+      ArgsDeclared<S, A, N, D> &
+      EnteredUndoesNothing<D>,
   ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>> => {
     const [given] = options
     const made = forms(plain(def as Table))
