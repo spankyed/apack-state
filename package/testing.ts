@@ -415,6 +415,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     promise: Promise<T>,
     sync: ((this: void) => void | Promise<void>) | undefined,
   ): Promise<T> => {
+    void promise.catch(() => {})
     if (sync !== undefined) await sync()
     return await promise
   }
@@ -640,6 +641,8 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         )
         const p1 = sys.send(h, { type: 'PUT' })
         const p2 = sys.send(h, { type: 'PUT' })
+        void p1.catch(() => {})
+        void p2.catch(() => {})
         if (sync !== undefined) await sync()
         await Promise.all([p1, p2])
         assertThat(violations.length === 0, violations.join('; '))
@@ -718,6 +721,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       const peersBeforeCrash = peerKeys.slice()
       const shownBeforeCrash = sys.read(h)?.data.last
       const answeredBeforeCrash = a2Answered
+      const defectsBeforeCrash = defects.slice()
       const crashedAt = await crash()
       sys.close()
 
@@ -765,7 +769,10 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         peersBeforeCrash.length <= expected.length && peersBeforeCrash.every((k, i) => k === expected[i]),
         `outputs before crash [${peersBeforeCrash.join(', ')}] are not a prefix of [${expected.join(', ')}]`,
       )
-      assertThat(defects.length === 0, `unexpected defects: ${defects.map((d) => d.message).join('; ')}`)
+      assertThat(
+        defectsBeforeCrash.length === 0,
+        `unexpected defects: ${defectsBeforeCrash.map((d) => d.message).join('; ')}`,
+      )
       return 'passed'
     } finally {
       sys.close()

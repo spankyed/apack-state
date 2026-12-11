@@ -586,3 +586,84 @@ test('checkStore Case 6 fails immediately instead of deadlocking when a broken w
     /handler 1 row h1 survived mid-step crash|system closed after crash between handlers/,
   )
 })
+
+test('checkStore rejects cleanly with no unhandled rejection when sync is async and a step aborts', async () => {
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          let dirty = false
+          return {
+            store: {
+              watermark: true,
+              step: (run) => {
+                run((fn) => fn())
+                if (dirty) {
+                  dirty = false
+                  return { kind: 'aborted', why: new Error('put aborted') }
+                }
+                return { kind: 'committed', commit: 0 }
+              },
+              committed: () => 0,
+              durable: () => 0,
+              watch: () => () => {},
+            },
+            put: () => {
+              dirty = true
+            },
+            get: () => undefined,
+            sync: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 10))
+            },
+          }
+        },
+      }),
+    /aborted: put aborted/,
+  )
+})
+
+test('checkStore Case 5 passes when crash() poisons the pre-crash Store handle and serves get() from recovery', async () => {
+  const results = await checkStore({
+    create: () => {
+      const { schedule } = manualSchedule()
+      const s = sim(schedule, { watermark: true })
+      let dead = false
+      let recovered = new Map()
+      return {
+        store: {
+          watermark: true,
+          step: (run) => {
+            if (dead) throw new Error('db closed after crash')
+            return s.store.step(run)
+          },
+          committed: () => {
+            if (dead) throw new Error('db closed after crash')
+            return s.store.committed()
+          },
+          durable: () => {
+            if (dead) throw new Error('db closed after crash')
+            return s.store.durable()
+          },
+          watch: (t) => s.store.watch(t),
+        },
+        put: (k, v) => {
+          if (dead) throw new Error('db closed after crash')
+          s.store.put(k, v)
+        },
+        get: (k) => (dead ? recovered.get(k) : s.store.get(k)),
+        sync: () => s.store.sync(),
+        crash: () => {
+          const rec = s.store.crash()
+          recovered = new Map(rec.rows)
+          dead = true
+          return rec.durable
+        },
+      }
+    },
+  })
+  equal(
+    results.find((r) => r.name.startsWith('crash between commit and sync'))?.status,
+    'passed',
+    'poisoned pre-crash Store handle passes Case 5',
+  )
+})
