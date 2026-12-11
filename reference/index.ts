@@ -813,7 +813,6 @@ const single = (value: unknown, root?: string): void => walk(value, nothing, roo
  * again.
  */
 const freeze = (value: unknown, root?: string): void => {
-  if (typeof value === 'object' && value !== null && alreadyFrozen.has(value)) return
   single(value, root)
   // Once it is frozen a value cannot say of a key or prototype what is not so, so a liar is found here
   const kept: object[] = []

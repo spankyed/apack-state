@@ -151,6 +151,26 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
         equal(f.error, { a: 1 })
       },
     ],
+    [
+      'Proxy with cyclic prototype chain (lying on first getPrototypeOf)',
+      () => {
+        let calls = 0
+        const p = new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              calls += 1
+              return calls === 1 ? Object.prototype : p
+            },
+          },
+        )
+        throw p
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(f.error.name, 'Thrown')
+      },
+    ],
   ]
   for (const [label, fn, check] of cases) {
     thrower = fn

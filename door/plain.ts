@@ -89,12 +89,12 @@ export type NonPlain<T, Seen = never, Depth extends readonly unknown[] = []> = u
     : never
 
 type BadShapeData<S> =
-  | (S extends { readonly data: infer D } ? NonPlain<D> : never)
-  | (S extends { readonly given: infer G } ? NonPlain<G> : never)
+  | (S extends { readonly data: infer D } ? Definite<NonPlain<D>> : never)
+  | (S extends { readonly given: infer G } ? Definite<NonPlain<G>> : never)
 
 type BadShapeOther<S> =
-  | (S extends { readonly reports: infer R } ? NonPlain<R> : never)
-  | (S extends { readonly progress: infer P } ? NonPlain<P> : never)
+  | (S extends { readonly reports: infer R } ? Definite<NonPlain<R>> : never)
+  | (S extends { readonly progress: infer P } ? Definite<NonPlain<P>> : never)
 
 type RefusalData<Bad> = HeldPlain<
   Bad,
@@ -112,10 +112,10 @@ type PlainStates<S> = RefusalData<BadShapeData<S>> &
     : unknown)
 
 type BadAsk<Q> =
-  | (Q extends { readonly args: infer G } ? NonPlain<G> : never)
-  | (Q extends { readonly answer: infer R } ? NonPlain<R> : never)
-  | (Q extends { readonly progress: infer P } ? NonPlain<P> : never)
-  | (Q extends { readonly refuses: infer F } ? (F extends string ? never : NonPlain<F>) : never)
+  | (Q extends { readonly args: infer G } ? Definite<NonPlain<G>> : never)
+  | (Q extends { readonly answer: infer R } ? Definite<NonPlain<R>> : never)
+  | (Q extends { readonly progress: infer P } ? Definite<NonPlain<P>> : never)
+  | (Q extends { readonly refuses: infer F } ? (F extends string ? never : Definite<NonPlain<F>>) : never)
 
 type BadAsks<A> = { [K in keyof A]-?: BadAsk<A[K]> }[keyof A]
 

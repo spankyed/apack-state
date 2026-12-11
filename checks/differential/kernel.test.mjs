@@ -1804,18 +1804,15 @@ const sequence = (seed, seen) => {
       const onOrigin = rng.chance(0.25)
       drawnCounts.lieDesc += 1
       lies = () => spoil(copy(drawn), top, liar(), onOrigin)
-      input = lies()
     } else if (odd < 0.02) {
       const onOrigin = rng.chance(0.25)
       const makeLieProto = rng.chance(0.5) ? lieProto : lieProtoOnce
       drawnCounts.lieProto += 1
       lies = () => spoil(copy(drawn), top, makeLieProto(), onOrigin)
-      input = lies()
     } else if (odd < 0.024) {
       const onOrigin = rng.chance(0.25)
       drawnCounts.lieOwnKeys += 1
       lies = () => spoil(copy(drawn), top, lieOwnKeysOnce(), onOrigin)
-      input = lies()
     } else if (odd < 0.036) {
       const makeNonPlain = drawNonPlainFactory(rng)
       const onOrigin = rng.chance(0.25)
@@ -1829,7 +1826,8 @@ const sequence = (seed, seen) => {
     // holds: step.input-frozen
     // One copy for each kernel and one for a step taken again, all made before either kernel freezes its own
     const [forOurs, forTheirs, forAgain] = [0, 1, 2].map(() => lies?.() ?? fresh?.() ?? copy(input))
-    const where = `seed ${seed}, input ${index}: ${show(forOurs)}`
+    // Format from `drawn` when `lies`/`fresh` is active so no Proxy trap or getter on `forOurs` is touched before `step`.
+    const where = `seed ${seed}, input ${index}: ${show(lies === undefined && fresh === undefined ? input : drawn)}`
     const [ours, theirs] = [
       [sides[1], forOurs],
       [sides[0], forTheirs],

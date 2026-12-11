@@ -458,6 +458,23 @@ export const genericStateFactories = [
   <T>() =>
     // @ts-expect-error concrete nested Date sibling beside generic T is refused
     state<{ data: { w: { x: T; d: Date } | null } }>()({ data: { w: null } }),
+  <T>() =>
+    // @ts-expect-error concrete Date in given beside generic T in data is refused
+    state<{ data: { cur: T | null }; given: { when: Date | null } }>()({ data: { cur: null, when: given } }),
+  <T>() =>
+    // @ts-expect-error concrete Date in reports beside generic T in progress is refused
+    state<{ reports: { type: 'R'; when: Date }; progress: T }>()({}),
+  <T>() =>
+    // @ts-expect-error concrete Date in ask answer beside generic T in ask args is refused
+    state<{}, never, { FETCH: { args: T; answer: Date } }>()({ answers: { FETCH: () => new Date() } }),
+  <T>() =>
+    // @ts-expect-error concrete Date in ask B beside generic T in ask A is refused
+    state<{}, never, { A: { args: T; answer: number }; B: { args: Date; answer: number } }>()({
+      answers: { A: () => 1, B: () => 2 },
+    }),
+  <T>() =>
+    // @ts-expect-error concrete Date in event arm beside generic T in sibling event arm is refused
+    state<{}, { type: 'A'; x: T } | { type: 'B'; when: Date }>()({}),
 ]
 
 // What is declared `unknown` or `any` is read as it was declared: neither is taken to be an object

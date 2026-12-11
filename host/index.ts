@@ -333,13 +333,13 @@ const clonePlainAcyclic = (value: unknown): { readonly ok: true; readonly value:
   }
 }
 
-/** Realm-independent check for an `Error` or `Error` subclass, without invoking getters or throwing on proxies. */
+/** Realm-independent check for an `Error` or `Error` subclass, without invoking getters, throwing, or looping on proxies. */
 const isErrorLike = (value: unknown): value is Error => {
   if (typeof value !== 'object' || value === null) return false
   try {
-    if (value instanceof Error) return true
     let proto: unknown = Object.getPrototypeOf(value)
-    while (typeof proto === 'object' && proto !== null) {
+    for (let depth = 0; typeof proto === 'object' && proto !== null && depth < 64; depth++) {
+      if (proto === Error.prototype) return true
       const name = Object.getOwnPropertyDescriptor(proto, 'name')
       const message = Object.getOwnPropertyDescriptor(proto, 'message')
       if (

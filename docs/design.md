@@ -435,9 +435,11 @@ Settled in it, each a claim in [claims.md](claims.md):
   getter is a defect and nothing else. A value can be made to say a key is a field once and read it through a getter or
   hide a non-plain child after; once frozen it cannot, so each key and prototype is looked at again as its value is
   frozen, and a violation found then is refused. That value is left partly frozen, which only a value made to lie is. A
-  value is read for plainness once when it first enters a kernel, and a value the kernel has already frozen is not read
-  again when it re-enters; a Proxy that is honest until accepted and frozen and throws later when a handler reads it is
-  not caught at entry, and instead throws inside the handler, rolling the handler back with a defect. At the door, the
+  value is walked for plainness and frozen once when it first enters a kernel, and a value the kernel has already frozen
+  is skipped by that walk when it re-enters (with top-level structural checks such as `isRefusal` still running
+  identically in both kernels when returned at the top level of an answer); a Proxy that is honest until accepted and
+  frozen and throws later when a handler reads it is not caught at entry, and instead throws inside the handler, rolling
+  the handler back with a defect. At the door, the
   types refuse concrete non-plain kinds up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array
   hops; deeper positions and unresolved type parameters are checked at run time). Under the required TypeScript 5.7+
   and `lib: es2022` floor (also required by source use of `Object.hasOwn`), strict identity refuses `Error` and

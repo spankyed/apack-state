@@ -3490,6 +3490,51 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
         equal(failure.error, { a: 1 })
       },
     ],
+    [
+      'thrown Proxy with cyclic prototype chain (lying on first getPrototypeOf) is normalised as Thrown without hanging',
+      () => {
+        let calls = 0
+        const p = new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              calls += 1
+              return calls === 1 ? Object.prototype : p
+            },
+          },
+        )
+        throw p
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+    [
+      'thrown Proxy with direct self-prototype cycle is normalised as Thrown without hanging',
+      () => {
+        const p = new Proxy({}, { getPrototypeOf: () => p })
+        throw p
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
+    [
+      'thrown Proxy fabricating an unbounded prototype chain is normalised as Thrown without hanging',
+      () => {
+        const chain = () => new Proxy({}, { getPrototypeOf: () => chain() })
+        throw chain()
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.error.name, 'Thrown')
+        ok(typeof failure.error.message === 'string' && failure.error.message.length > 0)
+      },
+    ],
   ]
 
   const unhandled = []

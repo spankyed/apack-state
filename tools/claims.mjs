@@ -333,7 +333,7 @@ export const CLAIMS = [
   },
   {
     id: 'data.checked-once',
-    says: 'A value is read for plainness once when it first enters a kernel, and a value the kernel has already frozen is not read again (its `getPrototypeOf`, `ownKeys`, and `getOwnPropertyDescriptor` traps are called identically on first entry in both kernels and zero additional times when the frozen value re-enters through another event, change, ask, or answer). A Proxy that is honest until accepted and frozen, and later throws when a handler reads it, is not caught at entry; instead the handler throws and is rolled back with a defect.',
+    says: 'A value is walked for plainness and frozen once when it first enters a kernel, and a value the kernel has already frozen is skipped by that walk when it re-enters: its `getPrototypeOf`, `ownKeys`, and `getOwnPropertyDescriptor` traps are called identically on first entry in both kernels, zero additional times when the frozen value re-enters nested inside another event, change, ask, or answer, and with zero additional `ownKeys` or `getOwnPropertyDescriptor` calls (and identical prototype checks from top-level structural guards such as `isRefusal`) when returned at the top level of an answer. A Proxy that is honest until accepted and frozen, and later throws when a handler reads it, is not caught at entry; instead the handler throws and is rolled back with a defect.',
     from: 'held-at-the-edge RFC §5.3',
     needs: BEHAVIOUR,
   },
