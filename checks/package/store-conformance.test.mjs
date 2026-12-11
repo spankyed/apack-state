@@ -114,9 +114,13 @@ test('firing case: checkStore fails on built-in store over simTransact syncing l
     (error) => {
       ok(error instanceof Error)
       ok(
-        error.message.includes('SAVED(k2) left ahead of its rows') &&
+        error.message.includes('peer output SAVED(k2) left ahead of its rows') &&
+          error.message.includes('ask answer SAVE(k2) left ahead of its rows') &&
+          error.message.includes('reader observed k2 ahead of its rows') &&
+          error.message.includes('diagnostic defect left ahead of its rows') &&
+          error.message.includes('diagnostic trace left ahead of its rows') &&
           error.message.includes('k2 is missing after crash'),
-        `expected firing message naming SAVED(k2) ahead of its rows, got: ${error.message}`,
+        `expected firing message naming all five prefix violations ahead of missing k2, got: ${error.message}`,
       )
       return true
     },
@@ -693,5 +697,314 @@ test('checkStore Case 5 passes when crash() poisons the pre-crash Store handle a
     results.find((r) => r.name.startsWith('crash between commit and sync'))?.status,
     'passed',
     'poisoned pre-crash Store handle passes Case 5',
+  )
+})
+
+test('checkStore Case 5 catches a store that notifies durable early from a timer with no sync', async () => {
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let told
+          const timers = []
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                const ended = s.store.step(run)
+                if (ended.kind === 'committed' && ended.commit > 0) {
+                  const target = ended.commit
+                  timers.push(setTimeout(() => told?.durable(target), 1))
+                }
+                return ended
+              },
+              watch: (t) => {
+                told = t
+                return s.store.watch(t)
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            crash: () => s.store.crash().durable,
+            close: () => {
+              for (const t of timers) clearTimeout(t)
+            },
+          }
+        },
+      }),
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('crash between commit and sync') &&
+          error.message.includes('watch.durable() reported 2 before crash, recovered 1') &&
+          error.message.includes('peer output SAVED(k2) left ahead of its rows') &&
+          error.message.includes('ask answer SAVE(k2) left ahead of its rows') &&
+          error.message.includes('reader observed k2 ahead of its rows') &&
+          error.message.includes('diagnostic defect left ahead of its rows') &&
+          error.message.includes('diagnostic trace left ahead of its rows'),
+        `expected early-timer liar to fail Case 5 with durable regression and prefix violations, got: ${error.message}`,
+      )
+      return true
+    },
+  )
+})
+
+test('checkStore Case 5 catches a store whose durable() lies (returns committed()) across a crash', async () => {
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: {
+              ...s.store,
+              durable: () => s.store.committed(),
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            crash: () => s.store.crash().durable,
+          }
+        },
+      }),
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes(
+          'durable went back across crash: store.durable() reported 2 before crash, recovered 1',
+        ) && error.message.includes('row k2 is missing after crash despite store.durable() (2) >= commit2 (2)'),
+        `expected durable()===committed() liar to fail Case 5, got: ${error.message}`,
+      )
+      return true
+    },
+  )
+})
+
+test('checkStore fails promptly naming the case when sync() stops short of committed() (commit - 1)', async () => {
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              const target = s.store.count() - 1
+              if (target > s.store.durableCount()) s.store.sync(target)
+            },
+          }
+        },
+      }),
+    /store check "commit advances monotonically and committed\(\) only reads" failed: PUT did not settle after sync\(\): store made no further durability progress \(durable=0, committed=1\)/,
+  )
+})
+
+test('checkStore Case 7 passes an epoch-compare store that only suspects tail loss (k2 survived recovery)', async () => {
+  const results = await checkStore({
+    create: () => {
+      const { schedule } = manualSchedule()
+      const s = sim(schedule, { watermark: true })
+      let epochChanged = false
+      return {
+        store: {
+          ...s.store,
+          step: (run) => {
+            if (epochChanged) return { kind: 'unknown', why: new Error('epoch changed; tail loss suspected') }
+            return s.store.step(run)
+          },
+        },
+        put: s.store.put,
+        get: s.store.get,
+        sync: () => s.store.sync(),
+        loseTail: () => {
+          // Do NOT drop k2: simulates a recovery that kept k2 while changing epoch so the store only suspects loss
+          epochChanged = true
+        },
+      }
+    },
+  })
+  equal(
+    results.find((r) => r.name.startsWith('tail loss'))?.status,
+    'passed',
+    'store that suspects tail loss without dropping k2 passes trimmed Case 7',
+  )
+})
+
+test('checkStore has a firing lying store for every kit assertion in Cases 1, 3, 4, 6, and 7', async () => {
+  // Case 1: committed() never advances after a writing step
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: { ...s.store, committed: () => 0 },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /committed\(\) did not advance after a writing step \(0 -> 0\)/,
+  )
+
+  // Case 3: store.durable() exceeds store.committed()
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: { ...s.store, durable: () => s.store.committed() + 1 },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /store\.durable\(\) \(1\) exceeded store\.committed\(\) \(0\)/,
+  )
+
+  // Case 3: watch.durable() exceeds store.committed()
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let told
+          return {
+            store: {
+              ...s.store,
+              watch: (t) => {
+                told = t
+                return s.store.watch(t)
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => {
+              const ahead = s.store.committed() + 1
+              s.store.sync()
+              told?.durable(ahead)
+            },
+          }
+        },
+      }),
+    /watch durable\(\d+\) exceeded committed\(\d+\)/,
+  )
+
+  // Case 4: output leaves ahead of store.durable()
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: { ...s.store, watermark: false, durable: () => 0 },
+            put: s.store.put,
+            get: s.store.get,
+          }
+        },
+      }),
+    /peer output PUT\(1\) of commit 1 left while store\.durable\(\) was 0/,
+  )
+
+  // Case 4: row missing when peer output leaves
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: s.store,
+            put: (k, v) => {
+              if (!k.startsWith('r')) s.store.put(k, v)
+            },
+            get: s.store.get,
+          }
+        },
+      }),
+    /peer output PUT\(1\) left while row r1 was undefined/,
+  )
+
+  // Case 6: crashed multi-handler step emits outputs and advances reader when store fails to abort
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: false })
+          return {
+            store: s.store,
+            put: s.store.put,
+            get: s.store.get,
+            crashBetweenHandlers: () => {
+              // No-op: lets MULTI commit both handlers instead of crashing mid-step
+            },
+          }
+        },
+      }),
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('crashed multi-handler step emitted outputs: [BASE, H1, H2]') &&
+          error.message.includes('reader did not stay at step 1 (got 3)'),
+        `expected Case 6 to report emitted outputs and advanced reader, got: ${error.message}`,
+      )
+      return true
+    },
+  )
+
+  // Case 7: lost step's ask answer and peer output leave when store falsely marks it durable before closing
+  await rejects(
+    () =>
+      checkStore({
+        create: () => {
+          const { schedule } = manualSchedule()
+          const s = sim(schedule, { watermark: true })
+          let told
+          let epochChanged = false
+          return {
+            store: {
+              ...s.store,
+              step: (run) => {
+                if (epochChanged) return { kind: 'unknown', why: new Error('epoch changed') }
+                return s.store.step(run)
+              },
+              watch: (t) => {
+                told = t
+                return s.store.watch(t)
+              },
+            },
+            put: s.store.put,
+            get: s.store.get,
+            sync: () => s.store.sync(),
+            loseTail: () => {
+              told?.durable(s.store.committed())
+              s.store.crash()
+              epochChanged = true
+            },
+          }
+        },
+      }),
+    (error) => {
+      ok(error instanceof Error)
+      ok(
+        error.message.includes('lost step ask SAVE(k2) answered ok') &&
+          error.message.includes('lost/post-loss output left: [k1, k2]'),
+        `expected Case 7 to report lost-step answer and peer output, got: ${error.message}`,
+      )
+      return true
+    },
   )
 })

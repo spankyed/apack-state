@@ -2203,16 +2203,36 @@ for (const [name, kernel] of kernels) {
   })
 
   // holds: gate.prefix-equivalence
-  test(`${name}: prefix equivalence holds on watermark and durable-on-return stores across crashes, and fails without a watermark when syncs lag`, async () => {
+  test(`${name}: prefix equivalence holds on watermark and durable-on-return stores across crashes (commit-to-sync and mid-step), and fails without a watermark when syncs lag`, async () => {
     const makeDef = (put) =>
       define({
         data: { n: 0 },
         on: {
-          PUT: (_e, { data, tell }) => {
+          PUT: (_e, { data, tell, raise }) => {
             const n = data.n + 1
             put(`p${n}`, n)
             tell({ peer: 'window' }, { type: 'PUT', n })
+            raise({ type: 'UNHANDLED' })
+            raise({ type: 'WARN' })
             return { data: { n } }
+          },
+          MULTI: (_e, { data, tell, raise }) => {
+            const n = data.n + 1
+            put('m1', n)
+            tell({ peer: 'window' }, { type: 'M1', n })
+            raise({ type: 'SECOND' })
+            return { data: { n } }
+          },
+        },
+        internal: {
+          SECOND: (_e, { data, tell }) => {
+            const n = data.n + 1
+            put('m2', n)
+            tell({ peer: 'window' }, { type: 'M2', n })
+            return { data: { n } }
+          },
+          WARN: () => {
+            throw new Error('intentional differential diagnostic')
           },
         },
         answers: { GET: (_a, { data }) => data.n },
@@ -2247,6 +2267,9 @@ for (const [name, kernel] of kernels) {
         watch: () => () => {},
       }
       const refOutputs = []
+      const refDefects = []
+      const refTraces = []
+      const refEnds = new Map()
       const refDef = makeDef((k, v) => {
         rows.set(k, v)
         dirty = true
@@ -2255,29 +2278,99 @@ for (const [name, kernel] of kernels) {
         kernel,
         store: refStore,
         clock: { now: () => 0, after: () => () => {} },
-        watch: { leaves: (output) => void refOutputs.push(output) },
+        outside: {
+          defect: ({ message }) => void refDefects.push(message),
+          trace: (about, line) => void refTraces.push({ about, line }),
+        },
+        watch: {
+          leaves: (output) => void refOutputs.push(output),
+          ended: (to, outcome) => void refEnds.set(to, [...(refEnds.get(to) ?? []), outcome]),
+        },
       })
       for (const { input } of kept) {
         if (input.kind === 'start') rh.input({ ...input, state: refDef })
         else rh.input(input)
       }
+      const refShown = rh.read('s')?.data.n
       rh.close('reference replay done')
-      return { outputs: refOutputs, rows }
+      return { outputs: refOutputs, defects: refDefects, traces: refTraces, ends: refEnds, shown: refShown, rows }
     }
 
-    const runCrashCheck = (storeOptions) =>
-      everyOrder((schedule) => {
+    const assertMatchesPrefix = (tookBefore, leftBefore, recovered, observed) => {
+      for (const { output, commit } of leftBefore) {
+        ok(
+          commit <= recovered.durable,
+          `output ${output.kind} of commit ${commit} left ahead of recovered durable ${recovered.durable}`,
+        )
+      }
+      const kept = tookBefore.filter(({ commit }) => commit <= recovered.durable)
+      const ref = replayDurable(kept)
+      equal(recovered.rows, ref.rows, 'recovered rows match durable-on-return reference rows')
+      ok(
+        leftBefore.length <= ref.outputs.length,
+        `crashed run emitted ${leftBefore.length} outputs, more than reference ${ref.outputs.length}`,
+      )
+      equal(
+        leftBefore.map(({ output }) => output),
+        ref.outputs.slice(0, leftBefore.length),
+        'outputs before crash are an exact prefix of durable-on-return reference outputs',
+      )
+      ok(
+        observed.defects.length <= ref.defects.length,
+        `crashed run emitted ${observed.defects.length} defects, more than reference ${ref.defects.length}`,
+      )
+      equal(
+        observed.defects,
+        ref.defects.slice(0, observed.defects.length),
+        'defects before crash are an exact prefix of durable-on-return reference defects',
+      )
+      ok(
+        observed.traces.length <= ref.traces.length,
+        `crashed run emitted ${observed.traces.length} traces, more than reference ${ref.traces.length}`,
+      )
+      equal(
+        observed.traces,
+        ref.traces.slice(0, observed.traces.length),
+        'traces before crash are an exact prefix of durable-on-return reference traces',
+      )
+      for (const [asker, outcomes] of observed.ends) {
+        const refOutcomes = ref.ends.get(asker) ?? []
+        ok(
+          outcomes.length <= refOutcomes.length,
+          `ask ${asker} settled ${outcomes.length} time(s) before crash, ahead of reference ${refOutcomes.length}`,
+        )
+        equal(outcomes, refOutcomes.slice(0, outcomes.length), `ask ${asker} settlement matches reference`)
+      }
+      ok(
+        observed.shown === undefined || (ref.shown !== undefined && observed.shown <= ref.shown),
+        `reader saw n=${String(observed.shown)} ahead of durable reference n=${String(ref.shown)}`,
+      )
+    }
+
+    const runCrashCheck = async (storeOptions) => {
+      let sawCrashBeforeSync = 0
+      let sawDefect = 0
+      let sawTrace = 0
+      const ran = await everyOrder((schedule) => {
         const s = sim(schedule, storeOptions)
         const left = []
         const took = []
+        const defects = []
+        const traces = []
+        const ends = new Map()
         const h = host({
           kernel,
           store: s.store,
           clock: s.clock,
           calls: s.calls,
+          outside: {
+            defect: ({ message }) => void defects.push(message),
+            trace: (about, line) => void traces.push({ about, line }),
+          },
           watch: {
             stepped: (step) => void took.push(step),
             leaves: (output, commit) => void left.push({ output, commit }),
+            ended: (to, outcome) => void ends.set(to, [...(ends.get(to) ?? []), outcome]),
           },
         })
         h.start('s', makeDef(s.store.put))
@@ -2289,46 +2382,125 @@ for (const [name, kernel] of kernels) {
         schedule.does('asker', ['read', () => void h.ask('s', 'GET', undefined, { from: 'r' })])
         let leftBefore = []
         let tookBefore = []
+        let defectsBefore = []
+        let tracesBefore = []
+        let endsBefore = new Map()
+        let shownBefore
         let recovered
         schedule.does('crash', [
           'crashes',
           () => {
             leftBefore = left.slice()
             tookBefore = took.slice()
+            defectsBefore = defects.slice()
+            tracesBefore = traces.slice()
+            endsBefore = new Map([...ends].map(([k, v]) => [k, v.slice()]))
+            shownBefore = h.read('s')?.data.n
+            if (s.store.count() > s.store.durableCount()) sawCrashBeforeSync += 1
+            if (defectsBefore.length > 0) sawDefect += 1
+            if (tracesBefore.length > 0) sawTrace += 1
             recovered = s.store.crash()
             h.close('crashed')
           },
         ])
         return () => {
           ok(recovered !== undefined)
-          for (const { output, commit } of leftBefore) {
-            ok(
-              commit <= recovered.durable,
-              `output ${output.kind} of commit ${commit} left ahead of recovered durable ${recovered.durable}`,
-            )
+          assertMatchesPrefix(tookBefore, leftBefore, recovered, {
+            defects: defectsBefore,
+            traces: tracesBefore,
+            ends: endsBefore,
+            shown: shownBefore,
+          })
+        }
+      })
+      return { ran, sawCrashBeforeSync, sawDefect, sawTrace }
+    }
+
+    const runMidStepCrashCheck = async (storeOptions) => {
+      let sawCrashMidStep = 0
+      const ran = await everyOrder((schedule) => {
+        const s = sim(schedule, storeOptions)
+        const left = []
+        const took = []
+        const defects = []
+        const traces = []
+        const ends = new Map()
+        const h = host({
+          kernel,
+          store: s.store,
+          clock: s.clock,
+          calls: s.calls,
+          outside: {
+            defect: ({ message }) => void defects.push(message),
+            trace: (about, line) => void traces.push({ about, line }),
+          },
+          watch: {
+            stepped: (step) => void took.push(step),
+            leaves: (output, commit) => void left.push({ output, commit }),
+            ended: (to, outcome) => void ends.set(to, [...(ends.get(to) ?? []), outcome]),
+          },
+        })
+        h.start('s', makeDef(s.store.put))
+        schedule.does(
+          'caller',
+          ['put 1', () => void h.send('s', { type: 'PUT' }).catch(() => {})],
+          [
+            'multi crashes mid-step',
+            () => {
+              s.store.failNext({ kind: 'crash-between-handlers', after: 1 })
+              void h.send('s', { type: 'MULTI' }).catch(() => {})
+              sawCrashMidStep += 1
+            },
+          ],
+        )
+        return () => {
+          ok(h.closed(), 'host closed after crash between handlers')
+          equal(s.store.get('m1'), undefined, 'handler 1 row discarded by crash between handlers')
+          equal(s.store.get('m2'), undefined, 'handler 2 row never written')
+          equal(s.store.durableGet('m1'), undefined, 'handler 1 row not durable')
+          equal(s.store.durableGet('m2'), undefined, 'handler 2 row not durable')
+          for (const { output } of left) {
+            if (output.kind === 'send') {
+              ok(output.event.type !== 'M1' && output.event.type !== 'M2', 'no crashed multi-handler output left')
+            }
           }
-          const kept = tookBefore.filter(({ commit }) => commit <= recovered.durable)
-          const ref = replayDurable(kept)
-          equal(recovered.rows, ref.rows, 'recovered rows match durable-on-return reference rows')
-          ok(
-            leftBefore.length <= ref.outputs.length,
-            `crashed run emitted ${leftBefore.length} outputs, more than reference ${ref.outputs.length}`,
-          )
-          equal(
-            leftBefore.map(({ output }) => output),
-            ref.outputs.slice(0, leftBefore.length),
-            'outputs before crash are an exact prefix of durable-on-return reference outputs',
+          const durableRows = new Map()
+          for (const k of ['p1', 'm1', 'm2']) {
+            const v = s.store.durableGet(k)
+            if (v !== undefined) durableRows.set(k, v)
+          }
+          assertMatchesPrefix(
+            took,
+            left,
+            { durable: s.store.durableCount(), rows: durableRows },
+            {
+              defects: defects.filter((m) => !m.startsWith('step event commit unknown:')),
+              traces,
+              ends,
+              shown: h.read('s')?.data.n,
+            },
           )
         }
       })
+      return { ran, sawCrashMidStep }
+    }
 
     // Passes on sim store with watermark: true (syncs later, gated)
-    const gatedRan = await runCrashCheck({ watermark: true })
-    ok(gatedRan >= 10, `explored ${gatedRan} watermark crash orderings`)
+    const gated = await runCrashCheck({ watermark: true })
+    ok(gated.ran >= 10, `explored ${gated.ran} watermark crash orderings`)
+    ok(gated.sawCrashBeforeSync > 0, 'explored crashes between a commit and its sync')
+    ok(gated.sawDefect > 0, 'explored runs producing a diagnostic defect')
+    ok(gated.sawTrace > 0, 'explored runs producing a diagnostic trace')
+
+    // Passes on mid-step crashes (between two handlers of one step) with and without watermark
+    const midGated = await runMidStepCrashCheck({ watermark: true })
+    ok(midGated.sawCrashMidStep > 0, `explored ${midGated.ran} watermark mid-step crash orderings`)
+    const midDurable = await runMidStepCrashCheck({ watermark: false })
+    ok(midDurable.sawCrashMidStep > 0, `explored ${midDurable.ran} durable-on-return mid-step crash orderings`)
 
     // Passes on sim store set to durable on return (watermark: false, syncsLater: false)
-    const durableRan = await runCrashCheck({ watermark: false })
-    ok(durableRan >= 4, `explored ${durableRan} durable-on-return crash orderings`)
+    const durable = await runCrashCheck({ watermark: false })
+    ok(durable.ran >= 4, `explored ${durable.ran} durable-on-return crash orderings`)
 
     // Fails on sim store that syncs later without a watermark, naming the output that left early
     await rejects(

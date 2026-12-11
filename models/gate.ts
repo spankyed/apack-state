@@ -1,5 +1,5 @@
 // The durability gate: a store that says how far it is durable, late, in any order against the steps that commit.
-import { define, prepared, type Def, type Kernel, type Output, type Unit } from '../contract/index.ts'
+import { define, prepared, type Def, type Kernel, type Outcome, type Output, type Unit } from '../contract/index.ts'
 import { equal, ok } from '../conformance/expect.ts'
 import { host, type Store } from '../host/index.ts'
 import { every, type Model } from './kit.ts'
@@ -151,15 +151,19 @@ const stopping = (kernel: Kernel, flushes: boolean): Promise<number> =>
 
 export const stop: Model['run'] = async (kernel) => (await stopping(kernel, false)) + (await stopping(kernel, true))
 
-/** A state with single-handler writes, two-handler internal raises, and a read-only ask for crash prefix checks. */
+const diagnosticError = new Error('intentional crashable diagnostic')
+
+/** A state with single-handler writes (plus trace and defect diagnostics), two-handler internal raises, and a read-only ask. */
 const crashable = (put: (key: string, value: unknown) => void): Def =>
   define({
     data: { n: 0 },
     on: {
-      PUT: (_event, { data, tell }) => {
+      PUT: (_event, { data, tell, raise }) => {
         const n = (data['n'] as number) + 1
         put(`put:${n}`, n)
         tell({ peer: 'window' }, { type: `PUT:${n}` })
+        raise({ type: 'UNHANDLED' })
+        raise({ type: 'WARN' })
         return { data: { n } }
       },
       MULTI: (_event, { data, tell, raise }) => {
@@ -177,17 +181,27 @@ const crashable = (put: (key: string, value: unknown) => void): Def =>
         tell({ peer: 'window' }, { type: `M2:${n}` })
         return { data: { n } }
       },
+      WARN: () => {
+        throw diagnosticError
+      },
     },
     answers: {
       GET: (_args, { data }) => data['n'],
     },
   })
 
-/** Replays `kept` inputs on a fresh durable-on-return store and returns its outputs and final rows. */
+/** Replays `kept` inputs on a fresh durable-on-return store and returns its outputs, diagnostics, asks, reader state and rows. */
 const replayDurable = (
   kernel: Kernel,
   kept: readonly Took[],
-): { readonly outputs: readonly Output[]; readonly rows: ReadonlyMap<string, unknown> } => {
+): {
+  readonly outputs: readonly Output[]
+  readonly defects: readonly string[]
+  readonly traces: readonly { readonly about: string; readonly line: string }[]
+  readonly ends: ReadonlyMap<string, readonly Outcome[]>
+  readonly shown: number | undefined
+  readonly rows: ReadonlyMap<string, unknown>
+} => {
   let rows = new Map<string, unknown>()
   let dirty = false
   let commit = 0
@@ -216,6 +230,9 @@ const replayDurable = (
     watch: () => () => {},
   }
   const outputs: Output[] = []
+  const defects: string[] = []
+  const traces: { readonly about: string; readonly line: string }[] = []
+  const ends = new Map<string, Outcome[]>()
   const refDef = crashable((key, value) => {
     rows.set(key, value)
     dirty = true
@@ -224,24 +241,36 @@ const replayDurable = (
     kernel,
     store,
     clock: { now: () => 0, after: () => () => {} },
+    outside: {
+      defect: ({ message }) => void defects.push(message),
+      trace: (about, line) => void traces.push({ about, line }),
+    },
     watch: {
       leaves: (output) => void outputs.push(output),
+      ended: (to, outcome) => void ends.set(to, [...(ends.get(to) ?? []), outcome]),
     },
   })
   for (const { input } of kept) {
     if (input.kind === 'start') h.input({ ...input, state: refDef })
     else h.input(input)
   }
+  const shown = h.read('s')?.data['n'] as number | undefined
   h.close('reference replay done')
-  return { outputs, rows }
+  return { outputs, defects, traces, ends, shown, rows }
 }
 
-/** Asserts prefix equivalence of `left` against a durable-on-return replay of kept inputs (`commit <= durable`). */
+/** Asserts prefix equivalence of `left`, diagnostics, ask settlements and reader state against a durable-on-return replay. */
 const assertPrefix = (
   kernel: Kernel,
   took: readonly Took[],
   left: readonly Left[],
   recovered: { readonly durable: number; readonly rows: ReadonlyMap<string, unknown> },
+  observed: {
+    readonly defects: readonly string[]
+    readonly traces: readonly { readonly about: string; readonly line: string }[]
+    readonly ends: ReadonlyMap<string, readonly Outcome[]>
+    readonly shown: number | undefined
+  },
 ): void => {
   for (const { output, commit } of left) {
     ok(
@@ -261,11 +290,43 @@ const assertPrefix = (
     ref.outputs.slice(0, left.length),
     'outputs that left before crash are an exact prefix of durable-on-return reference outputs',
   )
+  ok(
+    observed.defects.length <= ref.defects.length,
+    `crashed run emitted ${observed.defects.length} defects, more than reference ${ref.defects.length}`,
+  )
+  equal(
+    observed.defects,
+    ref.defects.slice(0, observed.defects.length),
+    'defects that left before crash are an exact prefix of durable-on-return reference defects',
+  )
+  ok(
+    observed.traces.length <= ref.traces.length,
+    `crashed run emitted ${observed.traces.length} traces, more than reference ${ref.traces.length}`,
+  )
+  equal(
+    observed.traces,
+    ref.traces.slice(0, observed.traces.length),
+    'traces that left before crash are an exact prefix of durable-on-return reference traces',
+  )
+  for (const [asker, outcomes] of observed.ends) {
+    const refOutcomes = ref.ends.get(asker) ?? []
+    ok(
+      outcomes.length <= refOutcomes.length,
+      `ask ${asker} settled ${outcomes.length} time(s) before crash, ahead of reference ${refOutcomes.length}`,
+    )
+    equal(outcomes, refOutcomes.slice(0, outcomes.length), `ask ${asker} settlement matches reference`)
+  }
+  ok(
+    observed.shown === undefined || (ref.shown !== undefined && observed.shown <= ref.shown),
+    `reader saw n=${String(observed.shown)} ahead of durable reference n=${String(ref.shown)}`,
+  )
 }
 
 export const prefixEquivalence: Model['run'] = async (kernel) => {
   let sawCrashBeforeSync = 0
   let sawCrashMidStep = 0
+  let sawDefect = 0
+  let sawTrace = 0
 
   // 1. Crash at every schedule point relative to commits and syncs (between a commit and its sync)
   const betweenCommitAndSync = await every(kernel, { watermark: true }, (w, schedule) => {
@@ -274,23 +335,40 @@ export const prefixEquivalence: Model['run'] = async (kernel) => {
     schedule.does('asker', ['reads', () => w.ask('s', 'GET', 'reader')])
     let leftBefore: readonly Left[] = []
     let tookBefore: readonly Took[] = []
+    let defectsBefore: readonly string[] = []
+    let tracesBefore: readonly { readonly about: string; readonly line: string }[] = []
+    let endsBefore = new Map<string, readonly Outcome[]>()
+    let shownBefore: number | undefined
     let recovered: { readonly durable: number; readonly rows: ReadonlyMap<string, unknown> } | undefined
     schedule.does('crash', [
       'crashes',
       () => {
         leftBefore = w.left.slice()
         tookBefore = w.took.slice()
+        defectsBefore = w.defects.slice()
+        tracesBefore = w.traces.slice()
+        endsBefore = new Map([...w.ends].map(([k, v]) => [k, v.slice()]))
+        shownBefore = w.read('s')?.data['n'] as number | undefined
         if (w.commit() > w.durable()) sawCrashBeforeSync += 1
+        if (defectsBefore.length > 0) sawDefect += 1
+        if (tracesBefore.length > 0) sawTrace += 1
         recovered = w.crash()
         w.close('simulated crash')
       },
     ])
     return () => {
       ok(recovered !== undefined, 'crash ran')
-      assertPrefix(kernel, tookBefore, leftBefore, recovered)
+      assertPrefix(kernel, tookBefore, leftBefore, recovered, {
+        defects: defectsBefore,
+        traces: tracesBefore,
+        ends: endsBefore,
+        shown: shownBefore,
+      })
     }
   })
   ok(sawCrashBeforeSync > 0, 'explored crashes between a commit and its sync')
+  ok(sawDefect > 0, 'explored runs that produced a diagnostic defect')
+  ok(sawTrace > 0, 'explored runs that produced a diagnostic trace')
 
   // 2. Crash between two handlers of one step (handler 1 wrote and raised, crash before handler 2)
   const betweenHandlers = await every(kernel, { watermark: true, catchSendRejections: true }, (w, schedule) => {
@@ -326,7 +404,18 @@ export const prefixEquivalence: Model['run'] = async (kernel) => {
         const v = w.durableGet(k)
         if (v !== undefined) durableRows.set(k, v)
       }
-      assertPrefix(kernel, w.took, w.left, { durable: w.durable(), rows: durableRows })
+      assertPrefix(
+        kernel,
+        w.took,
+        w.left,
+        { durable: w.durable(), rows: durableRows },
+        {
+          defects: w.defects.filter((m) => !m.startsWith('step event commit unknown:')),
+          traces: w.traces,
+          ends: w.ends,
+          shown: w.read('s')?.data['n'] as number | undefined,
+        },
+      )
     }
   })
   ok(sawCrashMidStep > 0, 'explored crashes between two handlers of one step')

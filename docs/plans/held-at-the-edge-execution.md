@@ -76,7 +76,9 @@ Stop, and report the question with what was found, when:
 The last column names the layers whose source changes. Every row also adds its cases under `checks/`, and a row
 that adds a claim also changes `tools/claims.mjs`.
 
-0a, 1, 2, 3, 5, 9, 12 and 15 are merged (pull requests 252, 247, 256, 249, 250, 257, 258 and 259). Whatever merges after
+0a, 1, 2, 3, 5, 9, 12 and 15 are merged (pull requests 252, 247, 256, 249, 250, 257, 258 and 259; row 16’s tail-loss
+part — `sim/` `loseTail`, unknown-after-loss, and `checkStore` case 7 — landed early in pull request 259 and was trimmed
+to row 16’s three guarantees in row 15’s follow-up fix, to be reviewed as new in row 16). Whatever merges after
 0a keeps its feature passing. 17 goes after 9. 15 and 16 are taken straight after 1. 12, 13, 15, 16 and 17 land before
 apack moves.
 
