@@ -24,12 +24,15 @@
 //   whole-data watches use `{ deep: true }` or a field getter (shallow `watch(bound.state, cb)` fires only on start,
 //   stop, or target change).
 import {
+  ReactiveEffect,
   computed,
+  effectScope,
   inject,
   onScopeDispose,
   shallowRef,
   toValue,
   watch,
+  watchEffect,
   type App,
   type ComputedRef,
   type InjectionKey,
@@ -489,7 +492,7 @@ const boxes = new WeakMap<System, Boxes>()
 const reading = (
   system: System,
   ref: string,
-): { readonly box: ShallowRef<Value | undefined>; readonly done: () => void } => {
+): { readonly box: ShallowRef<Value | undefined>; readonly view: Value | undefined; readonly done: () => void } => {
   let all = boxes.get(system)
   if (all === undefined) {
     const at: Boxes['at'] = new Map()
@@ -526,6 +529,7 @@ const reading = (
   const mine = all
   return {
     box: found.box,
+    view: found.mirror?.view,
     done: () => {
       found.readers -= 1
       if (found.readers > 0) return
@@ -544,10 +548,15 @@ const reading = (
  * given the address of a state another started.
  */
 export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resolve?: (name: string) => string) => {
-  const bound = (system: System, state: ComputedRef<unknown>, refOf: () => string): Bound<unknown, AnyEvent> => ({
+  const bound = (
+    system: System,
+    state: ComputedRef<unknown>,
+    sendRef: () => string,
+    childRef: () => string = sendRef,
+  ): Bound<unknown, AnyEvent> => ({
     state,
-    send: (event) => system.send({ ref: refOf() }, unwrap(event) as never),
-    child: ((name: string, key?: string) => system.at(address(refOf(), name, key))) as ChildOf<Shape>,
+    send: (event) => system.send({ ref: sendRef() }, unwrap(event) as never),
+    child: ((name: string, key?: string) => system.at(address(childRef(), name, key))) as ChildOf<Shape>,
   })
 
   /** Reads a state the window runs, by name. It keeps the last it read through a stop, until the state runs again. */
@@ -566,10 +575,11 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
     }
     if (typeof source === 'string') {
       const ref = resolve === undefined ? source : resolve(source)
-      const { box, done } = reading(system, ref)
+      const { box, view, done } = reading(system, ref)
       onScopeDispose(done)
-      // A component that is being taken down still reads what it last drew
-      const last = shallowRef<Value | undefined>(box.value)
+      // A component that is being taken down still reads what it last drew. Use `view` (plain field, not `box.value`)
+      // so calling `useState(name)` inside an active effect never tracks `box`.
+      const last = shallowRef<Value | undefined>(view)
       watch(box, (now) => now !== undefined && (last.value = now), { flush: 'sync' })
       const state = computed(() => {
         if (last.value === undefined) throw new Error(`${ref} is read by a component, and no state has run there`)
@@ -577,20 +587,52 @@ export const vueBinding = <Top extends Readonly<Record<string, AnyState>>>(resol
       })
       return bound(system, state, () => ref)
     }
-    const held = shallowRef<{ readonly box: ShallowRef<Value | undefined>; readonly done: () => void }>()
-    watch(
-      () => toValue(source).ref,
-      (ref) => {
-        held.value?.done()
-        held.value = reading(system, ref)
+    // Derive the address through a pull-based `computed` so `Bound.child` and `Bound.state` share one glitch-free
+    // reactive node (zero torn reads or duplicate sync runs even for chained `useState(() => mid.child(...))` regardless
+    // of mount order, no extraneous getter deps when the address stays the same, and no `watch` `oldValue` clobbering
+    // on re-entrant redirects). `Bound.send` peeks `resolved.value` inside a detached `effectScope(true)` + isolated
+    // `ReactiveEffect` stopped in `finally`, so it always sends to the live target regardless of subscriber order
+    // while tracking zero Vue refs and leaking nothing into any active caller `EffectScope`.
+    const resolved = computed(() => toValue(source).ref)
+    let currentRef = ''
+    let currentBox: ShallowRef<Value | undefined> | undefined
+    let currentDone: (() => void) | undefined
+    let disposed = false
+    const switchTo = (ref: string): ShallowRef<Value | undefined> | undefined => {
+      if (disposed) return currentBox
+      if (currentDone !== undefined && currentRef === ref) return currentBox
+      const prevDone = currentDone
+      const next = reading(system, ref)
+      currentRef = ref
+      currentBox = next.box
+      currentDone = next.done
+      prevDone?.()
+      return next.box
+    }
+    const peekRef = (): string => {
+      const detached = effectScope(true)
+      try {
+        return detached.run(() => new ReactiveEffect(() => resolved.value).run())!
+      } finally {
+        detached.stop()
+      }
+    }
+    watchEffect(
+      () => {
+        switchTo(resolved.value)
       },
-      { immediate: true, flush: 'sync' },
+      { flush: 'sync' },
     )
-    onScopeDispose(() => held.value?.done())
+    onScopeDispose(() => {
+      disposed = true
+      currentDone?.()
+      currentDone = undefined
+    })
     return bound(
       system,
-      computed(() => held.value?.box.value),
-      () => toValue(source).ref,
+      computed(() => switchTo(resolved.value)?.value),
+      peekRef,
+      () => resolved.value,
     )
   }
 

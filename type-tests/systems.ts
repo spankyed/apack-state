@@ -324,7 +324,7 @@ export const storeChecksUnbound = [
     // @ts-expect-error `create` is called unbound
     create(this: Bound) {
       void this.n
-      return { store: someStore, put: () => {}, get: () => undefined }
+      return { store: someStore, put: () => {}, get: () => undefined, sync: () => {} }
     },
   }),
   checkStore({
@@ -335,6 +335,7 @@ export const storeChecksUnbound = [
         void this.n
       },
       get: () => undefined,
+      sync: () => {},
     }),
   }),
   checkStore({
@@ -345,6 +346,7 @@ export const storeChecksUnbound = [
       get(this: Bound) {
         return this.n
       },
+      sync: () => {},
     }),
   }),
   checkStore({
@@ -364,6 +366,7 @@ export const storeChecksUnbound = [
       store: someStore,
       put: () => {},
       get: () => undefined,
+      sync: () => {},
       drain(this: Bound) {
         void this.n
       },
@@ -375,6 +378,7 @@ export const storeChecksUnbound = [
       store: someStore,
       put: () => {},
       get: () => undefined,
+      sync: () => {},
       crash(this: Bound) {
         return this.n
       },
@@ -386,6 +390,7 @@ export const storeChecksUnbound = [
       store: someStore,
       put: () => {},
       get: () => undefined,
+      sync: () => {},
       crashBetweenHandlers(this: Bound) {
         void this.n
       },
@@ -397,6 +402,7 @@ export const storeChecksUnbound = [
       store: someStore,
       put: () => {},
       get: () => undefined,
+      sync: () => {},
       loseTail(this: Bound) {
         void this.n
       },
@@ -408,6 +414,7 @@ export const storeChecksUnbound = [
       store: someStore,
       put: () => {},
       get: () => undefined,
+      sync: () => {},
       close(this: Bound) {
         void this.n
       },
