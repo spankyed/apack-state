@@ -324,7 +324,7 @@ export const storeChecksUnbound = [
     // @ts-expect-error `create` is called unbound
     create(this: Bound) {
       void this.n
-      return { store: someStore, put: () => {}, get: () => undefined }
+      return { store: someStore, put: () => {}, get: () => undefined, sync: () => {} }
     },
   }),
   checkStore({
@@ -335,6 +335,7 @@ export const storeChecksUnbound = [
         void this.n
       },
       get: () => undefined,
+      sync: () => {},
     }),
   }),
   checkStore({

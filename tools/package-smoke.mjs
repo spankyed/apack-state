@@ -62,7 +62,7 @@ export const made = <A extends Asks>() => state<{}, never, A>()({})
 export const parentOf = <A extends Asks>(kid: State<{}, never, A>) =>
   state()({ starts: (start) => ({ kid: start({ state: kid }) }) })
 export const checked = (store: Store): Promise<readonly StoreCaseResult[]> =>
-  checkStore({ create: () => ({ store, put: () => {}, get: () => undefined }) })
+  checkStore({ create: () => ({ store, put: () => {}, get: () => undefined, sync: () => {} }) })
 `
 const VUE = `
 import { createApp, effectScope } from 'vue'

@@ -316,10 +316,11 @@ interface StoreHarnessBase {
    */
   readonly sync?: (this: void) => void | Promise<void>
   /**
-   * Optional hook run in Case 5 right before `crash()` to let any store-owned scheduled callbacks or timers fire
-   * deterministically without sleeping on a wall clock. For a store whose timers are not owned by the kit and that
-   * supplies no `drain()`, Case 5 catches synchronous/microtask early durability notifications and `store.durable()`
-   * lies, but cannot observe unowned wall-clock timers that fire after `crash()`.
+   * Optional hook run in Case 5 right before `crash()` to flush any store-owned deferred callbacks (microtasks,
+   * `setImmediate`, macrotasks, or timers) deterministically without sleeping on a wall clock. Without `drain()`,
+   * Case 5 catches only early durability notifications made synchronously with the commit and lies already reflected
+   * by `store.durable()`; anything scheduled asynchronously for later (microtask, macrotask, or timer) is caught
+   * only when `drain()` flushes it.
    */
   readonly drain?: (this: void) => void | Promise<void>
   /**
@@ -365,9 +366,13 @@ const assertThat = (condition: unknown, message: string): void => {
 }
 
 /**
- * Runs the store conformance suite against a store factory. Cases that do not need a crash hook run on every store;
- * crash and tail-loss cases run whenever the harness supplies `crash`, `crashBetweenHandlers`, or `loseTail`, and
- * report `'skipped'` with a reason otherwise. Throws on the first failing case, naming the case and what broke.
+ * Runs the store conformance suite against a store factory. Every watermark store (`store.watermark === true`) must
+ * supply `sync` (rejected before any case runs if omitted), and by the time `sync()` returns or resolves, what it
+ * flushed must have been told to `watch.durable`. Without `drain()`, Case 5 catches only synchronous early tells and
+ * `store.durable()` lies; asynchronous tells (microtask, macrotask, or timer) require `drain()`. Cases that do not
+ * need a crash hook run on every store; crash and tail-loss cases run whenever the harness supplies `crash`,
+ * `crashBetweenHandlers`, or `loseTail`, and report `'skipped'` with a reason otherwise. Throws on the first failing
+ * case, naming the case and what broke.
  */
 export const checkStore = async (options: CheckStoreOptions): Promise<readonly StoreCaseResult[]> => {
   const { create } = options
@@ -435,11 +440,11 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     })
   }
 
-  const drainMicrotasks = async (): Promise<void> => {
-    for (let i = 0; i < 8; i++) await Promise.resolve()
+  /** Two microtask turns: the exact minimum for `Promise.all(...).then(...)` to observe an already-settled promise. */
+  const settleTurn = async (): Promise<void> => {
+    await Promise.resolve()
+    await Promise.resolve()
   }
-
-  const MAX_SYNC_ROUNDS = 8
 
   const finish = async <T>(promise: Promise<T>, harness: StoreHarness, what = 'step'): Promise<T> => {
     const { sync, store } = harness
@@ -456,41 +461,39 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       },
     )
     if (sync !== undefined) {
-      let rounds = 0
-      let stalled = false
-      while (!settled && rounds < MAX_SYNC_ROUNDS) {
+      let failureDetail: string | undefined
+      while (!settled) {
         const before = store?.durable()
+        const committedBefore = store?.committed()
         await sync()
-        await drainMicrotasks()
-        rounds += 1
+        await settleTurn()
         if (settled) break
         if (store === undefined) {
-          stalled = true
+          failureDetail = 'sync() returned without settling the step'
           break
         }
         const after = store.durable()
         const committed = store.committed()
-        if (before !== undefined && (after <= before || after > committed)) {
-          stalled = true
+        if (after > committed) {
+          failureDetail = `store.durable() (${after}) exceeded store.committed() (${committed}) during sync()`
+          break
+        }
+        if (committedBefore !== undefined && committed > committedBefore) {
+          failureDetail = `store.committed() advanced during sync() (${committedBefore} -> ${committed})`
+          break
+        }
+        if (before !== undefined && after <= before) {
+          failureDetail = `by the time sync() returns or resolves, what it flushed must have been told to watch.durable (durable=${after}, committed=${committed})`
           break
         }
       }
       if (!settled) {
-        if (!stalled) {
-          throw new Error(
-            `${what} did not settle within ${MAX_SYNC_ROUNDS} sync() rounds (durable=${String(store?.durable())}, committed=${String(store?.committed())})`,
-          )
-        }
-        const detail =
-          store === undefined
-            ? 'sync() returned without settling the step'
-            : `store made no further durability progress (durable=${store.durable()}, committed=${store.committed()})`
-        throw new Error(`${what} did not settle after sync(): ${detail}`)
+        throw new Error(`${what} did not settle after sync(): ${failureDetail ?? 'no further durability progress'}`)
       }
       if (!outcome!.ok) throw outcome!.error
       return outcome!.value
     }
-    await drainMicrotasks()
+    await settleTurn()
     if (!settled) {
       throw new Error(`${what} did not settle on a durable-on-return store without sync()`)
     }
@@ -811,14 +814,15 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       assertThat(traces.length === 0, `unexpected step 1 traces: ${traces.map((t) => t.line).join('; ')}`)
 
       // Step 2 commits WITHOUT calling sync: crash between commit and sync.
-      // Flush any store-owned callbacks via drain() (when provided) and microtasks, with no wall-clock sleep.
+      // Flush any store-owned deferred callbacks via drain() when provided; one microtask turn observes an
+      // already-settled a2.outcome without waiting out unowned asynchronous queues.
       let a2Answered = false
       const a2 = sys.ask(h, 'SAVE', { key: 'k2', value: 'v2' })
       void a2.outcome.then((outcome) => {
         if (outcome.ok) a2Answered = true
       })
       if (drain !== undefined) await drain()
-      await drainMicrotasks()
+      await Promise.resolve()
       const durableBeforeCrash = rawStore?.durable()
       const toldBeforeCrash = maxToldDurable
       const peersBeforeCrash = peerKeys.slice()
@@ -937,7 +941,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         }),
       )
       await finish(sys.send(h, { type: 'BASE' }), harness, 'BASE')
-      assertThat(get('base') === 1, 'base row committed and synced')
+      assertThat(get('base') === 1, 'base row was not persisted after BASE committed and synced')
 
       crashBetweenHandlers()
       let rejected: unknown
@@ -952,7 +956,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
           rejected = error
         },
       )
-      await drainMicrotasks()
+      await settleTurn()
       const violations: string[] = []
       if (get('h1') !== undefined) violations.push(`handler 1 row h1 survived mid-step crash: ${String(get('h1'))}`)
       if (get('h2') !== undefined) violations.push(`handler 2 row h2 survived mid-step crash: ${String(get('h2'))}`)
@@ -1035,14 +1039,14 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         // that knows of the loss and one that only suspects it pass):
         // (1) no step is written on top of the lost one, (2) nothing of the lost step leaves, (3) the system is closed.
         const step3 = sys.send(h, { type: 'WRITE', key: 'k3', value: 'v3' }).catch(() => {})
-        await drainMicrotasks()
+        await settleTurn()
         const violations: string[] = []
         if (get('k3') !== undefined) {
           violations.push(`step 3 row k3 was written on top of lost commit: ${String(get('k3'))}`)
         }
         if (!sys.closed()) violations.push('system closed after tail loss')
         else await step3
-        await drainMicrotasks()
+        await settleTurn()
         if (a2AnsweredOk) violations.push('lost step ask SAVE(k2) answered ok')
         if (peerKeys.includes('k2') || peerKeys.includes('k3')) {
           violations.push(`lost/post-loss output left: [${peerKeys.join(', ')}]`)
