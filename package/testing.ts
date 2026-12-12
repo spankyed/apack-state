@@ -491,6 +491,8 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       let rounds = 0
       while (!settled) {
         if (rounds >= MAX_SYNC_ROUNDS) {
+          const prior = priorViolation?.()
+          if (prior !== undefined) throw new Error(prior)
           failureDetail = `exceeded ${MAX_SYNC_ROUNDS} sync() rounds without settling (durable=${String(store?.durable())}, committed=${String(store?.committed())})`
           break
         }
@@ -603,7 +605,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         assertThat(c1 > c0, `committed() did not advance after a writing step (${c0} -> ${c1})`)
         assertThat(harness.store!.committed() === c1, 'second committed() read changed without a step')
       }
-      const got = await finish(sys.ask(h, 'GET', {}), harness, 'GET')
+      const got = await finish(sys.ask(h, 'GET', {}), harness, 'GET', stepViolation)
       assertThat(got.ok && got.value === 1, 'GET read-only ask answered 1')
       if (c1 !== undefined) {
         const c2 = harness.store!.committed()
@@ -915,11 +917,13 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         }),
       )
       // Step 1 commits and syncs: must survive crash
-      const r1 = await finish(sys.ask(h, 'SAVE', { key: 'k1', value: 'v1' }), harness, 'SAVE(k1)', () =>
-        maxToldDurable !== undefined && !Number.isFinite(maxToldDurable)
-          ? `watch.durable() reported non-finite number before crash (${String(maxToldDurable)})`
-          : undefined,
-      )
+      const r1 = await finish(sys.ask(h, 'SAVE', { key: 'k1', value: 'v1' }), harness, 'SAVE(k1)', () => {
+        const reasons = [...stepViolations]
+        if (maxToldDurable !== undefined && !Number.isFinite(maxToldDurable)) {
+          reasons.push(`watch.durable() reported non-finite number before crash (${String(maxToldDurable)})`)
+        }
+        return reasons.length > 0 ? reasons.join('; ') : undefined
+      })
       assertThat(r1.ok && r1.value === 'k1', 'step 1 SAVE(k1) did not succeed')
       assertThat(peerKeys.length === 1 && peerKeys[0] === 'k1', `expected peer ['k1'], got [${peerKeys.join(', ')}]`)
       assertThat(defects.length === 0, `unexpected step 1 defects: ${defects.map((d) => d.message).join('; ')}`)
