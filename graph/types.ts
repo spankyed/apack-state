@@ -472,31 +472,27 @@ const BUILDERS: Readonly<Record<number, string>> = { 1: 'state' }
 /** The builders on `DefinedNet<N>`: `net.state<S>()` is called once before the definition, `net.define(name)<S>()` twice. */
 const NET_BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'define' }
 
-/** Finds the single library `InDefinedNet<N>` brand property on `type`, if any. */
-const definedNetBrandOf = (env: GraphEnv, type: TS.Type, library: TS.SourceFile | undefined): TS.Symbol | undefined => {
-  if (!library) return undefined
+const NET_BUILDER_INTERFACES = new Set(['NetDefiner', 'NetStateBuilder', 'NetNamedBuilder', 'NetDefineBuilder'])
+
+/** Collects library net-builder interface references (`NetDefiner`/`NetStateBuilder`/`NetNamedBuilder`/`NetDefineBuilder`) in `type`. */
+const netBuilderRefs = (
+  env: GraphEnv,
+  type: TS.Type,
+  library: TS.SourceFile | undefined,
+): readonly TS.TypeReference[] => {
+  if (!library) return []
   const { ts } = env
-  for (const prop of type.getProperties()) {
-    if (!prop.name.startsWith('__@DEFINED_NET@')) continue
-    const decl = prop.valueDeclaration ?? prop.declarations?.[0]
-    if (
-      decl &&
-      decl.getSourceFile() === library &&
-      ts.isPropertySignature(decl) &&
-      ts.isInterfaceDeclaration(decl.parent) &&
-      decl.parent.name.text === 'InDefinedNet'
-    ) {
-      return prop
+  const parts = type.isIntersection() ? type.types : [type]
+  const found: TS.TypeReference[] = []
+  for (const part of parts) {
+    const sym = part.symbol
+    if (!sym || !NET_BUILDER_INTERFACES.has(sym.name)) continue
+    const decl = sym.declarations?.[0]
+    if (decl && decl.getSourceFile() === library && ts.isInterfaceDeclaration(decl)) {
+      found.push(part as TS.TypeReference)
     }
   }
-  return undefined
-}
-
-/** Extracts `N` from a single unambiguous library `InDefinedNet<N>` builder type (rejecting overloaded/intersected overrides). */
-const definedNetTypeOf = (env: GraphEnv, type: TS.Type, library: TS.SourceFile | undefined): TS.Type | undefined => {
-  if (type.getCallSignatures().length !== 1) return undefined
-  const prop = definedNetBrandOf(env, type, library)
-  return prop ? typeOf(env, prop) : undefined
+  return found
 }
 
 /** Whether `decl` is the `state` or `define` property of `DefinedNet` in `stateFile` for the given call count. */
@@ -691,22 +687,30 @@ const peersFromNetType = (env: GraphEnv, netType: TS.Type | undefined): Readonly
  */
 export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): ReadonlySet<string> => {
   const { ts, checker } = env
-  const brandOf = (expr: TS.Node): TS.Type | undefined =>
-    definedNetTypeOf(env, checker.getTypeAtLocation(expr), library)
+  const checkStep = (expr: TS.Node): { readonly tagged: boolean; readonly net: TS.Type | undefined } => {
+    const type = checker.getTypeAtLocation(expr)
+    const refs = netBuilderRefs(env, type, library)
+    if (refs.length === 0) return { tagged: false, net: undefined }
+    return {
+      tagged: true,
+      net: type.getCallSignatures().length === 1 ? checker.getTypeArguments(refs[0]!)[0] : undefined,
+    }
+  }
   const definer = unwrapParens(ts, node.expression)
   if (!definer) return new Set()
-  let netType = brandOf(definer)
+  const netType = checkStep(definer).net
   if (!netType) return new Set()
   if (ts.isCallExpression(definer)) {
     const builder = unwrapParens(ts, definer.expression)
-    if (!builder) return new Set()
-    netType = brandOf(builder)
-    if (!netType) return new Set()
-    if (ts.isCallExpression(builder)) {
-      const outer = unwrapParens(ts, builder.expression)
-      if (outer && definedNetBrandOf(env, checker.getTypeAtLocation(outer), library)) {
-        netType = brandOf(outer)
-        if (!netType) return new Set()
+    if (builder) {
+      const b = checkStep(builder)
+      if (b.tagged && !b.net) return new Set()
+      if (ts.isCallExpression(builder)) {
+        const outer = unwrapParens(ts, builder.expression)
+        if (outer) {
+          const o = checkStep(outer)
+          if (o.tagged && !o.net) return new Set()
+        }
       }
     }
   }

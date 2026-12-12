@@ -364,18 +364,16 @@ export const a2 = state<Shape, { type: 'GO' }>()({ ...defC })`)
       deepStrictEqual(messages(spreadFromNs!), [])
       deepStrictEqual(messages(spreadFromNsDestr!), [])
       deepStrictEqual(messages(spreadFromConstAlias!), [])
-      // A user-declared `InDefinedNet` / `DEFINED_NET` symbol wrapper around bare `state` (member or destructured),
+      // A user-declared `NetDefiner` / `NetStateBuilder` interface around bare `state` (member or destructured),
       // and a spread of a real `DefinedNet` that replaces `.state` with bare `state`, are NOT library `DefinedNet`
       // builders and must not misclassify system tells as peer tells.
       const [spoofedSender, spoofedDestructured, spreadBare] = compiled(`
-declare const DEFINED_NET: unique symbol
 type FakeNet = { peers: { target: { events: { type: 'X' } } } }
-interface InDefinedNet { readonly [DEFINED_NET]: FakeNet }
+interface NetDefiner<N> { readonly __spoof?: N }
 type SpoofDefiner<S extends { data?: Record<string, unknown> }, E extends { type: string }> =
-  InDefinedNet & ReturnType<typeof state<S, E>>
-const spoofed = (<S extends { data?: Record<string, unknown> }, E extends { type: string }>() =>
-  state<S, E>() as SpoofDefiner<S, E>) as InDefinedNet &
-  (<S extends { data?: Record<string, unknown> }, E extends { type: string }>() => SpoofDefiner<S, E>)
+  NetDefiner<FakeNet> & ReturnType<typeof state<S, E>>
+const spoofed = <S extends { data?: Record<string, unknown> }, E extends { type: string }>() =>
+  state<S, E>() as SpoofDefiner<S, E>
 const wrapper = { state: spoofed }
 const { state: spoofedState } = wrapper
 type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
@@ -569,7 +567,8 @@ export default realNet.state
       deepStrictEqual(edges(nsDefaultDestr!), ['tell peer target X'])
       // Spread-merged and rest-omitted `Object.assign` nets resolve peers strictly from the builder's own net,
       // reassigned `let` / nested / array / parameter bindings follow control-flow narrowing without stale peers,
-      // and stored definers preserve or clear peer identity without an outer builder call.
+      // stored definers and inline factories preserve peer identity, and spreading a builder (`{ ...net.state }`)
+      // cannot poison another builder or bare `state` through `Object.assign`.
       const [
         spreadS,
         spreadD,
@@ -580,8 +579,14 @@ export default realNet.state
         reassignedParam,
         storedNet,
         storedPlain,
+        inlineStateFactory,
+        inlineDefineFactory,
+        spreadAssignOtherDefiner,
+        spreadAssignOtherDefine,
+        spreadAssignOtherBuilder,
+        spreadAssignBareDefiner,
       ] = compiled(`
-type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+type RealNet = { here: { box: { events: { type: 'GO' } } }; peers: { target: { events: { type: 'X' } } }; views: {} }
 type OtherNet = {
   here: { box: { events: { type: 'GO' } }; target: { events: { type: 'X' } } }
   peers: { other: { events: { type: 'X' } } }
@@ -602,6 +607,16 @@ let [{ state: ba }]: [{ state: typeof state | typeof realNet.state }] = [realNet
 ba = state
 const savedNetDefiner = realNet.state<{ data: { n: number } }, { type: 'GO' }>()
 const savedPlainDefiner = state<{ data: { n: number } }, { type: 'GO' }>()
+const makeStateDefiner = () => realNet.state<{ data: { n: number } }, { type: 'GO' }>()
+const makeBoxDefiner = () => realNet.define('box')<{ data: { n: number } }>()
+const assignedOtherDefiner = Object.assign(otherNet.state<{ data: { n: number } }, { type: 'GO' }>(), {
+  ...realNet.state,
+})
+const assignedOtherDefine = Object.assign(otherNet.define('target')<{ data: { n: number } }>(), {
+  ...realNet.define,
+})
+const assignedOtherBuilder = Object.assign(otherNet.state, { ...realNet.state })
+const assignedBareDefiner = Object.assign(state<{ data: { n: number } }, { type: 'GO' }>(), { ...realNet.state })
 export const s1 = mergedS.state<{ data: { n: number } }, { type: 'GO' }>()({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
@@ -640,6 +655,30 @@ export const r5 = savedNetDefiner({
 export const r6 = savedPlainDefiner({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r7 = makeStateDefiner()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r8 = makeBoxDefiner()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r9 = assignedOtherDefiner({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r10 = assignedOtherDefine({
+  data: { n: 0 },
+  on: { X: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r11 = assignedOtherBuilder<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r12 = assignedBareDefiner({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
 })`)
       deepStrictEqual(edges(spreadS!), ['tell system target X', 'tell peer other X'])
       deepStrictEqual(edges(spreadD!), ['tell system target X', 'tell peer other X'])
@@ -650,6 +689,12 @@ export const r6 = savedPlainDefiner({
       deepStrictEqual(edges(reassignedParam!), ['tell system target X'])
       deepStrictEqual(edges(storedNet!), ['tell peer target X'])
       deepStrictEqual(edges(storedPlain!), ['tell system target X'])
+      deepStrictEqual(edges(inlineStateFactory!), ['tell peer target X'])
+      deepStrictEqual(edges(inlineDefineFactory!), ['tell peer target X'])
+      deepStrictEqual(edges(spreadAssignOtherDefiner!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadAssignOtherDefine!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadAssignOtherBuilder!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadAssignBareDefiner!), ['tell system target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [
