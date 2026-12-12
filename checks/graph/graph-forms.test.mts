@@ -480,6 +480,91 @@ export default realNet.state
       deepStrictEqual(edges(fromNsDestr!), ['tell peer target X'])
       deepStrictEqual(edges(fromBarrelDestr!), ['tell peer target X'])
       deepStrictEqual(edges(fromDefaultExport!), ['tell peer target X'])
+      // Overwritten `state`/`define` on `Object.assign` intersections and merged `DefinedNet`s must NOT misclassify
+      // system tells as peer tells; element access (`net['state']`, `net['define']`), computed-key destructuring,
+      // and namespace/destructured default exports MUST preserve peer resolution.
+      const [
+        overwrittenState,
+        overwrittenStateDestr,
+        overwrittenDefine,
+        mergedNets,
+        elemState,
+        elemDefine,
+        computedState,
+        computedDefine,
+        nsDefaultProp,
+        nsDefaultDestr,
+      ] = compiled(
+        `
+import * as extMod from './ext.ts'
+type RealNet = { here: { box: { events: { type: 'GO' } } }; peers: { target: { events: { type: 'X' } } }; views: {} }
+type OtherNet = { here: {}; peers: { other: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const otherNet = defineNet<OtherNet>({ peers: { other: true } })
+const owState = Object.assign({}, realNet, { state })
+const { state: owStateDestr } = owState
+const owDefine = Object.assign({}, realNet, { define: (_name: string) => state })
+const merged = Object.assign({}, realNet, otherNet)
+const { ['state']: compS, ['define']: compD } = realNet
+const { default: destrDefault } = extMod
+export const s1 = owState.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s2 = owStateDestr<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s3 = owDefine.define('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s4 = merged.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s5 = realNet['state']<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s6 = realNet['define']('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s7 = compS<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s8 = compD('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s9 = extMod.default<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s10 = destrDefault<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`,
+        {
+          'ext.ts': `import { defineNet } from '${door}'
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+export default realNet.state
+`,
+        },
+      )
+      deepStrictEqual(edges(overwrittenState!), ['tell system target X'])
+      deepStrictEqual(edges(overwrittenStateDestr!), ['tell system target X'])
+      deepStrictEqual(edges(overwrittenDefine!), ['tell system target X'])
+      deepStrictEqual(edges(mergedNets!), ['tell system target X'])
+      deepStrictEqual(edges(elemState!), ['tell peer target X'])
+      deepStrictEqual(edges(elemDefine!), ['tell peer target X'])
+      deepStrictEqual(edges(computedState!), ['tell peer target X'])
+      deepStrictEqual(edges(computedDefine!), ['tell peer target X'])
+      deepStrictEqual(edges(nsDefaultProp!), ['tell peer target X'])
+      deepStrictEqual(edges(nsDefaultDestr!), ['tell peer target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [
