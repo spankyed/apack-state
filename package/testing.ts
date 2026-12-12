@@ -467,7 +467,12 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
     }
   }
 
-  const finish = async <T>(promise: Promise<T>, harness: StoreHarness, what = 'step'): Promise<T> => {
+  const finish = async <T>(
+    promise: Promise<T>,
+    harness: StoreHarness,
+    what = 'step',
+    priorViolation?: () => string | undefined,
+  ): Promise<T> => {
     const { sync, store } = harness
     let settled = false
     let outcome: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown } | undefined
@@ -525,6 +530,8 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
           break
         }
         if (after === committed || (before !== undefined && !(after > before))) {
+          const prior = priorViolation?.()
+          if (prior !== undefined) throw new Error(prior)
           failureDetail = `by the time sync() returns or resolves, what it flushed must have been told to watch.durable (durable=${after}, committed=${committed})`
           break
         }
@@ -587,7 +594,9 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         assertThat(Number.isFinite(c0), `committed() before first step returned non-finite number (${String(c0)})`)
         assertThat(harness.store!.committed() === c0, 'committed() changed without a step')
       }
-      await finish(sys.send(h, { type: 'PUT', value: 'a' }), harness, 'PUT')
+      const stepViolation = (): string | undefined =>
+        stepViolations.length > 0 ? stepViolations.join('; ') : undefined
+      await finish(sys.send(h, { type: 'PUT', value: 'a' }), harness, 'PUT', stepViolation)
       const c1 = harness.store?.committed()
       if (c0 !== undefined && c1 !== undefined) {
         assertThat(Number.isFinite(c1), `committed() after writing step returned non-finite number (${String(c1)})`)
@@ -728,7 +737,7 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
       )
       checkRead('after start')
       for (let i = 1; i <= 3; i++) {
-        await finish(sys.send(h, { type: 'PUT' }), harness, `PUT ${i}`)
+        await finish(sys.send(h, { type: 'PUT' }), harness, `PUT ${i}`, () => regression)
         checkRead(`after PUT ${i}`)
       }
       if (sync !== undefined) {
@@ -768,7 +777,14 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
               },
               committed: () => rawStore.committed(),
               durable: () => rawStore.durable(),
-              watch: (told) => rawStore.watch(told),
+              watch: (told) =>
+                rawStore.watch({
+                  durable: (upTo) => {
+                    if (!Number.isFinite(upTo)) violations.push(`watch durable(${String(upTo)}) saw non-finite number`)
+                    told.durable(upTo)
+                  },
+                  lost: (durable, why) => told.lost(durable, why),
+                }),
             }
       const sys = openSystem(harness, {
         ...(observedStore === undefined ? {} : { store: observedStore }),
@@ -807,7 +823,9 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         )
         const p1 = sys.send(h, { type: 'PUT' })
         const p2 = sys.send(h, { type: 'PUT' })
-        await finish(Promise.all([p1, p2]), harness, 'watermark PUT steps')
+        await finish(Promise.all([p1, p2]), harness, 'watermark PUT steps', () =>
+          violations.length > 0 ? violations.join('; ') : undefined,
+        )
         assertThat(violations.length === 0, violations.join('; '))
         assertThat(
           seen.length === 2 && seen[0] === 1 && seen[1] === 2,
@@ -897,7 +915,11 @@ export const checkStore = async (options: CheckStoreOptions): Promise<readonly S
         }),
       )
       // Step 1 commits and syncs: must survive crash
-      const r1 = await finish(sys.ask(h, 'SAVE', { key: 'k1', value: 'v1' }), harness, 'SAVE(k1)')
+      const r1 = await finish(sys.ask(h, 'SAVE', { key: 'k1', value: 'v1' }), harness, 'SAVE(k1)', () =>
+        maxToldDurable !== undefined && !Number.isFinite(maxToldDurable)
+          ? `watch.durable() reported non-finite number before crash (${String(maxToldDurable)})`
+          : undefined,
+      )
       assertThat(r1.ok && r1.value === 'k1', 'step 1 SAVE(k1) did not succeed')
       assertThat(peerKeys.length === 1 && peerKeys[0] === 'k1', `expected peer ['k1'], got [${peerKeys.join(', ')}]`)
       assertThat(defects.length === 0, `unexpected step 1 defects: ${defects.map((d) => d.message).join('; ')}`)

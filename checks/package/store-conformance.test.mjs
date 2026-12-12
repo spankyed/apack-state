@@ -2847,4 +2847,145 @@ test('checkStore has a firing lying store for every store-reachable contract ass
       /store\.step\(\) returned commit 2 but store\.committed\(\) is NaN/,
     )
   }
+
+  // D-1: Case 3 surfaces recorded watch.durable(NaN) violation ahead of finish()'s generic sync settle error
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let tells = 0
+            return {
+              store: {
+                ...s.store,
+                watch: (t) =>
+                  s.store.watch({
+                    durable: (upTo) => {
+                      tells += 1
+                      if (c === 3 && tells === 3) {
+                        t.durable(Number.NaN)
+                        return
+                      }
+                      t.durable(upTo)
+                    },
+                    lost: (d, why) => t.lost(d, why),
+                  }),
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+            }
+          },
+        }),
+      /store check "what a store calls durable never goes back" failed: watch durable\(NaN\) saw non-finite number/,
+    )
+  }
+
+  // D-1: Case 4 surfaces recorded watch.durable(NaN) violation ahead of finish()'s generic sync settle error
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let tells = 0
+            return {
+              store: {
+                ...s.store,
+                watch: (t) =>
+                  s.store.watch({
+                    durable: (upTo) => {
+                      tells += 1
+                      if (c === 4 && tells === 1) {
+                        t.durable(Number.NaN)
+                        return
+                      }
+                      t.durable(upTo)
+                    },
+                    lost: (d, why) => t.lost(d, why),
+                  }),
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+            }
+          },
+        }),
+      /store check "with a watermark, nothing leaves ahead of durability and outputs match committed rows" failed: watch durable\(NaN\) saw non-finite number/,
+    )
+  }
+
+  // D-1: Case 1 and Case 5 surface recorded step/watch violations ahead of finish()'s generic sync settle error
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let steps = 0
+            return {
+              store: {
+                ...s.store,
+                step: (run) => {
+                  steps += 1
+                  const ended = s.store.step(run)
+                  if (c === 1 && steps === 2 && ended.kind === 'committed') return { kind: 'committed', commit: 99 }
+                  return ended
+                },
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+            }
+          },
+        }),
+      /store check "commit advances monotonically and committed\(\) only reads" failed: store\.step\(\) returned commit 99 but store\.committed\(\) is 1/,
+    )
+  }
+  {
+    const nextCase = caseCounter()
+    await rejects(
+      () =>
+        checkStore({
+          create: () => {
+            const c = nextCase()
+            const { schedule } = manualSchedule()
+            const s = sim(schedule, { watermark: true })
+            let tells = 0
+            return {
+              store: {
+                ...s.store,
+                watch: (t) =>
+                  s.store.watch({
+                    durable: (upTo) => {
+                      tells += 1
+                      if (c === 5 && tells === 1) {
+                        t.durable(Number.NaN)
+                        return
+                      }
+                      t.durable(upTo)
+                    },
+                    lost: (d, why) => t.lost(d, why),
+                  }),
+              },
+              put: s.store.put,
+              get: s.store.get,
+              sync: () => s.store.sync(),
+              crash: () => s.store.crash().durable,
+            }
+          },
+        }),
+      /store check "crash between commit and sync lets no unsynced output leave \(prefix equivalence\)" failed: watch\.durable\(\) reported non-finite number before crash \(NaN\)/,
+    )
+  }
 })
