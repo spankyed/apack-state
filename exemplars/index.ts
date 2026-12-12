@@ -26,6 +26,7 @@ export const exemplars: readonly Exemplar[] = [
   { name: 'a read that a newer one replaces, with no handler cancelling it', run: listing },
   { name: 'a state for each open file, started and stopped by the list of them', run: tabs },
   // holds: door.load-asks
+  // holds: door.define-net
   { name: 'a surface loading what it shows by asking the state that holds it', run: surfaceData },
   // holds: door.entered-steps
   // holds: door.draft-edits

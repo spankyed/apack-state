@@ -1440,10 +1440,12 @@ for (const [name, kernel] of kernels) {
 
   // ---- A short hold ----
 
-  test(`${name}: a short hold runs once the entering step has left, reports to its state, and runs its cleanup on exit`, async (t) => {
+  test(`${name}: a short hold runs once the entering step has left, reports to its state, aborts its signal, and runs its cleanup on exit`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const did = []
     let push
+    let watchSignal
+    let watchAborts = 0
     const s = sys.start(
       's',
       state()({
@@ -1455,6 +1457,11 @@ for (const [name, kernel] of kernels) {
             data: { tag: 'o' },
             holds: (hold) => ({
               watch: hold((data, { report, signal }) => {
+                watchSignal = signal
+                signal.addEventListener('abort', () => {
+                  watchAborts += 1
+                  did.push('watch-aborted')
+                })
                 did.push(['hold', data.root, data.tag, signal.aborted])
                 push = (what) => report({ type: 'CHANGED', what })
                 return () => did.push('released')
@@ -1480,21 +1487,198 @@ for (const [name, kernel] of kernels) {
       ],
       'it runs with the data the state was entered with',
     )
+    equal(watchSignal.aborted, false, 'signal stays live after acquire lands')
     push('a')
     push('b')
     await sys.settled()
     equal(sys.read(s).data.seen, ['a', 'b'], 'what it reports is handled by the state, in order')
     sys.send(s, { type: 'CLOSE' })
     await sys.settled()
-    equal(did.slice(2).sort(), ['async-released', 'released'], 'leaving runs each returned cleanup')
+    equal(watchSignal.aborted, true, 'leaving aborts the short hold signal')
+    equal(watchAborts, 1, 'signal aborts once on exit')
+    ok(did.indexOf('watch-aborted') < did.indexOf('released'), 'signal aborts before returned cleanup runs')
+    equal(
+      did.slice(2).sort(),
+      ['async-released', 'released', 'watch-aborted'],
+      'leaving aborts signal and runs each returned cleanup',
+    )
     push('c')
     await sys.settled()
     equal(sys.read(s).data.seen, ['a', 'b'], 'and what it reports after reaches nothing')
     equal(defects, [])
   })
 
+  test(`${name}: a short hold aborts its signal once on exit, close, throw, rejection, in-flight exit, and abort-only teardown`, async (t) => {
+    // 1. close() aborts signal once before returned cleanup, and abort-only (no returned cleanup) runs on exit & close
+    {
+      const { sys, defects } = make(t, kernel)
+      const order = []
+      let closeSignal
+      let abortOnlyExitSignal
+      let abortOnlyCloseSignal
+      let closeAborts = 0
+      let exitOnlyAborts = 0
+      let closeOnlyAborts = 0
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                abortOnlyExit: hold((_d, { signal }) => {
+                  abortOnlyExitSignal = signal
+                  signal.addEventListener('abort', () => {
+                    exitOnlyAborts += 1
+                    order.push('exit-only-aborted')
+                  })
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      sys.start(
+        'stays',
+        state()({
+          holds: (hold) => ({
+            withCleanup: hold((_d, { signal }) => {
+              closeSignal = signal
+              signal.addEventListener('abort', () => {
+                closeAborts += 1
+                order.push('close-aborted')
+              })
+              return () => void order.push('close-cleanup')
+            }),
+            abortOnlyClose: hold((_d, { signal }) => {
+              abortOnlyCloseSignal = signal
+              signal.addEventListener('abort', () => {
+                closeOnlyAborts += 1
+                order.push('close-only-aborted')
+              })
+            }),
+          }),
+        }),
+      )
+      await sys.settled()
+      equal([abortOnlyExitSignal.aborted, closeSignal.aborted, abortOnlyCloseSignal.aborted], [false, false, false])
+      sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal([abortOnlyExitSignal.aborted, exitOnlyAborts], [true, 1], 'abort-only short hold aborts once on exit')
+      sys.close()
+      await sys.settled()
+      equal(
+        [closeSignal.aborted, closeAborts, abortOnlyCloseSignal.aborted, closeOnlyAborts],
+        [true, 1, true, 1],
+        'close() aborts active short holds once each',
+      )
+      ok(order.indexOf('close-aborted') < order.indexOf('close-cleanup'), 'close() aborts before returned cleanup')
+      equal(defects, [])
+    }
+
+    // 2. sync throw and async rejection each abort the signal once (undoing abort listeners) and raise one defect
+    {
+      const { sys, defects } = make(t, kernel)
+      let syncSignal
+      let asyncSignal
+      let syncAborts = 0
+      let asyncAborts = 0
+      const undone = []
+      sys.start(
+        's',
+        state()({
+          holds: (hold) => ({
+            syncThrow: hold((_d, { signal }) => {
+              syncSignal = signal
+              signal.addEventListener('abort', () => {
+                syncAborts += 1
+                undone.push('sync')
+              })
+              throw new Error('sync fail partway')
+            }),
+            asyncReject: hold(async (_d, { signal }) => {
+              asyncSignal = signal
+              signal.addEventListener('abort', () => {
+                asyncAborts += 1
+                undone.push('async')
+              })
+              await Promise.resolve()
+              throw new Error('async fail partway')
+            }),
+          }),
+        }),
+      )
+      await sys.settled()
+      equal([syncSignal.aborted, syncAborts], [true, 1], 'sync throw aborts signal once')
+      equal([asyncSignal.aborted, asyncAborts], [true, 1], 'async rejection aborts signal once')
+      equal(undone.sort(), ['async', 'sync'])
+      equal(defects.length, 2, defects.join('; '))
+      ok(
+        defects.some((m) => /sync fail partway/.test(m)),
+        defects.join('; '),
+      )
+      ok(
+        defects.some((m) => /async fail partway/.test(m)),
+        defects.join('; '),
+      )
+    }
+
+    // 3. async short hold left while still acquiring aborts once (never twice) and still runs its returned cleanup
+    {
+      const { sys, defects } = make(t, kernel)
+      const gate = later()
+      const events = []
+      let inFlightSignal
+      let inFlightAborts = 0
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                slow: hold(async (_d, { signal }) => {
+                  inFlightSignal = signal
+                  signal.addEventListener('abort', () => {
+                    inFlightAborts += 1
+                    events.push('aborted')
+                  })
+                  await gate.promise
+                  return () => void events.push('cleanup')
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      equal(inFlightSignal.aborted, false)
+      sys.send(s, { type: 'LEAVE' })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      equal([inFlightSignal.aborted, inFlightAborts], [true, 1], 'leaving while acquiring aborts immediately')
+      gate.resolve()
+      await sys.settled()
+      equal(inFlightAborts, 1, 'resolving after in-flight exit does not abort a second time')
+      equal(events, ['aborted', 'cleanup'])
+      equal(defects, [])
+    }
+  })
+
   test(`${name}: a short hold that throws or returns a non-function is a defect`, async (t) => {
     const { sys, defects } = make(t, kernel)
+    let badSyncSig
+    let badAsyncSig
+    let badThenSig
+    // oxlint-disable-next-line unicorn/no-thenable
+    const badThen = Object.defineProperty({}, 'then', {
+      get() {
+        throw new Error('short hold then threw')
+      },
+    })
     sys.start(
       's1',
       state()({
@@ -1502,18 +1686,41 @@ for (const [name, kernel] of kernels) {
           throwsSync: hold(() => {
             throw new Error('could not subscribe')
           }),
-          badReturn: hold(() => 5),
-          badAsyncReturn: hold(async () => 42),
+          throwsAsync: hold(async () => {
+            await Promise.resolve()
+            throw new Error('async subscribe failed')
+          }),
+          badReturn: hold((_d, { signal }) => {
+            badSyncSig = signal
+            return 5
+          }),
+          badAsyncReturn: hold(async (_d, { signal }) => {
+            badAsyncSig = signal
+            return 42
+          }),
+          badThenReturn: hold((_d, { signal }) => {
+            badThenSig = signal
+            return badThen
+          }),
         }),
       }),
     )
     await sys.settled()
-    equal(defects.length, 3, defects.join('; '))
+    equal(defects.length, 5, defects.join('; '))
     ok(
       defects.some((m) => /could not subscribe/.test(m)),
       defects.join('; '),
     )
+    ok(
+      defects.some((m) => /async subscribe failed/.test(m)),
+      defects.join('; '),
+    )
+    ok(
+      defects.some((m) => /short hold then threw/.test(m)),
+      defects.join('; '),
+    )
     equal(defects.filter((m) => /gives what lets go of it/.test(m)).length, 2, defects.join('; '))
+    equal([badSyncSig.aborted, badAsyncSig.aborted, badThenSig.aborted], [true, true, true])
   })
 
   test(`${name}: a short hold cleanup that throws is a defect`, async (t) => {
@@ -1862,6 +2069,93 @@ for (const [name, kernel] of kernels) {
     equal(did, ['late'], 'and it ran once')
   })
 
+  test(`${name}: a deferred cleanup resolving to an object whose then getter throws fails the work`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    let ended
+    // oxlint-disable-next-line unicorn/no-thenable
+    const throwingThen = Object.defineProperty({}, 'then', {
+      get() {
+        throw new Error('nested then threw')
+      },
+    })
+    sys.start(
+      's',
+      state()({
+        run: (run) =>
+          run({
+            work: (_input, { defer }) => {
+              defer(() => ({
+                // oxlint-disable-next-line unicorn/no-thenable
+                then: (resolve) => {
+                  queueMicrotask(() => resolve(throwingThen))
+                },
+              }))
+              return 'ok'
+            },
+            done: (outcome) => {
+              ended = outcome
+            },
+          }),
+      }),
+    )
+    await sys.settled()
+    equal(ended.ok, false)
+    ok(/nested then threw/.test(ended.failure.message), ended.failure.message)
+    equal(defects, [])
+  })
+
+  test(`${name}: a defer called after its work has settled runs at once in order, reports rejections as defects, and does not hold settled or idle`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const order = []
+    let leakedDefer
+    const firstGate = later()
+    const unhandled = []
+    const onUnhandled = (reason) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    t.after(() => process.off('unhandledRejection', onUnhandled))
+    sys.start(
+      's',
+      state()({
+        run: (run) =>
+          run({
+            work: (_input, { defer }) => {
+              leakedDefer = defer
+              return 'done'
+            },
+            done: () => {},
+          }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.idle(), true)
+
+    leakedDefer(async () => {
+      order.push('first-start')
+      await firstGate.promise
+      order.push('first-end')
+    })
+    leakedDefer(() => {
+      order.push('second')
+    })
+    leakedDefer(async () => {
+      order.push('third-reject')
+      throw new Error('late reject')
+    })
+
+    equal(order, ['first-start'], 'first late cleanup started at once; later ones queue behind it')
+    equal(sys.idle(), true, 'a post-settlement defer does not hold idle false')
+    await sys.settled()
+    equal(order, ['first-start'], 'settled() resolves without waiting for post-settlement defer')
+
+    firstGate.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await sys.settled()
+    equal(order, ['first-start', 'first-end', 'second', 'third-reject'])
+    equal(defects.length, 1, defects.join('; '))
+    ok(/late reject/.test(defects[0]), defects[0])
+    equal(unhandled, [], 'no unhandled rejection from a rejecting post-settlement defer')
+  })
+
   // ---- A step on entry ----
 
   test(`${name}: entered runs inside the move that enters its state, and its move is made once all is entered`, async (t) => {
@@ -1921,9 +2215,11 @@ for (const [name, kernel] of kernels) {
     equal([sys.read(s).at, ran], ['c', ['b']])
   })
 
-  test(`${name}: a state has no setup, and an entered that gives a function fails the step that entered it`, async (t) => {
+  test(`${name}: a state has no setup or effect, and an entered that gives a function fails the step that entered it`, async (t) => {
     throws(() => state()({ setup: () => {} }), /has a setup: what it does as it is entered is its entered/)
     throws(() => state()({ initial: 'a', states: { a: { setup: undefined } } }), /the state at 'a' has a setup/)
+    throws(() => state()({ effect: () => {} }), /has an effect: what it holds outside is its holds/)
+    throws(() => state()({ initial: 'a', states: { a: { effect: undefined } } }), /the state at 'a' has an effect/)
     const { sys, defects } = make(t, kernel)
     const s = sys.start(
       's',

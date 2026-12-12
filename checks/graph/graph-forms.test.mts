@@ -63,6 +63,7 @@ export const g = state<S, { type: 'EDIT' } | { type: 'BUMP' }>()({
     () => {
       const [g] = compiled(`
 type S = { states: { watching: {}; seen: {} } }
+const namedShortHold = (_data: unknown) => () => void 0
 export const g = state<S, never, {}, { type: 'TICK' }>()({
   initial: 'watching',
   internal: { TICK: () => ({ at: 'seen' }) },
@@ -78,6 +79,7 @@ export const g = state<S, never, {}, { type: 'TICK' }>()({
     seen: {
       holds: (hold) => ({
         quiet: hold((_data) => () => void 0),
+        named: hold(namedShortHold),
       }),
     },
   },
@@ -393,8 +395,9 @@ export const bare = forged.state<{ data: { n: number } }, { type: 'GO' }>()({
       deepStrictEqual(edges(spoofedDestructured!), ['tell system target X'])
       deepStrictEqual(edges(spreadBare!), ['tell system target X'])
       // Destructuring a non-net property from an object intersecting `DefinedNet` must NOT treat it as a peer net,
-      // while destructuring a real `net.state` from a wrapper object MUST preserve peer resolution.
-      const [extLocal, extNamespace, wrappedDestr] = compiled(
+      // while destructuring or accessing a real `net.state` through shorthand objects and namespace-exported bindings
+      // MUST preserve peer resolution.
+      const [extLocal, extNamespace, wrappedDestr, fromShorthandDestr, fromNsBinding, fromShorthandProp] = compiled(
         `
 import * as extMod from './ext.ts'
 type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
@@ -403,6 +406,9 @@ const ext = Object.assign({}, realNet, { plain: state })
 const { plain } = ext
 const box = { make: realNet.state }
 const { make } = box
+const netState = realNet.state
+const shortBox = { netState }
+const { netState: fromShort } = shortBox
 export const a = plain<{ data: { n: number } }, { type: 'GO' }>()({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
@@ -414,18 +420,34 @@ export const b = extMod.plain<{ data: { n: number } }, { type: 'GO' }>()({
 export const c = make<{ data: { n: number } }, { type: 'GO' }>()({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const d = fromShort<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const e = extMod.realState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const f = shortBox.netState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
 })`,
         {
           'ext.ts': `import { defineNet, state } from '${door}'
 type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
 const realNet = defineNet<RealNet>({ peers: { target: true } })
 export const { plain } = Object.assign({}, realNet, { plain: state })
+export const { state: realState } = realNet
 `,
         },
       )
       deepStrictEqual(edges(extLocal!), ['tell system target X'])
       deepStrictEqual(edges(extNamespace!), ['tell system target X'])
       deepStrictEqual(edges(wrappedDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(fromShorthandDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(fromNsBinding!), ['tell peer target X'])
+      deepStrictEqual(edges(fromShorthandProp!), ['tell peer target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [

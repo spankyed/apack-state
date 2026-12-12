@@ -1176,4 +1176,43 @@ export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} ...sub }
       ok(!(result.mod.wrote as { threw: boolean }).threw, 'the write is made')
     },
   ],
+  [
+    'a namespace-exported const holding defineNet or its destructured state or bare state is mutable and not trusted as read-only',
+    async () => {
+      for (const nsBody of [
+        `export namespace NS {
+  export const net = defineNet<{ here: {}; peers: {}; views: {} }>()
+}
+;(NS as unknown as { net: { state: () => (d: { states: { a: Tabled } }) => unknown } }).net = {
+  state: () => (d) => { d.states.a.on.GO = armsU; return d },
+}
+export namespace NS {
+  export const mut = net.state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+        `export namespace NS {
+  export const { state: s } = defineNet<{ here: {}; peers: {}; views: {} }>()
+}
+;(NS as unknown as { s: () => (d: { states: { a: Tabled } }) => unknown }).s = () => (d) => {
+  d.states.a.on.GO = armsU
+  return d
+}
+export namespace NS {
+  export const mut = s<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+        `export namespace NS {
+  export const s = state
+}
+;(NS as unknown as { s: () => (d: { states: { a: Tabled } }) => unknown }).s = () => (d) => {
+  d.states.a.on.GO = armsU
+  return d
+}
+export namespace NS {
+  export const mut = s<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+      ]) {
+        const source = `${SUB}${nsBody}\n${stateWith('{ ...sub }')}`
+        notDenied(await seen(source, { transpile: true }))
+      }
+    },
+  ],
 ])

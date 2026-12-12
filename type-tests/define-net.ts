@@ -1,6 +1,6 @@
-// `defineNet`: declaring a net once and reusing `net.define(name)`, `net.state`, and `system(net, options)` without
-// repeating `<N>` or `{ peers }`. Nothing here runs.
-import { defineNet, system, type DefinedNet, type Handle, type Net, type State } from '../package/index.ts'
+// holds: door.define-net
+// `defineNet`: declaring a net once and reusing `net.define(name)` and `net.state` without repeating `<N>` or `{ peers }`. Nothing here runs.
+import { defineNet, system, type DefinedNet, type Handle, type State } from '../package/index.ts'
 
 type AppNet = {
   here: {
@@ -162,8 +162,8 @@ export const helperChild = appNet.state<{ data: { n: number } }, { type: 'BUMP' 
   },
 })
 
-// `system(appNet, options)` infers `AppNet` directly without `<AppNet>` or `this` hack
-const sys = system(appNet)
+// `system<AppNet>()` runs states defined through `appNet.define` and `appNet.state`
+const sys = system<AppNet>()
 const editorHandle: Handle<EditorShape, AppNet['here']['editor']['events'], AppNet['here']['editor']['asks']> =
   sys.start('editor', editor)
 void sys.send(editorHandle, { type: 'CLEAR' })
@@ -172,22 +172,43 @@ sys.peer('git', { tell: () => {} })
 // @ts-expect-error undeclared peer name
 sys.peer('unknown', { tell: () => {} })
 
-// `system(appNet, options)` with explicit options
-export const sysWithOptions = system(appNet, { onDefect: () => {} })
-
-// A net with a custom `resolve` cannot be passed to `system(net)` (prevents silent peer/ref mismatch)
+// `defineNet` accepts a custom `resolve` alongside `peers`
 export const packNet = defineNet<AppNet>({ peers: { git: true }, resolve: (name) => `pack/${name}` })
-packNet satisfies DefinedNet<AppNet, true>
-// @ts-expect-error resolving nets must not be passed to system(net)
-export const badResolvingSystem = system(packNet)
+packNet satisfies DefinedNet<AppNet>
 
-// A hand-typed `DefinedNet<BadNet, false>` declaring `args: undefined` is still refused by `system(net)`
-declare const handBadNet: DefinedNet<BadNet, false>
-// @ts-expect-error net declaring args: undefined is refused by system(net)
-export const badNetSystem = system(handBadNet)
+// A hand-typed `DefinedNet<BadNet>` declaring `args: undefined`
+declare const handBadNet: DefinedNet<BadNet>
 
-// Generic wrapper over `DefinedNet<N, false>` still compiles cleanly with `system(net)`
-export const makeGenericSystem = <N extends Net>(net: DefinedNet<N, false>) => system(net)
+// `net.state` enforces `OnlyAnswers` even when answers are returned through a variable
+export const extraAskInNetState = appNet.state<EditorShape, never, { PING: { answer: string } }>()({
+  data: { text: '' },
+  initial: 'idle',
+  // @ts-expect-error answers what its asks do not declare: EXTRA
+  answers: (answer) => {
+    const table = {
+      PING: answer({ work: async () => 'pong' }),
+      EXTRA: answer({ work: async () => 1 }),
+    }
+    return table
+  },
+  states: { idle: {}, saving: {} },
+})
+
+// `net.define` enforces `PlainDeclared` on inherited events/asks/internal and `ArgsDeclared` on its net
+export const nonPlainInternalInDefine = appNet.define('log')<{}, { type: 'BAD'; when: Date }>()(
+  // @ts-expect-error Date is not plain data in net.define internal events
+  {},
+)
+type BadPlainNet = { here: { bad: { events: { type: 'BAD'; when: Date } } }; peers: {}; views: {} }
+declare const badPlainNet: DefinedNet<BadPlainNet>
+export const nonPlainInheritedInDefine = badPlainNet.define('bad')<{}>()(
+  // @ts-expect-error Date in inherited net events is refused by PlainDeclared in net.define
+  {},
+)
+export const badNetDefine = handBadNet.define('bad')<{}>()(
+  // @ts-expect-error net declaring args: undefined is refused by net.define
+  {},
+)
 
 // `net.define` enforces `OnlyStarts`, `Unshadowed`, and `EnteredUndoesNothing`
 type KidShape = { data: { k: number } }

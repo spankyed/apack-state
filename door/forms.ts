@@ -544,26 +544,96 @@ const deferring = (fn: unknown): unknown => {
   }
 }
 
+type ListenableSignal = Signal & {
+  readonly addEventListener?: (type: 'abort', listener: () => void) => void
+  readonly removeEventListener?: (type: 'abort', listener: () => void) => void
+}
+
+/**
+ * A short hold's own signal, linked to the host's acquire signal so leaving while acquiring aborts immediately, and
+ * kept alive until `abort()` runs on release, close, or acquire failure — aborting once and never twice.
+ */
+const holdSignal = (
+  hostSignal: ListenableSignal | undefined,
+): { readonly signal: Signal; readonly abort: () => void } => {
+  const Controller = (globalThis as { readonly AbortController?: new () => { signal: Signal; abort: () => void } })
+    .AbortController
+  let signal: Signal
+  let rawAbort: () => void
+  if (Controller !== undefined) {
+    const controller = new Controller()
+    signal = controller.signal
+    rawAbort = () => controller.abort()
+  } else {
+    const fallback = { aborted: false }
+    signal = fallback
+    rawAbort = () => void (fallback.aborted = true)
+  }
+  let aborted = false
+  let unlisten: (() => void) | undefined
+  const abort = (): void => {
+    if (aborted) return
+    aborted = true
+    const detach = unlisten
+    unlisten = undefined
+    detach?.()
+    rawAbort()
+  }
+  if (hostSignal !== undefined) {
+    if (hostSignal.aborted) {
+      abort()
+    } else if (typeof hostSignal.addEventListener === 'function') {
+      hostSignal.addEventListener('abort', abort)
+      unlisten = () => hostSignal.removeEventListener?.('abort', abort)
+    }
+  }
+  return { signal, abort }
+}
+
+interface ShortHeld {
+  readonly abort: () => void
+  readonly cleanup: (() => unknown) | undefined
+}
+
 /**
  * A short hold written as a function, turned into the contract `Hold` it is: `args` hands the state's data, `acquire`
- * runs the function with `(data, { signal, report })` and checks that it gives a cleanup function or nothing, and
- * `release` calls that cleanup and returns its result so the host waits on an asynchronous cleanup.
+ * runs the function with `(data, { signal, report })` on a signal that lives until the hold is let go and checks that
+ * it gives a cleanup function or nothing, and `release` aborts that signal once before calling the returned cleanup
+ * and returning its result so the host waits on an asynchronous cleanup.
  */
 const shortHold = (acquire: Fn): Table => ({
   args: (data: Data) => data,
   acquire: (input: unknown, scope: unknown): unknown => {
-    const check = (value: unknown): (() => unknown) | undefined => {
-      if (value === undefined) return undefined
+    const hostScope = scope as { readonly signal?: ListenableSignal; readonly report: unknown }
+    const own = holdSignal(hostScope.signal)
+    const check = (value: unknown): ShortHeld => {
+      if (value === undefined) return { abort: own.abort, cleanup: undefined }
       if (typeof value !== 'function') {
         throw new TypeError('a hold gives what lets go of it, a function, or nothing')
       }
-      return value as () => unknown
+      return { abort: own.abort, cleanup: value as () => unknown }
     }
-    const gave = acquire(input, scope)
+    let gave: unknown
+    try {
+      gave = acquire(input, { signal: own.signal, report: hostScope.report })
+    } catch (error) {
+      own.abort()
+      throw error
+    }
     const inspected = inspectThenable(gave)
-    if (inspected.kind === 'threw') throw inspected.error
-    if (inspected.kind === 'value') return check(inspected.value)
-    const box = deferredBox<(() => unknown) | undefined>()
+    if (inspected.kind === 'threw') {
+      own.abort()
+      throw inspected.error
+    }
+    if (inspected.kind === 'value') {
+      try {
+        return check(inspected.value)
+      } catch (error) {
+        own.abort()
+        throw error
+      }
+    }
+    const box = deferredBox<ShortHeld>()
     adopt(
       inspected.target,
       inspected.fn,
@@ -571,14 +641,22 @@ const shortHold = (acquire: Fn): Table => ({
         try {
           box.resolve(check(value))
         } catch (error) {
+          own.abort()
           box.reject(error)
         }
       },
-      (error) => box.reject(error),
+      (error) => {
+        own.abort()
+        box.reject(error)
+      },
     )
     return box.thenable
   },
-  release: (cleanup: unknown) => (typeof cleanup === 'function' ? (cleanup as () => unknown)() : undefined),
+  release: (held: unknown) => {
+    const { abort, cleanup } = held as ShortHeld
+    abort()
+    return cleanup !== undefined ? cleanup() : undefined
+  },
 })
 
 /** What the door adds to a state at `path` and the states inside it, under the root `root`. */
@@ -596,6 +674,9 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
     throw new TypeError(
       `the state at '${path}' has a setup: what it does as it is entered is its entered, and what it holds outside its holds`,
     )
+  }
+  if ('effect' in typed) {
+    throw new TypeError(`the state at '${path}' has an effect: what it holds outside is its holds`)
   }
   const entered = typed['entered']
   if (entered !== undefined) {

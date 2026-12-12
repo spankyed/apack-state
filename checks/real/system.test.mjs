@@ -328,6 +328,8 @@ for (const [name, kernel] of kernels) {
     const heard = []
     sys.peer('pack/shell', (event) => void heard.push(`${event.type} ${event.path}`))
     let push
+    let watchSignal
+    let watchAborts = 0
     const kid = defineNet({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } }).state()({
       data: { path: 'p' },
       initial: 'open',
@@ -341,7 +343,11 @@ for (const [name, kernel] of kernels) {
             },
           },
           holds: (hold) => ({
-            watch: hold((data, { report }) => {
+            watch: hold((data, { report, signal }) => {
+              watchSignal = signal
+              signal.addEventListener('abort', () => {
+                watchAborts += 1
+              })
               push = (path) => report({ type: 'FORWARD', path })
               report({ type: 'FORWARD', path: data.path })
               return () => {}
@@ -362,8 +368,10 @@ for (const [name, kernel] of kernels) {
     await shownOnce(sys, parent, (read) => read?.data.ready.length === 1)
     await sys.settled()
     equal([heard, sys.read(parent).data.ready], [['OPENED p'], ['p']], 'the peer is told, and the starter reported to')
+    equal(watchSignal.aborted, false, 'signal is not aborted while held')
     await sys.send(sys.child(parent, 'kid'), { type: 'CLOSE' })
     await sys.settled()
+    equal([watchSignal.aborted, watchAborts], [true, 1], 'leaving aborts the short hold signal once')
     push('late')
     await sys.settled()
     await sleep(20)

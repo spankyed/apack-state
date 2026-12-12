@@ -193,12 +193,10 @@ What a system adds for a program, each held by a claim:
   update is an input. `windowFrame` is the frame of a window: a paint while it shows, a turn while it is hidden.
 - **What is sent and asked can be awaited.** `send` settles once the step it began has left, so what is read then
   is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
-- **A system may be held to a net**, `system<N>()` or `system(net, options)`: its peers are then the names `N`
-  declares, none where it declares none or says nothing of peers, each told that peer's events as `Read` types them.
-  Passing a net made by `defineNet` infers `N` from it; a resolving net (`defineNet<N>({ resolve })`) is refused at
-  compile time and at run time, since it does not name one flat system. One held to no net takes any name. A peer is a
-  function or a port, so the port of a transport is a peer as it is. A system held to a net is a `System` for whatever
-  takes one.
+- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, none where it declares
+  none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net takes any name.
+  A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a net is a `System`
+  for whatever takes one.
 - **A net's `peers` may be written optional.** The names it declares are its peers all the same, for a system as for
   `defineNet` and every form that tells or asks a peer, as `legacy` took them.
 - **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
@@ -864,10 +862,14 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   and a load that asks is given the fields its `from` names, as every other load is.
 - **A short hold is a function in `holds`**: `hold((data, { signal, report }) => cleanup)` compiles into a contract
   `Hold` whose `args` hands the state's data, whose `acquire` checks that the sync or async return is a cleanup
-  function or `undefined`, and whose `release` calls that cleanup and returns its result so the host waits on an
-  asynchronous cleanup. It has `report` (to its own state) and no `tell`: a hold that needs to tell a peer reports to
-  an `internal` handler, which tells. Being a hold, one on a state left in the step that enters it is withdrawn with
-  the rest of what that step began: it never runs, and nothing of it is undone.
+  function or `undefined`, and whose `release` aborts its signal once, then calls that cleanup and returns its result
+  so the host waits on an asynchronous cleanup. Both hold forms follow one signal rule: a signal lives as long as the
+  call it was handed to — a contract hold's `acquire` signal ends when `acquire` lands (held by
+  `checks/differential/host.test.mjs`), while a short hold's function is the whole hold so its signal lives until the
+  hold is let go (aborting once on state exit, `close()`, acquire throw/rejection, or leaving while still acquiring).
+  It has `report` (to its own state) and no `tell`: a hold that needs to tell a peer reports to an `internal` handler,
+  which tells. Being a hold, one on a state left in the step that enters it is withdrawn with the rest of what that
+  step began: it never runs, and nothing of it is undone.
 - **What is held is released where it was acquired, and asynchronous cleanups are waited for (`door.cleanup-waited`).**
   What a state holds outside the system is released by its hold's `release` (or its short hold's returned cleanup) when
   the state is left, and the host waits on any promise returned. What work holds is released by work's `defer`, when

@@ -6,7 +6,6 @@ import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
 import { answered, state, defineNet, peersOf } from '../../door/index.ts'
-import { system } from '../../package/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -744,7 +743,7 @@ for (const [name, kernel] of kernels) {
     equal(asked, ['s/kid', 's/kid'], 'and work asks it, and a forward to it asks it, by its address')
   })
 
-  test(`${name}: defineNet shares peers and resolve across net.define and net.state, and system(net) refuses a resolving net`, async () => {
+  test(`${name}: defineNet shares peers and resolve across net.define and net.state`, () => {
     const net = defineNet({ peers: { git: true } })
     equal(net.peers, ['git'])
     equal(net.resolve('editor'), 'editor')
@@ -761,33 +760,28 @@ for (const [name, kernel] of kernels) {
     const b = bench(kernel)
     b.start('editor', s1)
     equal(only(b.event('editor', 'GO'), 'send').peer, 'git')
-    const sysDefects = []
-    const sys = system(net, { onDefect: (defect) => void sysDefects.push(defect.message) })
-    const heard = []
-    sys.peer('git', (ev) => void heard.push(ev.type))
-    const h = sys.start('editor', s1)
-    await sys.send(h, { type: 'GO' })
-    await sys.settled()
-    equal(heard, ['SYNC'])
-    const bad = sys.start(
-      'bad',
-      state()({
-        on: {
-          BOOM: () => {
-            throw new Error('forwarded-options-defect')
-          },
-        },
-      }),
-    )
-    await sys.send(bad, { type: 'BOOM' })
-    await sys.settled()
-    equal(sysDefects.length, 1, 'system(net, options) forwards its second options argument')
-    ok(/forwarded-options-defect/.test(sysDefects[0]), sysDefects[0])
-    sys.close()
 
     const packNet = defineNet({ peers: { git: true }, resolve: (bare) => `pack/${bare}` })
     equal(packNet.peers, ['pack/git'])
     equal(packNet.resolve('editor'), 'pack/editor')
-    throws(() => system(packNet), /cannot take a net with a custom resolve/)
+    const p1 = packNet.define('editor')()({
+      data: { n: 0 },
+      on: {
+        GO: (_e, { tell }) => void tell('git', { type: 'SYNC' }),
+        PING: (_e, { data }) => ({ data: { n: data.n + 1 } }),
+      },
+    })
+    const p2 = packNet.state()({
+      data: { n: 0 },
+      on: { GO: (_e, { tell }) => void tell('editor', { type: 'PING' }) },
+    })
+    equal(peersOf(p1), ['pack/git'])
+    equal(peersOf(p2), ['pack/git'])
+    const pb = bench(kernel)
+    pb.start('pack/editor', p1)
+    equal(only(pb.event('pack/editor', 'GO'), 'send').peer, 'pack/git')
+    pb.start('pack/helper', p2)
+    pb.event('pack/helper', 'GO')
+    equal(pb.read('pack/editor').data.n, 1, 'net.state resolves bare system names with the shared resolve')
   })
 }

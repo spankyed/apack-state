@@ -508,6 +508,16 @@ const isDefinedNetMember = (
   return Boolean(parent && ts.isInterfaceDeclaration(parent) && parent.name.text === 'DefinedNet')
 }
 
+/** Whether `decl` is a true `const` binding that cannot be reassigned as a namespace property. */
+const isLocalConst = (env: GraphEnv, decl: TS.VariableDeclaration): boolean => {
+  const { ts } = env
+  if (!(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const)) return false
+  const statement = decl.parent.parent
+  const exported =
+    ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+  return !(exported && ts.isModuleBlock(statement.parent))
+}
+
 /** Whether `expr` traces strictly through parens, `satisfies`, `const` aliases, and namespace imports to `defineNet` in `stateFile`. */
 const isDefineNetRef = (env: GraphEnv, expr: TS.Node, stateFile: TS.SourceFile, seen = new Set<TS.Node>()): boolean => {
   const { ts, checker } = env
@@ -520,11 +530,7 @@ const isDefineNetRef = (env: GraphEnv, expr: TS.Node, stateFile: TS.SourceFile, 
     if (decl.getSourceFile() === stateFile) {
       return ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === 'defineNet'
     }
-    if (
-      ts.isVariableDeclaration(decl) &&
-      Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
-      decl.initializer
-    ) {
+    if (ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
       return isDefineNetRef(env, decl.initializer, stateFile, seen)
     }
     return false
@@ -562,12 +568,7 @@ const isDirectDefineNet = (
   if (ts.isIdentifier(cur)) {
     const sym = resolveAlias(env, symbolOfExpr(env, cur))
     const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
-    if (
-      decl &&
-      ts.isVariableDeclaration(decl) &&
-      Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
-      decl.initializer
-    ) {
+    if (decl && ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
       return isDirectDefineNet(env, decl.initializer, stateFile, seen)
     }
   }
@@ -577,12 +578,7 @@ const isDirectDefineNet = (
     if (baseDecl && ts.isNamespaceImport(baseDecl)) {
       const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
       const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
-      if (
-        decl &&
-        ts.isVariableDeclaration(decl) &&
-        Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
-        decl.initializer
-      ) {
+      if (decl && ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
         return isDirectDefineNet(env, decl.initializer, stateFile, seen)
       }
     }
@@ -622,7 +618,7 @@ const isLibraryStateBuilder = (
     const varDecl = decl.parent.parent
     if (
       !ts.isVariableDeclaration(varDecl) ||
-      !(ts.getCombinedNodeFlags(varDecl) & ts.NodeFlags.Const) ||
+      !isLocalConst(env, varDecl) ||
       !varDecl.initializer ||
       !isDirectDefineNet(env, varDecl.initializer, stateFile, seen)
     ) {
@@ -641,7 +637,7 @@ const isLibraryStateBuilder = (
       if (propDecl && isDefinedNetMember(env, propDecl, stateFile, callCount)) return true
     }
   }
-  if (ts.isVariableDeclaration(decl) && Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) && decl.initializer)
+  if (ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer)
     return isLibraryStateBuilder(env, decl.initializer, stateFile, callCount, seen)
   return false
 }

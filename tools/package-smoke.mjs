@@ -67,7 +67,7 @@ export const told = net.state<{ data: { kid: Started | null } }, { type: 'GO' }>
   on: { GO: (_event, { tell }) => tell('log', { type: 'LINE', line: '' }) },
 })
 const sys = system({ clock: manualClock() })
-export const netSys = system(net, { clock: manualClock() })
+export const netSys = system<Net>({ clock: manualClock() })
 const handle: Handle<{ data: { n: number } }, { type: 'ADD' }> = sys.start('counter', counter)
 sys.send(handle, { type: 'ADD' })
 // @ts-expect-error an event the state does not take

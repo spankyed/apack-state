@@ -1104,13 +1104,19 @@ export const CLAIMS = [
   },
   {
     id: 'door.short-hold',
-    says: 'A short hold (`holds: (hold) => ({ name: hold((data, { signal, report }) => cleanup) })`) is a contract hold whose `args` passes the state’s data, whose `acquire` receives `{ signal, report }` with no `tell` and returns a cleanup function or `undefined` (synchronously or via a promise; anything else is a defect), and whose door-supplied `release` calls the returned cleanup and returns its result so the host waits on an asynchronous cleanup. A hold that needs to tell a peer reports an event to an `internal` handler, which tells. The hold of a state left in the step that enters it is never acquired, and nothing of it is released.',
+    says: 'A short hold (`holds: (hold) => ({ name: hold((data, { signal, report }) => cleanup) })`) is a contract hold whose `args` passes the state’s data, whose `acquire` receives `{ signal, report }` with no `tell` and returns a cleanup function or `undefined` (synchronously or via a promise; anything else is a defect). A signal lives as long as the call it was handed to: a contract hold’s acquire signal ends when `acquire` lands (held by `checks/differential/host.test.mjs`, where an acquired contract hold’s signal is not aborted on `close()`), while a short hold’s function is the whole hold so its signal lives until the hold is let go. Leaving the state (or closing the system) aborts the short hold’s signal once, then calls the returned cleanup and returns its result so the host waits on an asynchronous cleanup; throwing or rejecting in a short hold aborts its signal once too, and leaving while an async short hold is still acquiring aborts it once and never twice. A hold that needs to tell a peer reports an event to an `internal` handler, which tells. The hold of a state left in the step that enters it is never acquired, and nothing of it is released.',
     from: 'held-at-the-edge RFC §6.3, decision 5',
     needs: { ...TYPES, exemplar: 2, real: 5 },
   },
   {
+    id: 'door.define-net',
+    says: '`defineNet<N>(options?)` declares a net once with its runtime `peers` and optional `resolve`, returning a frozen net whose `net.define(name)` inherits the named state’s `events` and `asks` from `N` and whose `net.state` defines any state in `N`, sharing `peers` and `resolve` across both without repeating `<N>` or `{ peers }`. Unknown or union state names, wrong peer names, and wrong asks are refused at compile time.',
+    from: 'held-at-the-edge RFC §6.3, §11 (#237); execution plan, row 7',
+    needs: { ...TYPES, exemplar: 2 },
+  },
+  {
     id: 'door.cleanup-waited',
-    says: 'When a drain resolves, every cleanup that was registered has settled: a short hold’s returned cleanup on release, and every cleanup work registered with `defer`, run sequentially last-first with each awaited before the next, whether the work ended or was dropped. While any cleanup is pending, a drain’s promise and `settled()` stay pending and `idle` stays `false`. A cleanup that rejects is never an unhandled rejection: a short hold’s cleanup or a dropped work’s `defer` raises a defect, and a finished work’s `defer` fails the work.',
+    says: 'When a drain resolves, every cleanup registered while work was running or draining has settled: a short hold’s returned cleanup on release, and every cleanup work registered with `defer` before settling, run sequentially last-first with each awaited before the next, whether the work ended or was dropped. While any such cleanup is pending, a drain’s promise and `settled()` stay pending and `idle` stays `false`. A `defer` called after its work has already settled runs its cleanup at once, in order, with errors reported as defects and no unhandled rejection, and does not hold `settled()` or `idle`. A cleanup that rejects is never an unhandled rejection: a short hold’s cleanup or a dropped work’s `defer` raises a defect, and a finished work’s `defer` fails the work.',
     from: 'held-at-the-edge execution plan, row 7',
     needs: { real: 5 },
   },
