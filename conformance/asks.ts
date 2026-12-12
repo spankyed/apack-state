@@ -207,6 +207,23 @@ export const asks: readonly Case[] = [
             work,
             done: () => 1,
           },
+          BARE_REFUSES: {
+            prepare: (_args, { refuse, tell }) => {
+              store.put('bareRefused', 1)
+              tell({ peer: 'p' }, { type: 'NEVER' })
+              return refuse('busy', 'bare')
+            },
+            work,
+            done: () => 1,
+          },
+          BARE_REFUSES_NO_DONE: {
+            prepare: (_args, { refuse, tell }) => {
+              store.put('bareRefusedNoDone', 1)
+              tell({ peer: 'p' }, { type: 'NEVER' })
+              return refuse('busy', 'bare-no-done')
+            },
+            work,
+          },
           EARLY: {
             prepare: (_args, { refuse }) => {
               store.put('early', 1)
@@ -253,16 +270,27 @@ export const asks: readonly Case[] = [
       )
       equal(only(b.ask('s', 'NONE', 'none', 7), 'launch').input, 7, 'and with no prepare, the ask’s arguments are')
 
-      for (const [name, kind] of [
-        ['THROWS', 'failed'],
-        ['REFUSES', 'busy'],
+      for (const [name, kind, defects, message] of [
+        ['THROWS', 'failed', 1, undefined],
+        ['REFUSES', 'busy', 0, 'no'],
+        ['BARE_REFUSES', 'busy', 0, 'bare'],
+        ['BARE_REFUSES_NO_DONE', 'busy', 0, 'bare-no-done'],
       ] as const) {
         const failed = b.ask('s', name, name)
         equal(of(failed, 'launch'), [], `${name}: a prepare that fails launches nothing`)
         equal(of(failed, 'send'), [], `${name}: says nothing`)
-        equal(answersTo(failed, name).map(kindOf), [kind], `${name}: and ends its ask`)
+        equal(of(failed, 'defect').length, defects, `${name}: defect count matches refusal vs throw`)
+        const [ended] = answersTo(failed, name)
+        equal(kindOf(ended), kind, `${name}: and ends its ask`)
+        if (message !== undefined) {
+          equal(ended && !ended.ok ? ended.failure.message : undefined, message, `${name}: keeps the refusal message`)
+        }
       }
-      equal([store.get('threw'), store.get('refused')], [undefined, undefined], 'and leaves no row')
+      equal(
+        [store.get('threw'), store.get('refused'), store.get('bareRefused'), store.get('bareRefusedNoDone')],
+        [undefined, undefined, undefined, undefined],
+        'and leaves no row',
+      )
 
       const leaves = b.ask('s', 'LEAVES', 'leaves')
       equal(of(leaves, 'launch'), [], 'a prepare whose change leaves the state that answers launches nothing')

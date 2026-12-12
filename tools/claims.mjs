@@ -581,7 +581,7 @@ export const CLAIMS = [
   },
   {
     id: 'answer.typed',
-    says: 'What an answer gives is checked against what its ask declares, given at once or by the `done` of its work, alone or through `answered`. `answered` is given an answer, and what it gives says the answer and the change beside it; an answer of another type, an error that is no refusal, a refusal of a kind the ask does not declare and a change of the wrong type do not compile. A refusal is kept through `answered` from a handler, `prepare` or `done`, with a change beside it or without. An answer by work is answered under its own name, and a handler of the ask and the `done` of its work are given the ask’s arguments as declared.',
+    says: 'What an answer gives is checked against what its ask declares, given at once or by the `done` of its work, alone or through `answered`. `answered` is given an answer, and what it gives says the answer and the change beside it; an answer of another type, an error that is no refusal, a refusal of a kind the ask does not declare and a change of the wrong type do not compile. A refusal is kept through `answered` from a handler, `prepare` or `done`, with a change beside it or without, and a bare `return refuse(...)` is also accepted from a handler, `prepare` (with or without `done`, excluded from `work`’s input and `done`’s `scope.input`) or `done`. An answer by work is answered under its own name, and a handler of the ask and the `done` of its work are given the ask’s arguments as declared.',
     from: `${LEGACY_TYPES}/answers.ts`,
     needs: TYPES,
   },
@@ -749,7 +749,7 @@ export const CLAIMS = [
   // ---- What a state holds ----
   {
     id: 'held.declared',
-    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, unless that step has also left it, and released when the state is left.',
+    says: 'What a state holds outside the kernel is declared on it as an acquire and a release. It is acquired after the step that enters the state commits, unless that step has also left it, and released when the state is left. Its `args`, where given, runs synchronously and returns plain data with no cycles and nothing that could be awaited: one that throws, returns a thenable, or returns a non-plain value or cycle is reported as a defect and the hold is not acquired.',
     from: `${RFC} §11.2, what is left 1`,
     needs: { ...PROTOCOL, exemplar: 2 },
   },

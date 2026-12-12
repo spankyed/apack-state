@@ -337,7 +337,7 @@ A state declares:
 | `data`, with `given` | Its fields. Each belongs to the state that declares it: it starts as declared when that state is entered and is gone when it is left. A field marked `given` must be given |
 | `initial`, `states` | The states inside it and the one it starts in |
 | `on`, `internal` | Handlers of events. `internal` takes only what the state itself raised |
-| `answers` | A function, or `{ prepare?, work, done? }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)` to answer at once and launch nothing; without `done`, `work`’s value is the answer |
+| `answers` | A function, or `{ prepare?, work, done? }`. `prepare` may return `prepared(input, change)` to change its state as it launches, `answered(...)` or a bare `refuse(...)` to end at once and launch nothing, or `forward(...)` to forward instead of launching its own `work`; without `done`, `work`’s value is the answer |
 | `postpones` | Names kept while the state is active |
 | `arms` | Timers a handler may set, one to a name, or with `each` one to a key |
 | `calls` | Work a handler may call by name, each `{ kind, whenPending?, concurrency?, args?, work, progress?, done? }`: a `single` one at a time, an `each` one at a time for each key, a `many` as many as are called |
@@ -354,6 +354,8 @@ Settled in it, each a claim in [claims.md](claims.md):
   when that parent is left: an ask as `unavailable`, an event as a trace. How many one parent keeps is bounded.
 - **What is held** is `acquiring`, then `held`, then `releasing`. A state left while one is being acquired has the
   acquire aborted and what it gives released. The value held stays with the runtime: the kernel knows it by a number.
+  A hold’s `args` is synchronous and returns plain data (no thenables, non-plain values, or cycles); construct
+  non-plain values such as `URL`s, sockets, or handles inside `acquire` instead.
 - **What is held reports through the `report` its `acquire` is given.** Each event reported arrives as an input,
   `reported`, and is taken as an event its state raised, so `internal` handles it. One reported after the state was
   left, or past the limit on steps, takes no step. One that was kept is judged again when it is handled, and

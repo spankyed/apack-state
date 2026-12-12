@@ -777,3 +777,181 @@ export const doneInput = [
     },
   }),
 ]
+
+// Bare return refuse(...) from a sync handler, prepare (with or without done), and done (with or without prepare)
+// compiles and excludes Refusal from work/done input; undeclared refusal kinds do not compile.
+// holds: answer.typed
+export const prepareBareRefusal = [
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: {
+          PREP: ({ after }, { refuse }) => (after === '' ? refuse('empty', 'need text') : ('added' as const)),
+        },
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: {
+          // @ts-expect-error undeclared refusal kind in bare return from sync handler
+          PREP: (_args, { refuse }) => refuse('other', 'not declared'),
+        },
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: ({ after }, { refuse }) => (after === '' ? refuse('empty', 'need text') : after.length),
+            work: async (input) => {
+              const len: number = input
+              return len
+            },
+            done: (outcome, { input, refuse }) => {
+              const len: number = input
+              void len
+              return outcome.ok ? ('added' as const) : refuse('empty', 'failed')
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            work: async (args) => args.after.length,
+            done: (outcome, { refuse }) =>
+              outcome.ok && outcome.value > 0 ? ('added' as const) : refuse('empty', 'empty'),
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: ({ after }, { refuse }) => (after === '' ? refuse('empty', 'need text') : after.length),
+            work: async (input) => {
+              const len: number = input
+              void len
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: (_args, { refuse }) => refuse('empty', 'always refused'),
+            work: async (input) => {
+              const impossible: never = input
+              return impossible
+            },
+            done: (_outcome, { input }) => {
+              const impossible: never = input
+              void impossible
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            // @ts-expect-error undeclared refusal kind in bare return from prepare (with done)
+            prepare: (_args, { refuse }) => refuse('other', 'not declared'),
+            work: async () => 1,
+            done: () => 'added' as const,
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            // @ts-expect-error undeclared refusal kind in bare return from prepare (without done)
+            prepare: (_args, { refuse }) => refuse('other', 'not declared'),
+            work: async () => 'added' as const,
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: ({ after }) => after.length,
+            work: async (n) => n,
+            // @ts-expect-error undeclared refusal kind in bare return from done (with prepare)
+            done: (_outcome, { refuse }) => refuse('other', 'not declared'),
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            work: async (args) => args.after.length,
+            // @ts-expect-error undeclared refusal kind in bare return from done (without prepare)
+            done: (_outcome, { refuse }) => refuse('other', 'not declared'),
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+]
