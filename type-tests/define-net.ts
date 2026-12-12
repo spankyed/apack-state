@@ -47,13 +47,15 @@ type OverlapNet = {
 // @ts-expect-error overlapping state and peer name
 export const overlapNet = defineNet<OverlapNet>({ peers: { git: true } })
 
-// Bad ask (`args: undefined`) in a net is refused directly on `defineNet`
+// Bad ask (`args: undefined`) in a net is refused directly on `defineNet` (both non-resolving and resolving overloads)
 type BadNet = {
   here: { bad: { events: never; asks: { GET: { args: undefined; answer: number } } } }
   views: {}
 }
 // @ts-expect-error ask declaring args: undefined is refused at defineNet
 export const badNet = defineNet<BadNet>()
+// @ts-expect-error ask declaring args: undefined is refused on resolving defineNet overload too
+export const badResolvingNet = defineNet<BadNet>({ resolve: (name) => name })
 
 // `net.define('editor')` inherits `events` and `asks` from `AppNet['here']['editor']`
 type EditorShape = { data: { text: string }; states: { idle: {}; saving: {} }; initial: 'idle' }

@@ -195,8 +195,8 @@ What a system adds for a program, each held by a claim:
   is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
 - **A system may be held to a net**, `system<N>()` or `system(net, options)`: its peers are then the names `N`
   declares, none where it declares none or says nothing of peers, each told that peer's events as `Read` types them.
-  Passing a net made by `defineNet` infers `N` from it; a resolving net (`defineNet<N>(resolve)`) is refused at compile
-  time and at run time, since it does not name one flat system. One held to no net takes any name. A peer is a function
+  Passing a net made by `defineNet` infers `N` from it; a resolving net (`defineNet<N>({ resolve })`) is refused at
+  compile time and at run time, since it does not name one flat system. One held to no net takes any name. A peer is a
   or a port, so the port of a transport is a peer as it is. A system held to a net is a `System` for whatever takes one.
 - **A net's `peers` may be written optional.** The names it declares are its peers all the same, for a system as for
   `defineNet` and every form that tells or asks a peer, as `legacy` took them.

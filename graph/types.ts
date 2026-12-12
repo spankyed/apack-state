@@ -573,6 +573,15 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<str
     if (ts.isPropertyAccessExpression(cur)) {
       const fromNet = definedNetTypeOf(env, checker.getTypeAtLocation(cur.expression))
       if (fromNet) return fromNet
+      const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
+      const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+      if (!decl) return undefined
+      if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
+        return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent))
+      }
+      if (ts.isVariableDeclaration(decl) && decl.initializer) return findNet(decl.initializer)
+      if (ts.isPropertyAssignment(decl)) return findNet(decl.initializer)
+      if (ts.isShorthandPropertyAssignment(decl)) return findNet(decl.name)
       return undefined
     }
     if (!ts.isIdentifier(cur)) return undefined

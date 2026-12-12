@@ -101,3 +101,12 @@ sys.start('o1', optionalGiven, { id: 'a', note: undefined })
 sys.start('o2', optionalGiven, { id: 'a', note: 'hi' })
 // @ts-expect-error wrong type for optional given field `note`
 sys.start('o3', optionalGiven, { id: 'a', note: 42 })
+
+// `any`-typed initialized fields stay in `data` (never misclassified as `given`), while `givenOf<any>()` stays in `given`
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const anyData = { loose: 0 as any, id: givenOf<string>(), extra: givenOf<any>() }
+type AnyShape = InferShape<{ data: typeof anyData }>
+export const anyState = state<AnyShape>()({ data: anyData })
+sys.start('a1', anyState, { id: 'ok', extra: 1 })
+// @ts-expect-error missing required `extra` (from `givenOf<any>()`)
+sys.start('a2', anyState, { id: 'ok' })

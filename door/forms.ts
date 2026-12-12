@@ -24,10 +24,166 @@ import { edited } from './draft.ts'
 type Table = Readonly<Record<string, unknown>>
 type Fn = (...given: unknown[]) => unknown
 
-const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  (typeof value === 'object' || typeof value === 'function') &&
-  value !== null &&
-  typeof (value as { readonly then?: unknown }).then === 'function'
+type Inspected =
+  | { readonly kind: 'value'; readonly value: unknown }
+  | { readonly kind: 'then'; readonly target: unknown; readonly fn: Fn }
+  | { readonly kind: 'threw'; readonly error: unknown }
+
+const inspectThenable = (value: unknown): Inspected => {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return { kind: 'value', value }
+  }
+  let fn: unknown
+  try {
+    fn = (value as { readonly then?: unknown }).then
+  } catch (error) {
+    return { kind: 'threw', error }
+  }
+  return typeof fn === 'function' ? { kind: 'then', target: value, fn: fn as Fn } : { kind: 'value', value }
+}
+
+/** Assimilates a Promises/A+ thenable (once-semantics, recursive unwrapping, catching throws from `.then`). */
+const adopt = (
+  target: unknown,
+  thenFn: Fn,
+  onFulfilled: (value: unknown) => void,
+  onRejected: (error: unknown) => void,
+): void => {
+  let done = false
+  const resolve = (value: unknown): void => {
+    if (done) return
+    done = true
+    if (value === target) {
+      onRejected(new TypeError('Chaining cycle detected'))
+      return
+    }
+    const next = inspectThenable(value)
+    if (next.kind === 'threw') {
+      onRejected(next.error)
+      return
+    }
+    if (next.kind === 'then') {
+      adopt(next.target, next.fn, onFulfilled, onRejected)
+      return
+    }
+    onFulfilled(next.value)
+  }
+  const reject = (error: unknown): void => {
+    if (done) return
+    done = true
+    onRejected(error)
+  }
+  try {
+    thenFn.call(target, resolve, reject)
+  } catch (error) {
+    reject(error)
+  }
+}
+
+interface Chainable<T> extends PromiseLike<T> {
+  then<R1 = T, R2 = never>(
+    onfulfilled?: ((value: T) => R1 | PromiseLike<R1>) | null,
+    onrejected?: ((reason: unknown) => R2 | PromiseLike<R2>) | null,
+  ): Chainable<R1 | R2>
+  catch<R = never>(onrejected?: ((reason: unknown) => R | PromiseLike<R>) | null): Chainable<T | R>
+}
+
+interface DeferredBox<T> {
+  readonly thenable: Chainable<T>
+  readonly resolve: (value: T | PromiseLike<T>) => void
+  readonly reject: (error: unknown) => void
+}
+
+/** A `Promise`-free, chainable Promises/A+ deferred so `door/` stays free of the `Promise` global. */
+const deferredBox = <T>(): DeferredBox<T> => {
+  type State =
+    | { readonly kind: 'pending' }
+    | { readonly kind: 'fulfilled'; readonly value: T }
+    | { readonly kind: 'rejected'; readonly error: unknown }
+  let state: State = { kind: 'pending' }
+  let settled = false
+  const waiters: (() => void)[] = []
+  const flush = (): void => {
+    while (waiters.length > 0) waiters.shift()!()
+  }
+  const fulfill = (value: T): void => {
+    state = { kind: 'fulfilled', value }
+    flush()
+  }
+  const fail = (error: unknown): void => {
+    state = { kind: 'rejected', error }
+    flush()
+  }
+  const resolve = (value: T | PromiseLike<T>): void => {
+    if (settled) return
+    settled = true
+    if (value === thenable) {
+      fail(new TypeError('Chaining cycle detected'))
+      return
+    }
+    const inspected = inspectThenable(value)
+    if (inspected.kind === 'threw') {
+      fail(inspected.error)
+      return
+    }
+    if (inspected.kind === 'then') {
+      adopt(
+        inspected.target,
+        inspected.fn,
+        (inner) => fulfill(inner as T),
+        (error) => fail(error),
+      )
+      return
+    }
+    fulfill(inspected.value as T)
+  }
+  const reject = (error: unknown): void => {
+    if (settled) return
+    settled = true
+    fail(error)
+  }
+  const thenable: Chainable<T> = {
+    // oxlint-disable-next-line unicorn/no-thenable -- intentional Promise-free Promises/A+ thenable
+    then<R1 = T, R2 = never>(
+      onfulfilled?: ((value: T) => R1 | PromiseLike<R1>) | null,
+      onrejected?: ((reason: unknown) => R2 | PromiseLike<R2>) | null,
+    ): Chainable<R1 | R2> {
+      const next = deferredBox<R1 | R2>()
+      const deliver = (): void => {
+        if (state.kind === 'fulfilled') {
+          if (typeof onfulfilled !== 'function') {
+            next.resolve(state.value as unknown as R1)
+            return
+          }
+          try {
+            next.resolve(onfulfilled(state.value))
+          } catch (error) {
+            next.reject(error)
+          }
+          return
+        }
+        if (state.kind === 'rejected') {
+          if (typeof onrejected !== 'function') {
+            next.reject(state.error)
+            return
+          }
+          try {
+            next.resolve(onrejected(state.error))
+          } catch (error) {
+            next.reject(error)
+          }
+        }
+      }
+      if (state.kind === 'pending') waiters.push(deliver)
+      else deliver()
+      return next.thenable
+    },
+    catch<R = never>(onrejected?: ((reason: unknown) => R | PromiseLike<R>) | null): Chainable<T | R> {
+      return thenable.then(undefined, onrejected)
+    },
+  }
+  return { thenable, resolve, reject }
+}
 
 /** The fields the states on `path` declare, read from the definition at `root`. */
 const fieldsAlong = (root: Def, path: string): ReadonlySet<string> => {
@@ -82,6 +238,10 @@ interface Threw {
   readonly error: unknown
 }
 
+type RunResult =
+  | { readonly kind: 'sync'; readonly threw: Threw | undefined }
+  | { readonly kind: 'async'; readonly thenable: Chainable<Threw | undefined> }
+
 /**
  * A list of cleanups, run one after another, last first, once. Each cleanup is awaited before the next begins.
  * One that throws or rejects does not keep the rest from running, and the first failure is returned once all have
@@ -91,22 +251,32 @@ const cleanups = (
   onLateError?: (error: unknown) => void,
 ): {
   readonly add: (fn: unknown) => () => void
-  readonly run: () => Threw | undefined | PromiseLike<Threw | undefined>
-  readonly wait: () => PromiseLike<void> | undefined
+  readonly run: () => RunResult
+  readonly wait: () => Chainable<void> | undefined
 } => {
   const list: (() => unknown)[] = []
   let ran = false
   let draining = false
-  let pending: PromiseLike<void> | undefined
+  let pending: Chainable<void> | undefined
 
   const drainAsync = (
-    firstPending: PromiseLike<unknown>,
+    firstTarget: unknown,
+    firstThen: Fn,
     initial: Threw | undefined,
-  ): PromiseLike<Threw | undefined> => {
+  ): Chainable<Threw | undefined> => {
+    const box = deferredBox<Threw | undefined>()
     let first = initial
     draining = true
-    const step = (): Threw | undefined | PromiseLike<Threw | undefined> => {
-      for (let fn = list.pop(); fn !== undefined; fn = list.pop()) {
+    let waiting = false
+    const advance = (): void => {
+      if (waiting) return
+      for (;;) {
+        const fn = list.pop()
+        if (fn === undefined) {
+          draining = false
+          box.resolve(first)
+          return
+        }
         let result: unknown
         try {
           result = fn()
@@ -114,30 +284,61 @@ const cleanups = (
           first ??= { threw: true, error }
           continue
         }
-        if (isThenable(result)) {
-          return result.then(
-            () => step(),
-            (error: unknown) => {
+        const inspected = inspectThenable(result)
+        if (inspected.kind === 'threw') {
+          first ??= { threw: true, error: inspected.error }
+          continue
+        }
+        if (inspected.kind === 'then') {
+          waiting = true
+          let syncDone = false
+          let syncResumed = false
+          adopt(
+            inspected.target,
+            inspected.fn,
+            () => {
+              waiting = false
+              if (syncDone) advance()
+              else syncResumed = true
+            },
+            (error) => {
               first ??= { threw: true, error }
-              return step()
+              waiting = false
+              if (syncDone) advance()
+              else syncResumed = true
             },
           )
+          syncDone = true
+          if (syncResumed) continue
+          return
         }
       }
-      draining = false
-      return first
     }
-    return firstPending.then(
-      () => step(),
-      (error: unknown) => {
+    waiting = true
+    let syncDone = false
+    let syncResumed = false
+    adopt(
+      firstTarget,
+      firstThen,
+      () => {
+        waiting = false
+        if (syncDone) advance()
+        else syncResumed = true
+      },
+      (error) => {
         first ??= { threw: true, error }
-        return step()
+        waiting = false
+        if (syncDone) advance()
+        else syncResumed = true
       },
     )
+    syncDone = true
+    if (syncResumed) advance()
+    return box.thenable
   }
 
-  const run = (): Threw | undefined | PromiseLike<Threw | undefined> => {
-    if (ran) return undefined
+  const run = (): RunResult => {
+    if (ran) return { kind: 'sync', threw: undefined }
     ran = true
     let first: Threw | undefined
     draining = true
@@ -149,30 +350,43 @@ const cleanups = (
         first ??= { threw: true, error }
         continue
       }
-      if (isThenable(result)) {
-        const p = drainAsync(result, first)
+      const inspected = inspectThenable(result)
+      if (inspected.kind === 'threw') {
+        first ??= { threw: true, error: inspected.error }
+        continue
+      }
+      if (inspected.kind === 'then') {
+        const p = drainAsync(inspected.target, inspected.fn, first)
         pending = p.then(
           () => {},
           () => {},
         )
-        return p
+        return { kind: 'async', thenable: p }
       }
     }
     draining = false
-    return first
+    return { kind: 'sync', threw: first }
   }
 
-  const settleLate = (p: PromiseLike<unknown>): PromiseLike<void> =>
-    p.then(
-      () => {},
-      (error: unknown) => {
+  const settleLate = (target: unknown, thenFn: Fn): Chainable<void> => {
+    const box = deferredBox<void>()
+    adopt(
+      target,
+      thenFn,
+      () => box.resolve(undefined),
+      (error) => {
         onLateError?.(error)
+        box.resolve(undefined)
       },
     )
+    return box.thenable
+  }
 
-  const trackLate = (p: PromiseLike<unknown>): void => {
+  const trackLate = (target: unknown, thenFn: Fn): void => {
+    // Attach the rejection handler eagerly before chaining onto any prior pending late cleanup.
+    const settled = settleLate(target, thenFn)
     const prev = pending
-    pending = prev !== undefined ? prev.then(() => settleLate(p)) : settleLate(p)
+    pending = prev !== undefined ? prev.then(() => settled) : settled
   }
 
   return {
@@ -197,9 +411,14 @@ const cleanups = (
               result = one()
             } catch (error) {
               onLateError?.(error)
-              return
+              return undefined
             }
-            if (isThenable(result)) return settleLate(result)
+            const inspected = inspectThenable(result)
+            if (inspected.kind === 'threw') {
+              onLateError?.(inspected.error)
+              return undefined
+            }
+            if (inspected.kind === 'then') return settleLate(inspected.target, inspected.fn)
             return undefined
           })
           return () => {}
@@ -214,7 +433,15 @@ const cleanups = (
           }
           throw error
         }
-        if (isThenable(result)) trackLate(result)
+        const inspected = inspectThenable(result)
+        if (inspected.kind === 'threw') {
+          if (onLateError !== undefined) {
+            onLateError(inspected.error)
+            return () => {}
+          }
+          throw inspected.error
+        }
+        if (inspected.kind === 'then') trackLate(inspected.target, inspected.fn)
         return () => {}
       }
       list.push(one)
@@ -248,53 +475,49 @@ const deferring = (fn: unknown): unknown => {
     })
     onAbort(scope.signal, () => {
       const done = deferred.run()
-      if (isThenable(done)) {
-        void done.then((threw) => {
+      if (done.kind === 'async') {
+        done.thenable.then((threw) => {
           if (threw !== undefined) scope.defect(threw.error)
         })
-      } else if (done !== undefined) {
-        scope.defect(done.error)
+      } else if (done.threw !== undefined) {
+        scope.defect(done.threw.error)
       }
     })
-    const settleAll = (then: () => unknown): unknown => {
+    const settleAll = <T>(then: () => T): T | Chainable<T> => {
       const p = deferred.wait()
       if (p === undefined) return then()
       return p.then(() => (deferred.wait() === p ? then() : settleAll(then)))
     }
-    const finishOk = <T>(value: T): T | PromiseLike<T> => {
+    const finishOk = <T>(value: T): T | Chainable<T> => {
       const done = deferred.run()
-      if (isThenable(done)) {
-        return done.then((threw) =>
-          settleAll(() => {
-            if (threw !== undefined) throw threw.error
-            return value
-          }),
-        ) as PromiseLike<T>
+      const resolveWith = (threw: Threw | undefined): T => {
+        if (threw !== undefined) {
+          if (scope.signal.aborted) scope.defect(threw.error)
+          throw threw.error
+        }
+        return value
+      }
+      if (done.kind === 'async') {
+        return done.thenable.then((threw) => settleAll(() => resolveWith(threw)))
       }
       if (deferred.wait() !== undefined) {
-        return settleAll(() => {
-          if (done !== undefined) throw done.error
-          return value
-        }) as PromiseLike<T>
+        return settleAll(() => resolveWith(done.threw))
       }
-      if (done !== undefined) throw done.error
-      return value
+      return resolveWith(done.threw)
     }
-    const finishErr = (error: unknown): never | PromiseLike<never> => {
+    const finishErr = (error: unknown): never | Chainable<never> => {
       const done = deferred.run()
-      if (isThenable(done)) {
-        return done.then(() =>
-          settleAll(() => {
-            throw error
-          }),
-        ) as PromiseLike<never>
+      const rejectWith = (threw: Threw | undefined): never => {
+        if (threw !== undefined && scope.signal.aborted) scope.defect(threw.error)
+        throw error
+      }
+      if (done.kind === 'async') {
+        return done.thenable.then((threw) => settleAll(() => rejectWith(threw)))
       }
       if (deferred.wait() !== undefined) {
-        return settleAll(() => {
-          throw error
-        }) as PromiseLike<never>
+        return settleAll(() => rejectWith(done.threw))
       }
-      throw error
+      return rejectWith(done.threw)
     }
     let gave: unknown
     try {
@@ -302,8 +525,29 @@ const deferring = (fn: unknown): unknown => {
     } catch (error) {
       return finishErr(error)
     }
-    if (!isThenable(gave)) return finishOk(gave)
-    return gave.then(finishOk, finishErr)
+    const inspected = inspectThenable(gave)
+    if (inspected.kind === 'threw') return finishErr(inspected.error)
+    if (inspected.kind === 'value') return finishOk(inspected.value)
+    const box = deferredBox<unknown>()
+    adopt(
+      inspected.target,
+      inspected.fn,
+      (value) => {
+        try {
+          box.resolve(finishOk(value))
+        } catch (error) {
+          box.reject(error)
+        }
+      },
+      (error) => {
+        try {
+          box.resolve(finishErr(error))
+        } catch (err) {
+          box.reject(err)
+        }
+      },
+    )
+    return box.thenable
   }
 }
 
@@ -323,7 +567,23 @@ const shortHold = (acquire: Fn): Table => ({
       return value as () => unknown
     }
     const gave = acquire(input, scope)
-    return isThenable(gave) ? gave.then(check) : check(gave)
+    const inspected = inspectThenable(gave)
+    if (inspected.kind === 'threw') throw inspected.error
+    if (inspected.kind === 'value') return check(inspected.value)
+    const box = deferredBox<(() => unknown) | undefined>()
+    adopt(
+      inspected.target,
+      inspected.fn,
+      (value) => {
+        try {
+          box.resolve(check(value))
+        } catch (error) {
+          box.reject(error)
+        }
+      },
+      (error) => box.reject(error),
+    )
+    return box.thenable
   },
   release: (cleanup: unknown) => (typeof cleanup === 'function' ? (cleanup as () => unknown)() : undefined),
 })

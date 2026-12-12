@@ -10,9 +10,9 @@ import { run } from './cases.mts'
 import { door, graphsIn, messages, typeErrorsIn } from './graph-helpers.mts'
 
 /** The graphs of a source that compiles: each form is read as the door types it. */
-const compiled = (source: string): readonly StateGraph[] => {
-  deepStrictEqual(typeErrorsIn(source), [], source)
-  return graphsIn(source)
+const compiled = (source: string, beside?: Record<string, string>): readonly StateGraph[] => {
+  deepStrictEqual(typeErrorsIn(source, beside), [], source)
+  return graphsIn(source, beside)
 }
 /** What each edge of a graph reaches, as a line. */
 const edges = (graph: StateGraph): string[] =>
@@ -294,6 +294,27 @@ void s`)
       deepStrictEqual(edges(optional!), ['tell peer audit LOG'])
       deepStrictEqual(edges(viaDefine!), ['tell peer audit LOG'])
       deepStrictEqual(edges(viaDestructured!), ['tell peer audit LOG'])
+      // Namespace-imported and object-held `net.define` / `net.state` also resolve peer edges as peers.
+      const [viaNamespace, viaHolder] = compiled(
+        `
+import * as netMod from './net.ts'
+const holder = { define: netMod.appDefine }
+export const ns = netMod.appDefine('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})
+export const held = holder.define('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})`,
+        {
+          'net.ts': `import { defineNet } from '${door}'
+export type Net = { here: { box: { events: { type: 'PING' } } }; peers: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
+export const appNet = defineNet<Net>({ peers: { audit: true } })
+export const appDefine = appNet.define
+`,
+        },
+      )
+      deepStrictEqual(edges(viaNamespace!), ['tell peer audit LOG'])
+      deepStrictEqual(edges(viaHolder!), ['tell peer audit LOG'])
       // A shared definition passed to `net.define` or a destructured `define` stays read-only for spreads,
       // because the analyser recognises both as library state builders.
       const [, spreadFromMember, , spreadFromDestructured] = compiled(`

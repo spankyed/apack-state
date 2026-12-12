@@ -1,5 +1,5 @@
 // The forms the door takes beside the contract's, and what each is refused, each refusal under the
-// `@ts-expect-error` that fails the build if it compiles: a step on entry, an effect, what work defers, a change
+// `@ts-expect-error` that fails the build if it compiles: a step on entry, a short hold, what work defers, a change
 // written as an edit of a draft, a load that asks, and a state another started, reached by the name and key it was
 // started under. Nothing here runs.
 import { given } from '../contract/index.ts'
@@ -66,7 +66,7 @@ export const entering = [
     data: { ready: false, count: 0 },
     initial: 'loading',
     states: {
-      // @ts-expect-error an entered gives no function: what is undone as the state is left is its effect's
+      // @ts-expect-error an entered gives no function: what is undone as the state is left is in its holds
       loading: { entered: () => () => {} },
       shown: { data: { since: given } },
       empty: {},

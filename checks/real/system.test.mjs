@@ -707,8 +707,295 @@ for (const [name, kernel] of kernels) {
       ok(/defer drop rejected/.test(defects[0]), defects[0])
     }
 
+    // 7. Rejecting-on-abort dropped work still waits on pending async defer before drain/settled/idle finish
+    {
+      const { sys, defects } = on(t, kernel)
+      const deferPromise = () => {
+        let resolve
+        let reject
+        const promise = new Promise((res, rej) => {
+          resolve = res
+          reject = rej
+        })
+        return { promise, resolve, reject }
+      }
+      const releaseGate = deferPromise()
+      let cleanupDone = false
+      sys.startFor(
+        'owner',
+        's',
+        state()({
+          run: (run) =>
+            run({
+              work: async (_input, { signal, defer }) => {
+                defer(async () => {
+                  await releaseGate.promise
+                  cleanupDone = true
+                })
+                await new Promise((_, reject) =>
+                  signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
+                )
+              },
+              done: () => {},
+            }),
+        }),
+      )
+      await sleep(10)
+      let drained = false
+      let settled = false
+      const draining = sys.drain('owner').then(() => {
+        drained = true
+      })
+      const settling = sys.settled().then(() => {
+        settled = true
+      })
+      await sleep(15)
+      equal(cleanupDone, false)
+      equal(drained, false, 'drain stays pending while rejecting dropped work waits on async defer')
+      equal(settled, false, 'settled stays pending while rejecting dropped work waits on async defer')
+      equal(sys.idle(), false, 'idle stays false while rejecting dropped work waits on async defer')
+      releaseGate.resolve()
+      await draining
+      await settling
+      equal(cleanupDone, true)
+      equal(sys.idle(), true)
+      equal(defects, [])
+    }
+
+    // 8. Throwing/rejecting work on normal end waits on open async defer before done/drain/settled/idle finish
+    {
+      const { sys, defects } = on(t, kernel)
+      const releaseGate = (() => {
+        let resolve
+        const promise = new Promise((res) => {
+          resolve = res
+        })
+        return { promise, resolve }
+      })()
+      let cleanupDone = false
+      const s = sys.startFor(
+        'owner',
+        's',
+        state()({
+          data: { outcome: 'pending' },
+          run: (run) =>
+            run({
+              work: async (_input, { defer }) => {
+                defer(async () => {
+                  await releaseGate.promise
+                  cleanupDone = true
+                })
+                await Promise.resolve()
+                throw new Error('work failed')
+              },
+              done: (outcome) => ({ data: { outcome: outcome.ok ? 'ok' : outcome.failure.message } }),
+            }),
+        }),
+      )
+      await sleep(15)
+      equal(cleanupDone, false)
+      equal(sys.read(s)?.data.outcome, 'pending', 'done waits until async defer settles even when work rejects')
+      equal(sys.idle(), false, 'idle stays false while failing work async defer is pending')
+      let settled = false
+      const settling = sys.settled().then(() => {
+        settled = true
+      })
+      await sleep(15)
+      equal(settled, false, 'settled stays pending while failing work async defer is pending')
+      releaseGate.resolve()
+      await settling
+      equal(cleanupDone, true)
+      equal(sys.read(s)?.data.outcome, 'work failed')
+      equal(sys.idle(), true)
+      equal(defects, [])
+    }
+
+    // 9. Late defer registering an inner async defer and returning a faster-rejecting promise has zero unhandledRejection
+    {
+      const { sys, defects } = on(t, kernel)
+      const innerGate = (() => {
+        let resolve
+        const promise = new Promise((res) => {
+          resolve = res
+        })
+        return { promise, resolve }
+      })()
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              run: (run) =>
+                run({
+                  work: async (_input, { signal, defer }) => {
+                    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                    defer(() => {
+                      defer(() => innerGate.promise)
+                      return Promise.reject(new Error('outer-late-boom'))
+                    })
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(10)
+      await sys.send(s, { type: 'LEAVE' })
+      await sleep(15)
+      innerGate.resolve()
+      await sys.settled()
+      equal(defects.length, 1, 'late rejecting defer reports one defect')
+      ok(/outer-late-boom/.test(defects[0]), defects[0])
+    }
+
+    // 10. Work resolves or rejects, state leaves mid-cleanup, and async defer rejects -> one defect each, zero unhandledRejection
+    for (const shouldReject of [false, true]) {
+      const { sys, defects } = on(t, kernel)
+      const gate = (() => {
+        let resolve
+        const promise = new Promise((res) => {
+          resolve = res
+        })
+        return { promise, resolve }
+      })()
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              run: (run) =>
+                run({
+                  work: async (_input, { defer }) => {
+                    defer(async () => {
+                      await gate.promise
+                      throw new Error('mid-cleanup-drop-boom')
+                    })
+                    if (shouldReject) throw new Error('work-threw-before-leave')
+                    return 'ok'
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(10)
+      await sys.send(s, { type: 'LEAVE' })
+      gate.resolve()
+      await sys.settled()
+      equal(
+        defects.length,
+        1,
+        `rejecting async defer after mid-cleanup drop (reject=${shouldReject}) raises one defect`,
+      )
+      ok(/mid-cleanup-drop-boom/.test(defects[0]), defects[0])
+    }
+
+    // 11. Promises/A+ non-chaining/sync thenables and throwing `.then` in defer and shortHold are safely assimilated
+    {
+      const { sys, defects } = on(t, kernel)
+      // oxlint-disable-next-line unicorn/no-thenable -- testing Promises/A+ custom thenables
+      const thenableWith = (fn) => ({ then: fn })
+      const throwingGetter = () =>
+        // oxlint-disable-next-line unicorn/no-thenable -- testing throwing .then getter
+        Object.defineProperty({}, 'then', {
+          get() {
+            throw new Error('getter-threw')
+          },
+        })
+      let released = false
+      const ran = []
+      const s = sys.start(
+        's',
+        state()({
+          data: { normalOutcome: 'pending', throwingThenOutcome: 'pending' },
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              holds: (hold) => ({
+                custom: hold(() =>
+                  thenableWith((ok) => {
+                    setTimeout(
+                      () =>
+                        ok(() => {
+                          released = true
+                        }),
+                      5,
+                    )
+                  }),
+                ),
+              }),
+              loads: (load) => ({
+                syncThenable: load({
+                  work: (_input, { defer }) => {
+                    defer(() => {
+                      throw new Error('c1-boom')
+                    })
+                    defer(() =>
+                      thenableWith((ok) => {
+                        ok(undefined)
+                      }),
+                    )
+                    defer(async () => {
+                      await Promise.resolve()
+                    })
+                    return 'ok'
+                  },
+                  done: (outcome) => ({ data: { normalOutcome: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+                throwingThen: load({
+                  work: (_input, { defer }) => {
+                    defer(() => {
+                      ran.push('earlier-ran')
+                    })
+                    defer(throwingGetter)
+                    defer(() =>
+                      thenableWith(() => {
+                        throw new Error('then-threw')
+                      }),
+                    )
+                    return 'ok'
+                  },
+                  done: (outcome) => ({ data: { throwingThenOutcome: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+              }),
+              run: (run) =>
+                run({
+                  work: async (_input, { signal, defer }) => {
+                    defer(() =>
+                      thenableWith((ok) => {
+                        setTimeout(() => ok(undefined), 5)
+                      }),
+                    )
+                    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(25)
+      equal(sys.read(s)?.data.normalOutcome, 'c1-boom', 'error after non-chaining sync thenable is preserved')
+      equal(sys.read(s)?.data.throwingThenOutcome, 'then-threw', 'throwing .then fails the work')
+      equal(ran, ['earlier-ran'], 'earlier cleanups still run after throwing .then getter/method')
+      await sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal(released, true, 'shortHold custom non-chaining thenable cleanup runs on release')
+      equal(defects, [])
+    }
+
     await sleep(15)
-    equal(unhandled, [], 'zero unhandled rejections across all three rejecting async cleanups')
+    equal(unhandled, [], 'zero unhandled rejections across all async cleanup cases')
   })
 
   // holds: work.signal-aborts-on-close

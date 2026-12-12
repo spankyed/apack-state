@@ -2171,13 +2171,15 @@ export const givenOf = <T>(): GivenField<T> => contractGiven as GivenField<T>
 
 /** Keys of `D` whose value is a `GivenField<T>` produced by `givenOf<T>()` (including optional keys). */
 type GivenKeysOf<D> = {
-  [K in keyof D]-?: [Exclude<D[K], undefined>] extends [
-    typeof contractGiven & { readonly [GIVEN_FIELD]: (...args: never) => unknown },
-  ]
-    ? [Exclude<D[K], undefined>] extends [never]
-      ? never
-      : K
-    : never
+  [K in keyof D]-?: 0 extends 1 & D[K]
+    ? never
+    : [Exclude<D[K], undefined>] extends [
+          typeof contractGiven & { readonly [GIVEN_FIELD]: (...args: never) => unknown },
+        ]
+      ? [Exclude<D[K], undefined>] extends [never]
+        ? never
+        : K
+      : never
 }[keyof D]
 
 /** Keys of `D` that are regular initialized data fields (not `GivenField`). */
