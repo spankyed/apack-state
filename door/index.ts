@@ -2826,6 +2826,11 @@ const buildInNet = <N extends Net>(
 
 declare const DEFINED_NET: unique symbol
 
+/** Phantom brand carried by a `DefinedNet<N>`'s builders so static analysis reads `N` directly from each builder's type. */
+export interface InDefinedNet<N extends Net> {
+  readonly [DEFINED_NET]: N
+}
+
 /** The asks declared by a state `K` in `N['here']`: none where none are declared. */
 type HereAsks<N extends Net, K extends keyof N['here']> = 'asks' extends keyof N['here'][K]
   ? [NonNullable<N['here'][K]['asks']>] extends [never]
@@ -2835,23 +2840,15 @@ type HereAsks<N extends Net, K extends keyof N['here']> = 'asks' extends keyof N
       : None
   : None
 
-/**
- * A net declared once and reused across its states: holds its runtime peer list and name resolver so states in the net
- * do not repeat `<N>` or `{ peers }` at every call site.
- */
-export interface DefinedNet<N extends Net> {
-  readonly [DEFINED_NET]: N
-  /** The peer names of this net, after `resolve`. */
-  readonly peers: readonly string[]
-  /** Resolves a bare name written in this net to the name its system knows. */
-  readonly resolve: (name: string) => string
-  /** Defines any state inside this net (same shape as `state<S, E, A, I>()(def)`). */
-  readonly state: <
-    S extends Shape,
-    E extends AnyEvent = never,
-    A extends Asks = None,
-    I extends AnyEvent = never,
-  >() => <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
+/** Inner definition builder returned by a `DefinedNet<N>`'s `.state<...>()` or `.define(name)<...>()`. */
+export interface NetDefiner<
+  N extends Net,
+  S extends Shape,
+  E extends AnyEvent,
+  A extends Asks,
+  I extends AnyEvent,
+> extends InDefinedNet<N> {
+  <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
     def: D &
       OnlyStarts<D, S> &
       OnlyAnswers<D, A> &
@@ -2859,24 +2856,46 @@ export interface DefinedNet<N extends Net> {
       PlainDeclared<S, E, A, I> &
       ArgsDeclared<S, A, N, D> &
       EnteredUndoesNothing<D>,
-  ) => State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
+  ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
+}
+
+/** Builder for any state inside a `DefinedNet<N>` (`net.state<S, E, A, I>()(def)`). */
+export interface NetStateBuilder<N extends Net> extends InDefinedNet<N> {
+  <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>(): NetDefiner<
+    N,
+    S,
+    E,
+    A,
+    I
+  >
+}
+
+/** Builder for a named state `K` of a `DefinedNet<N>` (`net.define(name)<S, I>()(def)`). */
+export interface NetNamedBuilder<N extends Net, K extends keyof N['here'] & string> extends InDefinedNet<N> {
+  <S extends Shape = {}, I extends AnyEvent = never>(): NetDefiner<N, S, N['here'][K]['events'], HereAsks<N, K>, I>
+}
+
+/** Named-state factory on a `DefinedNet<N>` (`net.define(name)`). */
+export interface NetDefineBuilder<N extends Net> extends InDefinedNet<N> {
+  <K extends keyof N['here'] & string>(name: Single<K>): NetNamedBuilder<N, K>
+}
+
+/**
+ * A net declared once and reused across its states: holds its runtime peer list and name resolver so states in the net
+ * do not repeat `<N>` or `{ peers }` at every call site.
+ */
+export interface DefinedNet<N extends Net> {
+  /** The peer names of this net, after `resolve`. */
+  readonly peers: readonly string[]
+  /** Resolves a bare name written in this net to the name its system knows. */
+  readonly resolve: (name: string) => string
+  /** Defines any state inside this net (same shape as `state<S, E, A, I>()(def)`). */
+  readonly state: NetStateBuilder<N>
   /**
    * Defines a state named `K` in `N['here']`, inheriting its `events` and `asks` from the net so they are not
    * repeated at the definition site.
    */
-  readonly define: <K extends keyof N['here'] & string>(
-    name: Single<K>,
-  ) => <S extends Shape = {}, I extends AnyEvent = never>() => <
-    D extends Typed<In<S, N>, '', In<S, N>, N['here'][K]['events'], HereAsks<N, K>, I>,
-  >(
-    def: D &
-      OnlyStarts<D, S> &
-      OnlyAnswers<D, HereAsks<N, K>> &
-      Unshadowed<S> &
-      PlainDeclared<S, N['here'][K]['events'], HereAsks<N, K>, I> &
-      ArgsDeclared<S, HereAsks<N, K>, N, D> &
-      EnteredUndoesNothing<D>,
-  ) => State<S, N['here'][K]['events'], HereAsks<N, K>, ArgsRefused<S, HereAsks<N, K>, N, DefinedStarts<D>>>
+  readonly define: NetDefineBuilder<N>
 }
 
 type DefineNetArgs<N extends Net> = [NoneOf<UndeclaredInNet<N>>] extends [never]
