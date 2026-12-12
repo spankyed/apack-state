@@ -215,7 +215,7 @@ const leavesOf = (
 // ── Under `strict`: what a value is made from ──────────────────────────────────────────────────────────────────────
 
 const libraries = new WeakMap<TS.Program, TS.SourceFile | null>()
-/** The file the package's `State` is declared in: `library`, or the one that declares `answered` and `stateIn`. */
+/** The file the package's `State` is declared in: `library`, or the one that declares `answered` and `defineNet`. */
 const libraryOf = (env: GraphEnv, given: TS.SourceFile | undefined): TS.SourceFile | undefined => {
   if (given) return given
   let found = libraries.get(env.program)
@@ -233,7 +233,7 @@ const libraryOf = (env: GraphEnv, given: TS.SourceFile | undefined): TS.SourceFi
         .getSourceFiles()
         .find(
           (file) =>
-            !env.program.isSourceFileDefaultLibrary(file) && declares(file, 'answered') && declares(file, 'stateIn'),
+            !env.program.isSourceFileDefaultLibrary(file) && declares(file, 'answered') && declares(file, 'defineNet'),
         ) ?? null
     libraries.set(env.program, found)
   }

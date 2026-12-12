@@ -1,7 +1,7 @@
 // What a handler calls, sets and reads again by name, as its shape names them, and how each is built: programs the
 // door must refuse, each under the `@ts-expect-error` that fails the build if it compiles, beside ones it must take.
 // Nothing here runs.
-import { state, stateIn } from '../door/index.ts'
+import { state, defineNet } from '../door/index.ts'
 import type { Shown } from '../runtime/index.ts'
 
 type Asks = {
@@ -20,9 +20,9 @@ type Asks = {
   UNI: { args: { a: 1 }; answer: string; progress: number } | { args: { b: 1 }; answer: string }
 }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
-const inNet = stateIn<Net>()
+const inNet = defineNet<Net>().state
 type PeerNet = { here: {}; peers: { remote: { events: never; asks: Asks } }; views: {} }
-const withPeer = stateIn<PeerNet>({ peers: { remote: true } })
+const withPeer = defineNet<PeerNet>({ peers: { remote: true } }).state
 declare const flag: boolean
 /** Whether a type is `any`, which takes every value and is taken where any is. */
 type IsAny<T> = 0 extends 1 & T ? true : false
@@ -1571,7 +1571,7 @@ type ReportingShape = {
 }
 // holds: call.built-by-kind
 export const askedProgress = [
-  stateIn<ReportingNet>()<ReportingShape>()({
+  defineNet<ReportingNet>().state<ReportingShape>()({
     data: { n: 0 },
     calls: ({ single, each, many }) => ({
       save: single('svc', 'SAVE', {
@@ -1587,7 +1587,7 @@ export const askedProgress = [
       byKey: each('svc', 'FLUSH', { whenPending: 'restart', concurrency: 2, done: () => {} }),
     }),
   }),
-  stateIn<ReportingNet>()<ReportingShape>()({
+  defineNet<ReportingNet>().state<ReportingShape>()({
     data: { n: 0 },
     calls: ({ single, each, many }) => ({
       save: single('svc', 'SAVE', { done: () => {} }),
@@ -1599,7 +1599,7 @@ export const askedProgress = [
       byKey: each('svc', 'FLUSH', { concurrency: '2', done: () => {} }),
     }),
   }),
-  stateIn<ReportingNet>()<ReportingShape>()({
+  defineNet<ReportingNet>().state<ReportingShape>()({
     data: { n: 0 },
     calls: ({ single, each, many }) => ({
       // @ts-expect-error and calling an ask in flight one at a time ignores it or restarts it
@@ -1640,7 +1640,7 @@ type FarNet = {
   views: {}
 }
 type Peering = Workspace & { data: { which: 'store' | 'cache' }; calls: { get: 'single'; put: 'single' } }
-const peering = stateIn<FarNet>({ peers: { remote: true, backup: true } })<Peering>()
+const peering = defineNet<FarNet>({ peers: { remote: true, backup: true } }).state<Peering>()
 const peered = { data: { ...workspace.data, which: 'store' } } as const
 
 /** Whether two types are each the other. */
@@ -1784,7 +1784,7 @@ type Going = {
   data: { which: 'pa' | 'pb'; name: 'sa' | 'sb' }
   calls: { go: 'single'; named: 'single'; first: 'single'; second: 'single' }
 }
-const going = stateIn<GoNet>({ peers: { pa: true, pb: true } })<Going>()
+const going = defineNet<GoNet>({ peers: { pa: true, pb: true } }).state<Going>()
 
 // holds: door.call-to-worked-out
 export const peerOfSeveral = [
@@ -1852,7 +1852,7 @@ declare const kaState: import('../door/index.ts').State<
 >
 declare const kzState: import('../door/index.ts').State<{ data: { s: string } }, never, any>
 type Loosely = { data: { f: boolean }; starts: { ka: typeof kaState; kz: typeof kzState }; calls: { go: 'single' } }
-const loosely = stateIn<{ here: {}; views: {} }>()<Loosely>()
+const loosely = defineNet<{ here: {}; views: {} }>().state<Loosely>()
 
 // holds: door.call-to-worked-out
 export const anyTarget = [

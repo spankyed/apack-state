@@ -1,11 +1,12 @@
 // The forms the door takes and the contract does not, run through a system on every kernel: a load that asks, a
-// change written as an edit of a draft, an effect, what work defers, a step on entry, and a name told or asked the
+// change written as an edit of a draft, a short hold, what work defers, a step on entry, and a name told or asked the
 // same whether it is a state of the system or a peer of it.
 //
 //   node --test 'checks/**/*.test.mjs'
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
-import { answered, prepared, state, stateIn } from '../../door/index.ts'
+import { given } from '../../contract/index.ts'
+import { answered, givenOf, prepared, state, defineNet } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { runtime } from '../../runtime/index.ts'
@@ -1107,7 +1108,7 @@ for (const [name, kernel] of kernels) {
     const seen = []
     backend.sys.start('brain', answering(seen))
     window.sys.attach(backend.sys.port)
-    const asker = stateIn({ peers: { brain: true } })()({
+    const asker = defineNet({ peers: { brain: true } }).state()({
       data: { ended: [] },
       loads: (load) => ({
         asked: load({
@@ -1135,7 +1136,7 @@ for (const [name, kernel] of kernels) {
       if (bare === 'nobody') throw new Error('no feature is called nobody')
       return bare
     }
-    const loads = stateIn({ resolve: refusing })()({
+    const loads = defineNet({ resolve: refusing }).state()({
       data: { ended: {} },
       loads: (load) => ({
         refused: load('nobody', 'READ', {
@@ -1174,7 +1175,7 @@ for (const [name, kernel] of kernels) {
       }),
     )
     window.sys.attach(backend.sys.port)
-    const surface = stateIn({ peers: { brain: true } })()({
+    const surface = defineNet({ peers: { brain: true } }).state()({
       data: { named: null, asPeer: null, heard: [] },
       loads: (load) => ({
         named: load('brain', 'SURFACE', {
@@ -1437,12 +1438,14 @@ for (const [name, kernel] of kernels) {
     equal(defects.length, 1)
   })
 
-  // ---- An effect ----
+  // ---- A short hold ----
 
-  test(`${name}: an effect runs once the entering step has left, raises to its state, and is undone last first`, async (t) => {
+  test(`${name}: a short hold runs once the entering step has left, reports to its state, aborts its signal, and runs its cleanup on exit`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const did = []
     let push
+    let watchSignal
+    let watchAborts = 0
     const s = sys.start(
       's',
       state()({
@@ -1452,15 +1455,23 @@ for (const [name, kernel] of kernels) {
         states: {
           open: {
             data: { tag: 'o' },
-            effect: ({ data, raise, onExit, defer, signal }) => {
-              did.push(['effect', data.root, data.tag])
-              push = (what) => raise({ type: 'CHANGED', what })
-              onExit(() => did.push('onExit', signal.aborted))
-              const takeBack = defer(() => did.push('never'))
-              defer(() => did.push('defer'))
-              takeBack()
-              return () => did.push('returned')
-            },
+            holds: (hold) => ({
+              watch: hold((data, { report, signal }) => {
+                watchSignal = signal
+                signal.addEventListener('abort', () => {
+                  watchAborts += 1
+                  did.push('watch-aborted')
+                })
+                did.push(['hold', data.root, data.tag, signal.aborted])
+                push = (what) => report({ type: 'CHANGED', what })
+                return () => did.push('released')
+              }),
+              asyncWatch: hold(async (data) => {
+                await Promise.resolve()
+                did.push(['async', data.tag])
+                return () => did.push('async-released')
+              }),
+            }),
             on: { CHANGED: (event, { data }) => ({ data: { seen: [...data.seen, event.what] } }) },
           },
           closed: {},
@@ -1468,61 +1479,306 @@ for (const [name, kernel] of kernels) {
       }),
     )
     await sys.settled()
-    equal(did, [['effect', 'r', 'o']], 'it runs with the data the state was entered with')
+    equal(
+      did,
+      [
+        ['hold', 'r', 'o', false],
+        ['async', 'o'],
+      ],
+      'it runs with the data the state was entered with',
+    )
+    equal(watchSignal.aborted, false, 'signal stays live after acquire lands')
     push('a')
     push('b')
     await sys.settled()
-    equal(sys.read(s).data.seen, ['a', 'b'], 'what it raises is handled by the state, in order')
+    equal(sys.read(s).data.seen, ['a', 'b'], 'what it reports is handled by the state, in order')
     sys.send(s, { type: 'CLOSE' })
     await sys.settled()
+    equal(watchSignal.aborted, true, 'leaving aborts the short hold signal')
+    equal(watchAborts, 1, 'signal aborts once on exit')
+    ok(did.indexOf('watch-aborted') < did.indexOf('released'), 'signal aborts before returned cleanup runs')
     equal(
-      did.slice(1),
-      ['returned', 'defer', 'onExit', true],
-      'leaving undoes it, what it gave first and the rest last first',
+      did.slice(2).sort(),
+      ['async-released', 'released', 'watch-aborted'],
+      'leaving aborts signal and runs each returned cleanup',
     )
     push('c')
     await sys.settled()
-    equal(sys.read(s).data.seen, ['a', 'b'], 'and what it raises after reaches nothing')
+    equal(sys.read(s).data.seen, ['a', 'b'], 'and what it reports after reaches nothing')
     equal(defects, [])
   })
 
-  test(`${name}: an effect that throws has what it set up undone, and is a defect`, async (t) => {
+  test(`${name}: a short hold aborts its signal once on exit, close, throw, rejection, in-flight exit, and abort-only teardown`, async (t) => {
+    // 1. close() aborts signal once before returned cleanup, and abort-only (no returned cleanup) runs on exit & close
+    {
+      const { sys, defects } = make(t, kernel)
+      const order = []
+      let closeSignal
+      let abortOnlyExitSignal
+      let abortOnlyCloseSignal
+      let closeAborts = 0
+      let exitOnlyAborts = 0
+      let closeOnlyAborts = 0
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                abortOnlyExit: hold((_d, { signal }) => {
+                  abortOnlyExitSignal = signal
+                  signal.addEventListener('abort', () => {
+                    exitOnlyAborts += 1
+                    order.push('exit-only-aborted')
+                  })
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      sys.start(
+        'stays',
+        state()({
+          holds: (hold) => ({
+            withCleanup: hold((_d, { signal }) => {
+              closeSignal = signal
+              signal.addEventListener('abort', () => {
+                closeAborts += 1
+                order.push('close-aborted')
+              })
+              return () => void order.push('close-cleanup')
+            }),
+            abortOnlyClose: hold((_d, { signal }) => {
+              abortOnlyCloseSignal = signal
+              signal.addEventListener('abort', () => {
+                closeOnlyAborts += 1
+                order.push('close-only-aborted')
+              })
+            }),
+          }),
+        }),
+      )
+      await sys.settled()
+      equal([abortOnlyExitSignal.aborted, closeSignal.aborted, abortOnlyCloseSignal.aborted], [false, false, false])
+      sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal([abortOnlyExitSignal.aborted, exitOnlyAborts], [true, 1], 'abort-only short hold aborts once on exit')
+      sys.close()
+      await sys.settled()
+      equal(
+        [closeSignal.aborted, closeAborts, abortOnlyCloseSignal.aborted, closeOnlyAborts],
+        [true, 1, true, 1],
+        'close() aborts active short holds once each',
+      )
+      ok(order.indexOf('close-aborted') < order.indexOf('close-cleanup'), 'close() aborts before returned cleanup')
+      equal(defects, [])
+    }
+
+    // 2. sync throw and async rejection each abort the signal once (undoing abort listeners) and raise one defect
+    {
+      const { sys, defects } = make(t, kernel)
+      let syncSignal
+      let asyncSignal
+      let syncAborts = 0
+      let asyncAborts = 0
+      const undone = []
+      sys.start(
+        's',
+        state()({
+          holds: (hold) => ({
+            syncThrow: hold((_d, { signal }) => {
+              syncSignal = signal
+              signal.addEventListener('abort', () => {
+                syncAborts += 1
+                undone.push('sync')
+              })
+              throw new Error('sync fail partway')
+            }),
+            asyncReject: hold(async (_d, { signal }) => {
+              asyncSignal = signal
+              signal.addEventListener('abort', () => {
+                asyncAborts += 1
+                undone.push('async')
+              })
+              await Promise.resolve()
+              throw new Error('async fail partway')
+            }),
+          }),
+        }),
+      )
+      await sys.settled()
+      equal([syncSignal.aborted, syncAborts], [true, 1], 'sync throw aborts signal once')
+      equal([asyncSignal.aborted, asyncAborts], [true, 1], 'async rejection aborts signal once')
+      equal(undone.sort(), ['async', 'sync'])
+      equal(defects.length, 2, defects.join('; '))
+      ok(
+        defects.some((m) => /sync fail partway/.test(m)),
+        defects.join('; '),
+      )
+      ok(
+        defects.some((m) => /async fail partway/.test(m)),
+        defects.join('; '),
+      )
+    }
+
+    // 3. async short hold left while still acquiring aborts once (never twice) and still runs its returned cleanup
+    {
+      const { sys, defects } = make(t, kernel)
+      const gate = later()
+      const events = []
+      let inFlightSignal
+      let inFlightAborts = 0
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                slow: hold(async (_d, { signal }) => {
+                  inFlightSignal = signal
+                  signal.addEventListener('abort', () => {
+                    inFlightAborts += 1
+                    events.push('aborted')
+                  })
+                  await gate.promise
+                  return () => void events.push('cleanup')
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      equal(inFlightSignal.aborted, false)
+      sys.send(s, { type: 'LEAVE' })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      equal([inFlightSignal.aborted, inFlightAborts], [true, 1], 'leaving while acquiring aborts immediately')
+      gate.resolve()
+      await sys.settled()
+      equal(inFlightAborts, 1, 'resolving after in-flight exit does not abort a second time')
+      equal(events, ['aborted', 'cleanup'])
+      equal(defects, [])
+    }
+
+    // 4. short hold whose acquire starts after the host signal already aborted sees signal.aborted === true immediately
+    {
+      const queued = []
+      const calls = (_what, _id, job, landed) => {
+        queued.push(() => {
+          let gave
+          try {
+            gave = job()
+          } catch (error) {
+            landed({ ok: false, error })
+            return
+          }
+          void Promise.resolve(gave).then(
+            (value) => landed({ ok: true, value }),
+            (error) => landed({ ok: false, error }),
+          )
+        })
+      }
+      const { sys, defects } = make(t, kernel, { calls })
+      let seenAbortedOnEntry
+      let cleaned = 0
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                late: hold((_d, { signal }) => {
+                  seenAbortedOnEntry = signal.aborted
+                  return () => {
+                    cleaned += 1
+                  }
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      // Leave before the queued acquire ever starts so hostSignal is already aborted on entry
+      sys.send(s, { type: 'LEAVE' })
+      while (queued.length > 0) {
+        const next = queued.shift()
+        next()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      await sys.settled()
+      equal(seenAbortedOnEntry, true, 'short hold receives an already-aborted signal when left before acquire starts')
+      equal(cleaned, 1, 'cleanup still runs when late acquire returns one')
+      equal(defects, [])
+    }
+  })
+
+  test(`${name}: a short hold that throws or returns a non-function is a defect`, async (t) => {
     const { sys, defects } = make(t, kernel)
-    const did = []
+    let badSyncSig
+    let badAsyncSig
+    let badThenSig
+    // oxlint-disable-next-line unicorn/no-thenable
+    const badThen = Object.defineProperty({}, 'then', {
+      get() {
+        throw new Error('short hold then threw')
+      },
+    })
     sys.start(
-      's',
+      's1',
       state()({
-        effect: ({ onExit }) => {
-          onExit(() => did.push('undone'))
-          throw new Error('could not subscribe')
-        },
+        holds: (hold) => ({
+          throwsSync: hold(() => {
+            throw new Error('could not subscribe')
+          }),
+          throwsAsync: hold(async () => {
+            await Promise.resolve()
+            throw new Error('async subscribe failed')
+          }),
+          badReturn: hold((_d, { signal }) => {
+            badSyncSig = signal
+            return 5
+          }),
+          badAsyncReturn: hold(async (_d, { signal }) => {
+            badAsyncSig = signal
+            return 42
+          }),
+          badThenReturn: hold((_d, { signal }) => {
+            badThenSig = signal
+            return badThen
+          }),
+        }),
       }),
     )
     await sys.settled()
-    equal(did, ['undone'])
-    equal(defects.length, 1)
-    ok(/could not subscribe/.test(defects[0]), defects[0])
-  })
-
-  test(`${name}: an effect that gives what is no function is a defect, and a hold under its name is refused`, async (t) => {
-    const { sys, defects } = make(t, kernel)
-    sys.start('s', state()({ effect: () => 5 }))
-    await sys.settled()
-    equal(defects.length, 1)
-    ok(/gives what lets go of it/.test(defects[0]), defects[0])
-    throws(
-      () =>
-        state()({
-          effect: () => undefined,
-          holds: (hold) => ({ '@apackdev/state/effect': hold({ acquire: () => 1, release: () => {} }) }),
-        }),
-      /which is the name of its effect/,
+    equal(defects.length, 5, defects.join('; '))
+    ok(
+      defects.some((m) => /could not subscribe/.test(m)),
+      defects.join('; '),
     )
+    ok(
+      defects.some((m) => /async subscribe failed/.test(m)),
+      defects.join('; '),
+    )
+    ok(
+      defects.some((m) => /short hold then threw/.test(m)),
+      defects.join('; '),
+    )
+    equal(defects.filter((m) => /gives what lets go of it/.test(m)).length, 2, defects.join('; '))
+    equal([badSyncSig.aborted, badAsyncSig.aborted, badThenSig.aborted], [true, true, true])
   })
 
-  test(`${name}: a cleanup of an effect that throws is a defect, once every other has run`, async (t) => {
+  test(`${name}: a short hold cleanup that throws is a defect`, async (t) => {
     const { sys, defects } = make(t, kernel)
-    const did = []
     const s = sys.start(
       's',
       state()({
@@ -1530,15 +1786,11 @@ for (const [name, kernel] of kernels) {
         on: { OFF: () => ({ at: 'off' }) },
         states: {
           on: {
-            effect: ({ onExit }) => {
-              onExit(() => did.push('first set up'))
-              onExit(() => {
-                throw new Error('could not unsubscribe')
-              })
-              onExit(() => {
+            holds: (hold) => ({
+              watch: hold(() => () => {
                 throw new Error('could not close')
-              })
-            },
+              }),
+            }),
           },
           off: {},
         },
@@ -1547,31 +1799,72 @@ for (const [name, kernel] of kernels) {
     await sys.settled()
     sys.send(s, { type: 'OFF' })
     await sys.settled()
-    equal([sys.read(s).at, did], ['off', ['first set up']])
+    equal(sys.read(s).at, 'off')
     equal(defects.length, 1, defects.join('; '))
-    ok(/could not close/.test(defects[0]), `the first to throw is the one said: ${defects[0]}`)
+    ok(/could not close/.test(defects[0]), defects[0])
   })
 
-  test(`${name}: an effect tells by its state's names and reports to its starter, each in a step of its own`, async (t) => {
+  test(`${name}: a short hold returning undefined (sync or async) enters and leaves cleanly with zero defects`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const ran = []
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'on',
+        on: { OFF: () => ({ at: 'off' }) },
+        states: {
+          on: {
+            holds: (hold) => ({
+              syncEmpty: hold(() => {
+                ran.push('sync')
+                return undefined
+              }),
+              asyncEmpty: hold(async () => {
+                await Promise.resolve()
+                ran.push('async')
+                return undefined
+              }),
+            }),
+          },
+          off: {},
+        },
+      }),
+    )
+    await sys.settled()
+    equal([...ran].sort(), ['async', 'sync'])
+    sys.send(s, { type: 'OFF' })
+    await sys.settled()
+    equal(sys.read(s).at, 'off')
+    equal(defects, [], 'short holds returning undefined raise no defects on acquire or release')
+  })
+
+  test(`${name}: a short hold reports to an internal handler which tells by its state's names and reports to its starter`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const heard = []
     sys.peer('pack/shell', (event) => void heard.push(`peer ${event.type} ${event.path}`))
     sys.start('pack/log', state()({ on: { LINE: (event) => void heard.push(`log ${event.line}`) } }))
-    let send
-    const kid = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } })()({
+    let push
+    const kid = defineNet({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } }).state()({
       data: { path: 'p', noted: false },
       initial: 'open',
       on: { CLOSE: () => ({ at: 'closed' }) },
       states: {
         open: {
-          internal: { NOTED: (_, { data }) => ({ data: { ...data, noted: true } }) },
-          effect: ({ data, tell, report, raise }) => {
-            send = { tell, report }
-            tell('shell', { type: 'OPENED', path: data.path })
-            tell('log', { type: 'LINE', line: data.path })
-            report({ type: 'READY', path: data.path })
-            raise({ type: 'NOTED' })
+          internal: {
+            RELAY: ({ path }, { data, tell, report }) => {
+              tell('shell', { type: 'OPENED', path })
+              tell('log', { type: 'LINE', line: path })
+              report({ type: 'READY', path })
+              return { data: { ...data, noted: true } }
+            },
           },
+          holds: (hold) => ({
+            watch: hold((data, { report }) => {
+              push = (path) => report({ type: 'RELAY', path })
+              report({ type: 'RELAY', path: data.path })
+              return () => {}
+            }),
+          }),
         },
         closed: {},
       },
@@ -1592,26 +1885,30 @@ for (const [name, kernel] of kernels) {
     )
     equal(sys.read(parent).data.ready, ['p'], 'and its starter is reported to')
     const child = sys.child(parent, 'kid')
-    equal(sys.read(child).data.noted, true, 'and its state keeps the internal handlers it declares')
-    sys.send(child, { type: '@apackdev/state/effect open', to: 'log', event: { type: 'LINE', line: 'outside' } })
-    await sys.settled()
-    equal(heard.length, 2, 'what is sent from outside under the type it sends with is not it')
+    equal(sys.read(child).data.noted, true, 'and its state handles the internal event')
     sys.send(child, { type: 'CLOSE' })
     await sys.settled()
-    send.tell('shell', { type: 'OPENED', path: 'late' })
-    send.tell('log', { type: 'LINE', line: 'late' })
-    send.report({ type: 'READY', path: 'late' })
+    push('late')
     await sys.settled()
-    equal(heard.length, 2, 'what it tells once its state is left reaches nobody')
-    equal(sys.read(parent).data.ready, ['p'], 'nor what it reports')
+    equal(heard.length, 2, 'what it reports once its state is left reaches nobody')
+    equal(sys.read(parent).data.ready, ['p'], 'nor what it reports to its starter')
     equal(defects, [])
   })
 
-  test(`${name}: what an effect sends with is the door's, and a handler of it is refused`, () => {
-    throws(
-      () => state()({ effect: () => {}, internal: { '@apackdev/state/effect ': () => {} } }),
-      /handles @apackdev\/state\/effect , which is what its effect sends with/,
+  test(`${name}: givenOf() returns the contract given symbol and preserves null-prototype data`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    equal(givenOf(), given, 'givenOf() returns the contract given symbol directly')
+    const nullProto = Object.assign(Object.create(null), { id: givenOf(), n: 1 })
+    const s = sys.start(
+      's',
+      state()({
+        data: nullProto,
+      }),
+      { id: 'abc' },
     )
+    await sys.settled()
+    equal(sys.read(s).data, { id: 'abc', n: 1 })
+    equal(defects, [])
   })
 
   // ---- What work defers ----
@@ -1826,6 +2123,93 @@ for (const [name, kernel] of kernels) {
     equal(did, ['late'], 'and it ran once')
   })
 
+  test(`${name}: a deferred cleanup resolving to an object whose then getter throws fails the work`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    let ended
+    // oxlint-disable-next-line unicorn/no-thenable
+    const throwingThen = Object.defineProperty({}, 'then', {
+      get() {
+        throw new Error('nested then threw')
+      },
+    })
+    sys.start(
+      's',
+      state()({
+        run: (run) =>
+          run({
+            work: (_input, { defer }) => {
+              defer(() => ({
+                // oxlint-disable-next-line unicorn/no-thenable
+                then: (resolve) => {
+                  queueMicrotask(() => resolve(throwingThen))
+                },
+              }))
+              return 'ok'
+            },
+            done: (outcome) => {
+              ended = outcome
+            },
+          }),
+      }),
+    )
+    await sys.settled()
+    equal(ended.ok, false)
+    ok(/nested then threw/.test(ended.failure.message), ended.failure.message)
+    equal(defects, [])
+  })
+
+  test(`${name}: a defer called after its work has settled runs at once in order, reports rejections as defects, and does not hold settled or idle`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const order = []
+    let leakedDefer
+    const firstGate = later()
+    const unhandled = []
+    const onUnhandled = (reason) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    t.after(() => process.off('unhandledRejection', onUnhandled))
+    sys.start(
+      's',
+      state()({
+        run: (run) =>
+          run({
+            work: (_input, { defer }) => {
+              leakedDefer = defer
+              return 'done'
+            },
+            done: () => {},
+          }),
+      }),
+    )
+    await sys.settled()
+    equal(sys.idle(), true)
+
+    leakedDefer(async () => {
+      order.push('first-start')
+      await firstGate.promise
+      order.push('first-end')
+    })
+    leakedDefer(() => {
+      order.push('second')
+    })
+    leakedDefer(async () => {
+      order.push('third-reject')
+      throw new Error('late reject')
+    })
+
+    equal(order, ['first-start'], 'first late cleanup started at once; later ones queue behind it')
+    equal(sys.idle(), true, 'a post-settlement defer does not hold idle false')
+    await sys.settled()
+    equal(order, ['first-start'], 'settled() resolves without waiting for post-settlement defer')
+
+    firstGate.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await sys.settled()
+    equal(order, ['first-start', 'first-end', 'second', 'third-reject'])
+    equal(defects.length, 1, defects.join('; '))
+    ok(/late reject/.test(defects[0]), defects[0])
+    equal(unhandled, [], 'no unhandled rejection from a rejecting post-settlement defer')
+  })
+
   // ---- A step on entry ----
 
   test(`${name}: entered runs inside the move that enters its state, and its move is made once all is entered`, async (t) => {
@@ -1885,9 +2269,11 @@ for (const [name, kernel] of kernels) {
     equal([sys.read(s).at, ran], ['c', ['b']])
   })
 
-  test(`${name}: a state has no setup, and an entered that gives a function fails the step that entered it`, async (t) => {
+  test(`${name}: a state has no setup or effect, and an entered that gives a function fails the step that entered it`, async (t) => {
     throws(() => state()({ setup: () => {} }), /has a setup: what it does as it is entered is its entered/)
     throws(() => state()({ initial: 'a', states: { a: { setup: undefined } } }), /the state at 'a' has a setup/)
+    throws(() => state()({ effect: () => {} }), /has an effect: what it holds outside is its holds/)
+    throws(() => state()({ initial: 'a', states: { a: { effect: undefined } } }), /the state at 'a' has an effect/)
     const { sys, defects } = make(t, kernel)
     const s = sys.start(
       's',
@@ -1901,7 +2287,7 @@ for (const [name, kernel] of kernels) {
     await sys.settled()
     equal(sys.read(s).at, 'a', 'the move is not made')
     equal(defects.length, 1)
-    ok(/the entered of the state at 'b' gives a function: .* given by its effect/.test(defects[0]), defects[0])
+    ok(/the entered of the state at 'b' gives a function: .* given by its holds/.test(defects[0]), defects[0])
   })
 
   test(`${name}: a step is given no onExit: what its state does as it is left is its exit`, async (t) => {
@@ -1994,7 +2380,7 @@ for (const [name, kernel] of kernels) {
     const { sys, defects } = make(t, kernel)
     const s = sys.start(
       's',
-      stateIn()()({
+      defineNet().state()({
         data: { got: [] },
         initial: 'a',
         calls: ({ each }) => ({
@@ -2101,18 +2487,14 @@ for (const [name, kernel] of kernels) {
             entered: function () {
               mark('a step on entry', this)
             },
-            effect: function ({ defer, onExit }) {
-              mark('an effect', this)
-              defer(function () {
-                mark('what an effect defers', this)
-              })
-              onExit(function () {
-                mark('what an effect undoes on exit', this)
-              })
-              return function () {
-                mark('what an effect gives', this)
-              }
-            },
+            holds: (hold) => ({
+              watch: hold(function () {
+                mark('a short hold', this)
+                return function () {
+                  mark('what a short hold gives', this)
+                }
+              }),
+            }),
           },
           closed: {},
         },
@@ -2133,10 +2515,8 @@ for (const [name, kernel] of kernels) {
           'what one for each key makes its arguments with',
           'what work defers',
           'a step on entry',
-          'an effect',
-          'what an effect defers',
-          'what an effect undoes on exit',
-          'what an effect gives',
+          'a short hold',
+          'what a short hold gives',
         ].map((what) => [what, 'unbound']),
       ),
       'each ran, and each with no this',
@@ -2162,7 +2542,7 @@ for (const [name, kernel] of kernels) {
     )
     const s = window.sys.start(
       'pack/notes',
-      stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true, brain: true } })()({
+      defineNet({ resolve: (bare) => `pack/${bare}`, peers: { shell: true, brain: true } }).state()({
         data: { counted: null },
         on: { GO: (_event, { tell }) => (tell('shell', { type: 'HELLO' }), tell('log', { type: 'LINE' })) },
         loads: (load) => ({
@@ -2191,7 +2571,7 @@ for (const [name, kernel] of kernels) {
       )
       const s = sys.start(
         'page',
-        stateIn({ peers: { notes: listed } })()({
+        defineNet({ peers: { notes: listed } }).state()({
           data: {},
           on: { GO: (_e, { tell }) => void tell('notes', { type: 'SAVE' }) },
         }),
@@ -2211,7 +2591,7 @@ for (const [name, kernel] of kernels) {
     const notes = state()({ data: {} })
     // What a definition is given may be wider than the compiler saw, as a value made elsewhere is
     const wider = { window: true, notes: true }
-    const page = stateIn({ peers: wider })()({ data: {} })
+    const page = defineNet({ peers: wider }).state()({ data: {} })
     sys.start('notes', notes)
     throws(() => sys.start('page', page), /page says notes is a peer, and notes is a state of this system/)
     equal(sys.read({ ref: 'page' }), undefined, 'and the definition that names it is not started')
@@ -2228,7 +2608,7 @@ for (const [name, kernel] of kernels) {
 
     const third = make(t, kernel).sys
     third.start('pack/log', notes)
-    const resolved = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { log: true } })()({ data: {} })
+    const resolved = defineNet({ resolve: (bare) => `pack/${bare}`, peers: { log: true } }).state()({ data: {} })
     throws(
       () => third.start('pack/page', resolved),
       /pack\/page says pack\/log is a peer/,
@@ -2239,7 +2619,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: a definition that names its own address as a peer is not started`, (t) => {
     const { sys } = make(t, kernel)
     throws(
-      () => sys.start('page', stateIn({ peers: { page: true } })()({ data: {} })),
+      () => sys.start('page', defineNet({ peers: { page: true } }).state()({ data: {} })),
       /page says page is a peer, and page is a state of this system/,
     )
     equal(sys.read({ ref: 'page' }), undefined)
@@ -2257,7 +2637,7 @@ for (const [name, kernel] of kernels) {
     }
     sys.attach(port)
     sys.start('notes', state()({ data: {}, on: { SAVE: () => void told.push('the state notes') } }))
-    const kid = stateIn({ peers: { notes: true } })()({
+    const kid = defineNet({ peers: { notes: true } }).state()({
       data: {},
       // Told in the very step that started it, before anything could stop it
       entered: ({ tell }) => void tell('notes', { type: 'SAVE' }),
@@ -2287,8 +2667,8 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: no state is started under a name a running state another started says is a peer`, async (t) => {
     const { sys, defects } = make(t, kernel)
-    const inner = stateIn({ peers: { x: true } })()({ data: {} })
-    const kid = stateIn({ peers: { y: true } })()({
+    const inner = defineNet({ peers: { x: true } }).state()({ data: {} })
+    const kid = defineNet({ peers: { y: true } }).state()({
       data: {},
       initial: 'on',
       states: { on: { starts: (start) => ({ inner: start({ state: inner }) }) } },
@@ -2319,7 +2699,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: what a state another started names is read from what the state on its starter's path starts`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const quiet = state()({ data: {} })
-    const loud = stateIn({ peers: { x: true } })()({ data: {} })
+    const loud = defineNet({ peers: { x: true } }).state()({ data: {} })
     const parent = sys.start(
       'parent',
       state()({
@@ -2342,7 +2722,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: a state started for an empty key is found by its address, and what it starts with it`, async (t) => {
     const { sys, defects } = make(t, kernel)
     sys.start('notes', state()({ data: {} }))
-    const grand = stateIn({ peers: { notes: true } })()({ data: {} })
+    const grand = defineNet({ peers: { notes: true } }).state()({ data: {} })
     const kid = state()({ data: {}, starts: (start) => ({ grand: start({ state: grand }) }) })
     const parent = sys.start(
       'p',
@@ -2366,7 +2746,7 @@ for (const [name, kernel] of kernels) {
       log: (step) => void (step.began === 'stop' && logs.push(Object.keys(step.changed).sort().join(','))),
     })
     sys.start('notes', state()({ data: {} }))
-    const bad = stateIn({ peers: { notes: true } })()({ data: {} })
+    const bad = defineNet({ peers: { notes: true } }).state()({ data: {} })
     const two = (tellQ) =>
       state()({
         data: {},
@@ -2389,8 +2769,8 @@ for (const [name, kernel] of kernels) {
     sys.start('a', state()({ data: {} }))
     sys.stop({ ref: 'a' })
     await sys.settled()
-    const d = stateIn({ peers: { z: true } })()({ data: {} })
-    const c = stateIn({ peers: { x: true } })()({ data: {}, starts: (start) => ({ d: start({ state: d }) }) })
+    const d = defineNet({ peers: { z: true } }).state()({ data: {} })
+    const c = defineNet({ peers: { x: true } }).state()({ data: {}, starts: (start) => ({ d: start({ state: d }) }) })
     sys.start('a/b', state()({ data: {}, starts: (start) => ({ c: start({ state: c }) }) }))
     await sys.settled()
     throws(() => sys.start('x', state()({ data: {} })), /a\/b\/c says x is a peer/)

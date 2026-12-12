@@ -395,8 +395,9 @@ export interface StateDefinition {
   readonly line: number
   readonly column: number
   /**
-   * The call that makes it, `state<S>()(definition)` or `stateIn<N>()<S>()(definition)`: a `CallExpression` of the
-   * program it was found in, whose one argument is the definition. Typed structurally, as `GraphOptions.program` is.
+   * The call that makes it, `state<S>()(definition)` or `net.state<S>()(definition)` / `net.define(name)<S>()(definition)`:
+   * a `CallExpression` of the program it was found in, whose one argument is the definition. Typed structurally, as
+   * `GraphOptions.program` is.
    */
   readonly call: unknown
   /**
@@ -409,7 +410,7 @@ export interface StateDefinition {
 /**
  * The state definitions in each file (keyed as `analyseGraphs` keys them), in the order they are written, each one
  * `analyseGraphs` reads a graph of, and each one it skips. A call is a definition when what it makes is the package's
- * `State` and what it calls is the package's `state` or `stateIn`, or a function a declaration file says takes a
+ * `State` and what it calls is the package's `state` or `defineNet`, or a function a declaration file says takes a
  * definition: what it is handed does not decide it. Reads the files and throws as `analyseGraphs` does.
  */
 export function findStateDefinitions(

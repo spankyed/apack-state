@@ -1,5 +1,5 @@
 // The forms the door writes as the contract's (`door/forms.ts`), as the graph reads them: `entered`, a step on entry
-// whose moves are the state's; an `effect`, which runs outside any step and moves nothing; a change that is an edit of
+// whose moves are the state's; a short hold, which runs outside any step and moves nothing; a change that is an edit of
 // a draft; a load that asks; what `child` gives, as an address; a name a net says is a peer; and a call that works
 // out whom it asks.
 //
@@ -10,9 +10,9 @@ import { run } from './cases.mts'
 import { door, graphsIn, messages, typeErrorsIn } from './graph-helpers.mts'
 
 /** The graphs of a source that compiles: each form is read as the door types it. */
-const compiled = (source: string): readonly StateGraph[] => {
-  deepStrictEqual(typeErrorsIn(source), [], source)
-  return graphsIn(source)
+const compiled = (source: string, beside?: Record<string, string>): readonly StateGraph[] => {
+  deepStrictEqual(typeErrorsIn(source, beside), [], source)
+  return graphsIn(source, beside)
 }
 /** What each edge of a graph reaches, as a line. */
 const edges = (graph: StateGraph): string[] =>
@@ -59,24 +59,28 @@ export const g = state<S, { type: 'EDIT' } | { type: 'BUMP' }>()({
   ],
   // holds: graph.reaches
   [
-    "an `effect` runs outside any step and moves nothing: what it raises is the state's own, and what it raises the state handles, wherever its handler moves",
+    "a short hold runs outside any step and moves nothing: what it reports is the state's own, and what it reports the state handles, wherever its handler moves",
     () => {
       const [g] = compiled(`
 type S = { states: { watching: {}; seen: {} } }
+const namedShortHold = (_data: unknown) => () => void 0
 export const g = state<S, never, {}, { type: 'TICK' }>()({
   initial: 'watching',
   internal: { TICK: () => ({ at: 'seen' }) },
   states: {
     watching: {
-      effect: ({ raise, onExit, defer }) => {
-        raise({ type: 'TICK' })
-        onExit(() => void 0)
-        defer(() => void 0)
-        return () => void 0
-      },
+      holds: (hold) => ({
+        watch: hold((_data, { report }) => {
+          report({ type: 'TICK' })
+          return () => void 0
+        }),
+      }),
     },
     seen: {
-      effect: ({ data: _data }) => () => void 0,
+      holds: (hold) => ({
+        quiet: hold((_data) => () => void 0),
+        named: hold(namedShortHold),
+      }),
     },
   },
 })`)
@@ -88,22 +92,30 @@ export const g = state<S, never, {}, { type: 'TICK' }>()({
   ],
   // holds: graph.reaches
   [
-    'whom an `effect` tells is reached, and what it reports is reported, as a handler of its state does',
+    'a short hold reporting to an internal handler that tells a target and reports to its starter reaches both',
     () => {
       const [g] = compiled(`
 type S = { reports: { type: 'DONE' }; states: { watching: {} } }
-export const g = state<S>()({
+export const g = state<S, never, {}, { type: 'FORWARD' }>()({
   initial: 'watching',
+  internal: {
+    FORWARD: (_e, { tell, report }) => {
+      tell('svc', { type: 'PING' })
+      report({ type: 'DONE' })
+    },
+  },
   states: {
     watching: {
-      effect: ({ tell, report }) => {
-        tell('svc', { type: 'PING' })
-        report({ type: 'DONE' })
-      },
+      holds: (hold) => ({
+        watch: hold((_data, { report }) => {
+          report({ type: 'FORWARD' })
+        }),
+      }),
     },
   },
 })`)
       strictEqual(g!.complete, true)
+      deepStrictEqual(g!.selfEvents, ['FORWARD'])
       deepStrictEqual(g!.reaches, ["tell 'svc'"])
       deepStrictEqual(g!.reportedEvents, ['DONE'])
       deepStrictEqual(messages(g!), [])
@@ -150,7 +162,7 @@ type Net = {
   peers: { shell: { events: never; asks: { PEEK: { answer: number } } } }
   views: {}
 }
-export const files = stateIn<Net>({ peers: { shell: true } })<{}, never, Net['here']['files']['asks']>()({
+export const files = defineNet<Net>({ peers: { shell: true } }).state<{}, never, Net['here']['files']['asks']>()({
   answers: { READ: () => '' },
 })
 type S = {
@@ -158,7 +170,7 @@ type S = {
   loads: { text: 'single'; many: 'each'; peeked: 'single' }
   states: { idle: {}; read: {}; all: {}; peeked: {} }
 }
-export const g = stateIn<Net>({ peers: { shell: true } })<S>()({
+export const g = defineNet<Net>({ peers: { shell: true } }).state<S>()({
   data: { path: '', ids: [] },
   initial: 'idle',
   loads: (load) => ({
@@ -242,7 +254,7 @@ type BackendNet = {
   views: {}
 }
 type WindowNet = { here: {}; peers: { notes: { events: { type: 'SAVE' } } }; views: {} }
-export const backend = stateIn<BackendNet>({ peers: { notes: true, other: true } })<{}, { type: 'SAVE' } | { type: 'GO' }>()({
+export const backend = defineNet<BackendNet>({ peers: { notes: true, other: true } }).state<{}, { type: 'SAVE' } | { type: 'GO' }>()({
   on: {
     SAVE: () => {},
     GO: (_, { tell }) => {
@@ -252,7 +264,7 @@ export const backend = stateIn<BackendNet>({ peers: { notes: true, other: true }
     },
   },
 })
-export const window = stateIn<WindowNet>({ peers: { notes: true } })<{}, { type: 'NOTIFIED' } | { type: 'CLICK' }>()({
+export const window = defineNet<WindowNet>({ peers: { notes: true } }).state<{}, { type: 'NOTIFIED' } | { type: 'CLICK' }>()({
   on: { NOTIFIED: () => {}, CLICK: (_, { tell }) => void tell('notes', { type: 'SAVE' }) },
 })`)
       deepStrictEqual(edges(graphs[0]!), ['tell peer notes NOTIFIED', 'tell peer other X', 'tell system store PUT'])
@@ -265,13 +277,481 @@ export const window = stateIn<WindowNet>({ peers: { notes: true } })<{}, { type:
           ['surface:notes', 'notes', 'SAVE'],
         ],
       )
-      // A net whose `peers` may be left out names its peers all the same.
-      const [optional] = compiled(`
-type Net = { here: {}; peers?: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
-export const g = stateIn<Net>({ peers: { audit: true } })<{}, { type: 'GO' }>()({
+      // A net whose `peers` may be left out names its peers all the same, whether built through `net.state`,
+      // `net.define`, or a destructured `{ state, define }`.
+      const [optional, viaDefine, viaDestructured] = compiled(`
+type Net = { here: { box: { events: { type: 'PING' } } }; peers?: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
+const net = defineNet<Net>({ peers: { audit: true } })
+const { state: s, define } = net
+export const g = net.state<{}, { type: 'GO' }>()({
   on: { GO: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
-})`)
+})
+export const d = net.define('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})
+export const k = define('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})
+void s`)
       deepStrictEqual(edges(optional!), ['tell peer audit LOG'])
+      deepStrictEqual(edges(viaDefine!), ['tell peer audit LOG'])
+      deepStrictEqual(edges(viaDestructured!), ['tell peer audit LOG'])
+      // Namespace-imported and object-held `net.define` / `net.state` also resolve peer edges as peers.
+      const [viaNamespace, viaHolder] = compiled(
+        `
+import * as netMod from './net.ts'
+const holder = { define: netMod.appDefine }
+export const ns = netMod.appDefine('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})
+export const held = holder.define('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})`,
+        {
+          'net.ts': `import { defineNet } from '${door}'
+export type Net = { here: { box: { events: { type: 'PING' } } }; peers: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
+export const appNet = defineNet<Net>({ peers: { audit: true } })
+export const appDefine = appNet.define
+`,
+        },
+      )
+      deepStrictEqual(edges(viaNamespace!), ['tell peer audit LOG'])
+      deepStrictEqual(edges(viaHolder!), ['tell peer audit LOG'])
+      // A shared definition passed to `net.define`, a destructured `define`, or an aliased destructured `define` stays
+      // read-only for spreads, because the analyser recognises all three as library state builders.
+      const [, spreadFromMember, , spreadFromDestructured, , spreadFromAliased] = compiled(`
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type S = { states: { a: {}; b: {} } }
+const net = defineNet<Net>()
+const { define } = net
+const { define: aliasedDefine } = net
+const defA = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defB = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defC = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+export const m1 = net.define('box')<S>()(defA)
+export const m2 = state<S, { type: 'GO' }>()({ ...defA })
+export const d1 = define('box')<S>()(defB)
+export const d2 = state<S, { type: 'GO' }>()({ ...defB })
+export const a1 = aliasedDefine('box')<S>()(defC)
+export const a2 = state<S, { type: 'GO' }>()({ ...defC })`)
+      strictEqual(spreadFromMember!.complete, true)
+      strictEqual(spreadFromDestructured!.complete, true)
+      strictEqual(spreadFromAliased!.complete, true)
+      deepStrictEqual(messages(spreadFromMember!), [])
+      deepStrictEqual(messages(spreadFromDestructured!), [])
+      deepStrictEqual(messages(spreadFromAliased!), [])
+      // Namespace-imported `S.defineNet` and `const`-aliased `defineNet` stay trusted as read-only kernel builders.
+      const [, spreadFromNs, , spreadFromNsDestr, , spreadFromConstAlias] = compiled(`
+import * as S from '${door}'
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { states: { a: {}; b: {} } }
+const nsNet = S.defineNet<Net>()
+const { define: nsDefine } = S.defineNet<Net>()
+const mk = defineNet
+const aliasNet = mk<Net>()
+const defA = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defB = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defC = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+export const n1 = nsNet.define('box')<Shape>()(defA)
+export const n2 = S.state<Shape, { type: 'GO' }>()({ ...defA })
+export const d1 = nsDefine('box')<Shape>()(defB)
+export const d2 = S.state<Shape, { type: 'GO' }>()({ ...defB })
+export const a1 = aliasNet.define('box')<Shape>()(defC)
+export const a2 = state<Shape, { type: 'GO' }>()({ ...defC })`)
+      strictEqual(spreadFromNs!.complete, true)
+      strictEqual(spreadFromNsDestr!.complete, true)
+      strictEqual(spreadFromConstAlias!.complete, true)
+      deepStrictEqual(messages(spreadFromNs!), [])
+      deepStrictEqual(messages(spreadFromNsDestr!), [])
+      deepStrictEqual(messages(spreadFromConstAlias!), [])
+      // A user-declared `NetDefiner` / `NetStateBuilder` interface around bare `state` (member or destructured),
+      // and a spread of a real `DefinedNet` that replaces `.state` with bare `state`, are NOT library `DefinedNet`
+      // builders and must not misclassify system tells as peer tells.
+      const [spoofedSender, spoofedDestructured, spreadBare] = compiled(`
+type FakeNet = { peers: { target: { events: { type: 'X' } } } }
+interface NetDefiner<N> { readonly __spoof?: N }
+type SpoofDefiner<S extends { data?: Record<string, unknown> }, E extends { type: string }> =
+  NetDefiner<FakeNet> & ReturnType<typeof state<S, E>>
+const spoofed = <S extends { data?: Record<string, unknown> }, E extends { type: string }>() =>
+  state<S, E>() as SpoofDefiner<S, E>
+const wrapper = { state: spoofed }
+const { state: spoofedState } = wrapper
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const forged = { ...realNet, state }
+export const sender = wrapper.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const destr = spoofedState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const bare = forged.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`)
+      deepStrictEqual(edges(spoofedSender!), ['tell system target X'])
+      deepStrictEqual(edges(spoofedDestructured!), ['tell system target X'])
+      deepStrictEqual(edges(spreadBare!), ['tell system target X'])
+      // Destructuring a non-net property from an object intersecting `DefinedNet` must NOT treat it as a peer net,
+      // while destructuring or accessing a real `net.state` through shorthand objects, namespace-exported bindings,
+      // barrel re-exports, and default exports MUST preserve peer resolution.
+      const [
+        extLocal,
+        extNamespace,
+        wrappedDestr,
+        fromShorthandDestr,
+        fromNsBinding,
+        fromShorthandProp,
+        fromNsDestr,
+        fromBarrelDestr,
+        fromDefaultExport,
+      ] = compiled(
+        `
+import * as extMod from './ext.ts'
+import * as barrel from './barrel.ts'
+import defaultNetState from './ext.ts'
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const ext = Object.assign({}, realNet, { plain: state })
+const { plain } = ext
+const box = { make: realNet.state }
+const { make } = box
+const netState = realNet.state
+const shortBox = { netState }
+const { netState: fromShort } = shortBox
+const { realState: fromNs } = extMod
+const { directState: fromBarrel } = barrel
+export const a = plain<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const b = extMod.plain<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const c = make<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const d = fromShort<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const e = extMod.realState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const f = shortBox.netState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const g1 = fromNs<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const g2 = fromBarrel<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const g3 = defaultNetState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`,
+        {
+          'ext.ts': `import { defineNet, state } from '${door}'
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+export const { plain } = Object.assign({}, realNet, { plain: state })
+export const { state: realState } = realNet
+export const directState = realNet.state
+export default realNet.state
+`,
+          'barrel.ts': `export { directState } from './ext.ts'\n`,
+        },
+      )
+      deepStrictEqual(edges(extLocal!), ['tell system target X'])
+      deepStrictEqual(edges(extNamespace!), ['tell system target X'])
+      deepStrictEqual(edges(wrappedDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(fromShorthandDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(fromNsBinding!), ['tell peer target X'])
+      deepStrictEqual(edges(fromShorthandProp!), ['tell peer target X'])
+      deepStrictEqual(edges(fromNsDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(fromBarrelDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(fromDefaultExport!), ['tell peer target X'])
+      // Direct calls through overloaded `Object.assign` intersections (`state`/`define` overwritten or two nets merged)
+      // must NOT misclassify system tells as peer tells; element access (`net['state']`, `net['define']`), computed-key
+      // destructuring, and namespace/destructured default exports MUST preserve peer resolution.
+      const [
+        overwrittenState,
+        overwrittenStateDestr,
+        overwrittenDefine,
+        mergedNets,
+        elemState,
+        elemDefine,
+        computedState,
+        computedDefine,
+        nsDefaultProp,
+        nsDefaultDestr,
+      ] = compiled(
+        `
+import * as extMod from './ext.ts'
+type RealNet = { here: { box: { events: { type: 'GO' } } }; peers: { target: { events: { type: 'X' } } }; views: {} }
+type OtherNet = { here: {}; peers: { other: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const otherNet = defineNet<OtherNet>({ peers: { other: true } })
+const owState = Object.assign({}, realNet, { state })
+const { state: owStateDestr } = owState
+const owDefine = Object.assign({}, realNet, { define: (_name: string) => state })
+const merged = Object.assign({}, realNet, otherNet)
+const { ['state']: compS, ['define']: compD } = realNet
+const { default: destrDefault } = extMod
+export const s1 = owState.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s2 = owStateDestr<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s3 = owDefine.define('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s4 = merged.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s5 = realNet['state']<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s6 = realNet['define']('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s7 = compS<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s8 = compD('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s9 = extMod.default<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s10 = destrDefault<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`,
+        {
+          'ext.ts': `import { defineNet } from '${door}'
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+export default realNet.state
+`,
+        },
+      )
+      deepStrictEqual(edges(overwrittenState!), ['tell system target X'])
+      deepStrictEqual(edges(overwrittenStateDestr!), ['tell system target X'])
+      deepStrictEqual(edges(overwrittenDefine!), ['tell system target X'])
+      deepStrictEqual(edges(mergedNets!), ['tell system target X'])
+      deepStrictEqual(edges(elemState!), ['tell peer target X'])
+      deepStrictEqual(edges(elemDefine!), ['tell peer target X'])
+      deepStrictEqual(edges(computedState!), ['tell peer target X'])
+      deepStrictEqual(edges(computedDefine!), ['tell peer target X'])
+      deepStrictEqual(edges(nsDefaultProp!), ['tell peer target X'])
+      deepStrictEqual(edges(nsDefaultDestr!), ['tell peer target X'])
+      // Spread-merged and rest-omitted `Object.assign` nets resolve peers strictly from the builder's own net,
+      // reassigned `let` / nested / array / parameter bindings follow control-flow narrowing without stale peers,
+      // stored definers and inline factories preserve peer identity, and spreading a builder (`{ ...net.state }`)
+      // cannot poison another builder or bare `state` through `Object.assign`.
+      const [
+        spreadS,
+        spreadD,
+        restMerged,
+        reassignedVar,
+        reassignedNested,
+        reassignedArray,
+        reassignedParam,
+        storedNet,
+        storedPlain,
+        inlineStateFactory,
+        inlineDefineFactory,
+        spreadAssignOtherDefiner,
+        spreadAssignOtherDefine,
+        spreadAssignOtherBuilder,
+        spreadAssignBareDefiner,
+        nonNullOwState,
+        satisfiesOwState,
+      ] = compiled(`
+type RealNet = { here: { box: { events: { type: 'GO' } } }; peers: { target: { events: { type: 'X' } } }; views: {} }
+type OtherNet = {
+  here: { box: { events: { type: 'GO' } }; target: { events: { type: 'X' } } }
+  peers: { other: { events: { type: 'X' } } }
+  views: {}
+}
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const otherNet = defineNet<OtherNet>({ peers: { other: true } })
+const owState = Object.assign({}, realNet, { state })
+const { state: _droppedS, ...restS } = realNet
+const mergedS = { ...otherNet, ...restS }
+const { define: _droppedD, ...restD } = realNet
+const mergedD = { ...otherNet, ...restD }
+const mergedRest = Object.assign({}, restS, otherNet)
+let b: typeof state | typeof realNet.state = realNet.state
+b = state
+let { net: { state: bn } }: { net: { state: typeof state | typeof realNet.state } } = { net: realNet }
+bn = state
+let [{ state: ba }]: [{ state: typeof state | typeof realNet.state }] = [realNet]
+ba = state
+const savedNetDefiner = realNet.state<{ data: { n: number } }, { type: 'GO' }>()
+const savedPlainDefiner = state<{ data: { n: number } }, { type: 'GO' }>()
+const makeStateDefiner = () => realNet.state<{ data: { n: number } }, { type: 'GO' }>()
+const makeBoxDefiner = () => realNet.define('box')<{ data: { n: number } }>()
+const assignedOtherDefiner = Object.assign(otherNet.state<{ data: { n: number } }, { type: 'GO' }>(), {
+  ...realNet.state,
+})
+const assignedOtherDefine = Object.assign(otherNet.define('target')<{ data: { n: number } }>(), {
+  ...realNet.define,
+})
+const assignedOtherBuilder = Object.assign(otherNet.state, { ...realNet.state })
+const assignedBareDefiner = Object.assign(state<{ data: { n: number } }, { type: 'GO' }>(), { ...realNet.state })
+export const s1 = mergedS.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const s2 = mergedD.define('box')<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r1 = mergedRest.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r2 = b<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r3 = bn<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r4 = ba<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const make = ({ state: bp }: { state: typeof state | typeof realNet.state }) => {
+  bp = state
+  return bp<{ data: { n: number } }, { type: 'GO' }>()({
+    data: { n: 0 },
+    on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+  })
+}
+export const r5 = savedNetDefiner({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r6 = savedPlainDefiner({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r7 = makeStateDefiner()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r8 = makeBoxDefiner()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r9 = assignedOtherDefiner({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r10 = assignedOtherDefine({
+  data: { n: 0 },
+  on: { X: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r11 = assignedOtherBuilder<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
+})
+export const r12 = assignedBareDefiner({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r15 = (owState.state<{ data: { n: number } }, { type: 'GO' }>()!)({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r16 = (owState.state<{ data: { n: number } }, { type: 'GO' }>() satisfies object)({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`)
+      deepStrictEqual(edges(spreadS!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadD!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(restMerged!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(reassignedVar!), ['tell system target X'])
+      deepStrictEqual(edges(reassignedNested!), ['tell system target X'])
+      deepStrictEqual(edges(reassignedArray!), ['tell system target X'])
+      deepStrictEqual(edges(reassignedParam!), ['tell system target X'])
+      deepStrictEqual(edges(storedNet!), ['tell peer target X'])
+      deepStrictEqual(edges(storedPlain!), ['tell system target X'])
+      deepStrictEqual(edges(inlineStateFactory!), ['tell peer target X'])
+      deepStrictEqual(edges(inlineDefineFactory!), ['tell peer target X'])
+      deepStrictEqual(edges(spreadAssignOtherDefiner!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadAssignOtherDefine!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadAssignOtherBuilder!), ['tell system target X', 'tell peer other X'])
+      deepStrictEqual(edges(spreadAssignBareDefiner!), ['tell system target X'])
+      deepStrictEqual(edges(nonNullOwState!), ['tell system target X'])
+      deepStrictEqual(edges(satisfiesOwState!), ['tell system target X'])
+      // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
+      // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
+      for (const untrusted of [
+        `
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+let { define } = defineNet<Net>()
+define = define
+export const mut = define('box')<Shape>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+        `
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+let net = defineNet<Net>()
+net = net
+export const mut = net.state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+        `
+import type { DefinedNet } from '${door}'
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+const mk = (): DefinedNet<Net> => defineNet<Net>()
+export const mut = mk().define('box')<Shape>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+        `
+import type { DefinedNet } from '${door}'
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+const mk = (): DefinedNet<Net> => defineNet<Net>()
+const { state: s } = mk()
+export const mut = s<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+      ]) {
+        const [, g] = compiled(untrusted)
+        strictEqual(
+          messages(g!).some((m) => m.includes('nothing arms u')),
+          false,
+          `untrusted builder must not emit false dead-timer finding: ${messages(g!).join('; ')}`,
+        )
+      }
     },
   ],
   // holds: graph.reaches
@@ -290,7 +770,7 @@ type S = {
   starts: { tab: Each<typeof tab>; pane: typeof pane }
   calls: { save: 'each' }
 }
-export const g = stateIn<Net>({ peers: { github: true, gitlab: true } })<S, { type: 'SAVE'; key: string }>()({
+export const g = defineNet<Net>({ peers: { github: true, gitlab: true } }).state<S, { type: 'SAVE'; key: string }>()({
   data: { open: [], remote: 'github', which: 'store', name: '', pane: false },
   starts: (start) => ({ tab: start({ each: 'open', state: tab }), pane: start({ state: pane }) }),
   calls: ({ each }) => ({ save: each(${to}, 'SAVE', { done: () => {} }) }),

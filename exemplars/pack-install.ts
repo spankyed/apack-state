@@ -9,7 +9,7 @@
 // releasing any secondary id claim via `defer`; `done` clears the claim atomically in both outcomes — activating and
 // notifying on success, or keeping the claim release + list refresh beside the refusal on failure.
 import type { Kernel } from '../contract/index.ts'
-import { answered, prepared, stateIn } from '../door/index.ts'
+import { answered, defineNet, prepared } from '../door/index.ts'
 import { equal } from '../conformance/expect.ts'
 import { host } from './host.ts'
 
@@ -67,7 +67,7 @@ export class PackBusyError extends Error {
 }
 
 export const packsSystem = (outside: PackInstallOutside) =>
-  stateIn<Net>({ peers: { packs: true } })<Shape, never, Asks>()({
+  defineNet<Net>({ peers: { packs: true } }).state<Shape, never, Asks>()({
     data: { installing: {} },
     answers: (answer) => ({
       INSTALL_PACK: answer({

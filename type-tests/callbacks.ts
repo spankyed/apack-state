@@ -2,7 +2,7 @@
 // compile, wherever it goes. Each refusal is under the `@ts-expect-error` that fails the build if it compiles.
 // Nothing here runs.
 import { given } from '../contract/index.ts'
-import { state, stateIn, type ArmBuilt, type Called, type Nothing } from '../door/index.ts'
+import { state, defineNet, type ArmBuilt, type Called, type Nothing } from '../door/index.ts'
 
 type S = { data: { n: number; keys: string[] }; states: { a: {}; b: {} } }
 type E = { type: 'GO' }
@@ -21,7 +21,7 @@ type Notes = {
   peers: {}
   views: { notes: { all: { args: { page: number }; rows: number }; count: { rows: number } } }
 }
-const inNet = stateIn<Notes>()<S, E, A, I>()
+const inNet = defineNet<Notes>().state<S, E, A, I>()
 const timed = state<S & { arms: { idle: 'single'; each: 'each' } }, E, A, I>()
 const calling = state<S & { calls: { one: 'single'; keyed: 'each' } }, E, A, I>()
 // What each builder makes, as a function declaring a `this` would return it

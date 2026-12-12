@@ -1,7 +1,7 @@
 // What an author is handed of data cannot be written, at any depth, and what was read can be handed on as it is. Each
 // refusal is under the `@ts-expect-error` that fails the build if it compiles. Nothing here runs.
 import { given } from '../contract/index.ts'
-import { answered, state, stateIn, type AskShape, type CallShape, type Read } from '../door/index.ts'
+import { answered, state, defineNet, type AskShape, type CallShape, type Read } from '../door/index.ts'
 import type { NonPlain, PlainDeclared } from '../door/plain.ts'
 import type { Handle, System } from '../runtime/index.ts'
 import { vueBinding } from '../package/vue.ts'
@@ -395,8 +395,8 @@ export const plainOnly = [
   state<{}, never, { DENY: { args: {}; answer: number; refuses: { no: { when: Date } } } }>()({
     answers: { DENY: () => 1 },
   }),
-  stateIn<{ here: {}; peers: {}; views: {} }>()<{ data: { d: Date } }>()({
-    // @ts-expect-error Date in stateIn data is refused
+  defineNet<{ here: {}; peers: {}; views: {} }>().state<{ data: { d: Date } }>()({
+    // @ts-expect-error Date in defineNet data is refused
     data: { d: new Date() },
   }),
   // Strict Error identity (under required `lib: es2022`): Error, TypeError, RangeError, EvalError, SyntaxError,
@@ -742,7 +742,7 @@ type MaybeReaching = {
 }
 type Tagged = { data: { tags: string[] } }
 const tagged: Tagged['data'] = { tags: [] }
-const reaching = stateIn<Reaching>({ peers: { window: true } })<Tagged, { type: 'GO' }>()
+const reaching = defineNet<Reaching>({ peers: { window: true } }).state<Tagged, { type: 'GO' }>()
 declare const finder: Handle<Tagged, never, { FIND: { args: { tags: string[] }; answer: number } }>
 
 // holds: data.read-only-through
@@ -779,7 +779,7 @@ export const reached = [
       by: follow({ feature: 'notes', view: 'by', from: ['tags'], args: ({ tags }) => ({ tags }), updated: () => {} }),
     }),
   }),
-  stateIn<MaybeReaching>()<Tagged>()({
+  defineNet<MaybeReaching>().state<Tagged>()({
     data: tagged,
     follows: (follow) => ({
       by: follow({ feature: 'notes', view: 'by', from: ['tags'], args: ({ tags }) => ({ tags }), updated: () => {} }),

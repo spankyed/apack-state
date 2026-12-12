@@ -40,18 +40,37 @@ guard.check()
 sys.close()
 `
 const TYPES = `
-import { state, stateIn, system, type Asks, type Handle, type Started, type State, type Store } from '@apackdev/state'
+import {
+  defineNet,
+  givenOf,
+  state,
+  system,
+  type Asks,
+  type Handle,
+  type InferShape,
+  type Started,
+  type State,
+  type Store,
+} from '@apackdev/state'
 import { checkStore, manualClock, waitFor, type StoreCaseResult } from '@apackdev/state/testing'
-type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
+export type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
+export const net = defineNet<Net>()
+export const { state: netState, define: netDefine } = net
+export const logNamed = net.define('log')
+export const logDefiner = net.define('log')<{ data: { n: number } }>()
 const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
   data: { n: 0 },
   on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
 })
-export const told = stateIn<Net>()<{ data: { kid: Started | null } }, { type: 'GO' }>()({
+const inferredData = { id: givenOf<string>(), count: 0 }
+type Inferred = InferShape<{ data: typeof inferredData }>
+export const inferred = state<Inferred>()({ data: inferredData })
+export const told = net.state<{ data: { kid: Started | null } }, { type: 'GO' }>()({
   data: { kid: null },
   on: { GO: (_event, { tell }) => tell('log', { type: 'LINE', line: '' }) },
 })
 const sys = system({ clock: manualClock() })
+export const netSys = system<Net>({ clock: manualClock() })
 const handle: Handle<{ data: { n: number } }, { type: 'ADD' }> = sys.start('counter', counter)
 sys.send(handle, { type: 'ADD' })
 // @ts-expect-error an event the state does not take
@@ -126,6 +145,8 @@ try {
     for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text)
     for (const file of Object.keys(files)) if (file.endsWith('.mjs')) node([file], dir)
     node([tsc, '-p', '.'], dir)
+    const emitted = fs.readFileSync(path.join(dir, 'declared', 'types.d.ts'), 'utf8')
+    if (emitted.includes('/dist/')) throw new Error(`non-portable internal path in emitted types.d.ts:\n${emitted}`)
     return dir
   }
   const bare = consumer('bare', ['--omit=peer', tarball], { 'runs.mjs': RUNS, 'types.ts': TYPES })

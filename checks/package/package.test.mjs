@@ -32,8 +32,8 @@ import {
   defined,
   given,
   isRefusal,
+  defineNet,
   state,
-  stateIn,
   system,
   windowFrame,
   within,
@@ -2756,7 +2756,7 @@ for (const [name, kernel] of [
   test(`${name}: a start refused where a state runs leaves the definition what it starts is held to`, async (t) => {
     const { sys, defects } = await reaching(t, kernel)
     sys.start('notes', counter)
-    const kid = stateIn({ peers: { notes: true } })()({ data: {} })
+    const kid = defineNet({ peers: { notes: true } }).state()({ data: {} })
     const q = sys.start(
       'q',
       state()({
@@ -2787,7 +2787,7 @@ for (const [name, kernel] of [
   // holds: package.undeliverable-is-reported
   test(`${name}: a net's name that spells a child's address reaches only a state an input started there`, async (t) => {
     const { sys, defects, ignored } = await reaching(t, kernel)
-    const define = stateIn({ resolve: (bare) => bare })()
+    const define = defineNet({ resolve: (bare) => bare }).state()
     const counted = define({
       data: { n: 0 },
       on: { INC: (_event, { data }) => ({ data: { n: data.n + 1 } }) },

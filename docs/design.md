@@ -193,12 +193,12 @@ What a system adds for a program, each held by a claim:
   update is an input. `windowFrame` is the frame of a window: a paint while it shows, a turn while it is hidden.
 - **What is sent and asked can be awaited.** `send` settles once the step it began has left, so what is read then
   is that step's; an ask is a promise of its outcome. `onClose` says when the system stops, and why.
-- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, none where it
-  declares none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net
-  takes any name. A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a
-  net is a `System` for whatever takes one.
+- **A system may be held to a net**, `system<N>()`: its peers are then the names `N` declares, none where it declares
+  none or says nothing of peers, each told that peer's events as `Read` types them. One held to no net takes any name.
+  A peer is a function or a port, so the port of a transport is a peer as it is. A system held to a net is a `System`
+  for whatever takes one.
 - **A net's `peers` may be written optional.** The names it declares are its peers all the same, for a system as for
-  `stateIn` and every form that tells or asks a peer, as `legacy` took them.
+  `defineNet` and every form that tells or asks a peer, as `legacy` took them.
 - **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
   step is run inside, the frame, a peer that is a function, what is told the system closed, and in the testing kit
   what a wait asks, how a run makes its events, what it is set up with and what holds after each step, and what a
@@ -289,10 +289,10 @@ Against the kernel on `legacy`:
 
 | | |
 |---|---|
-| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which an `effect` does. A step's `onExit`, which its state's `exit` does |
+| **Goes** | An `async` handler, and the scopes it was given after an `await`. `outside` and `sleep`. Acquiring something outside in `setup` and giving it back in `onExit`, which a `holds` entry does. A step's `onExit`, which its state's `exit` does |
 | **Stays** | `on`, `internal`, `answers`, `calls` with `call` and `cancel`, `starts`, `follows`, `loads`, `arms` (one to a name or one to a key), `invariants`, and an answer written `{ prepare?, work, done? }` |
 | **Changes** | `setup` is written `entered` at the door, and may move. A call is launched once its handler has returned, and undone with a handler that fails. `prepare` is a step with all a step may do. `done` runs whenever the answering state is active. A refusal is kept when it is returned as `answered(refuse(...))`. `run` is standing work, declared, with its cleanup in its own `finally` |
-| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that is `forward`ed (as plain data). A two-phase answer's `done` receives `scope.input`. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `effect`, `entered`, what a state starts in its shape, and a peer told by its name |
+| **New** | `postpones` on a state. What a state holds, declared as an acquire and a release or as a short hold function. A write of a state's own, declared on a state that is left only by its `done`. A drain of an owner. `exit` on a state. An answer that is `forward`ed (as plain data). A two-phase answer's `done` receives `scope.input`. A log that says what caused each handler, where it came from, since when its work ran, and what the step sent. At the door: a load that asks, a change written as an edit of a draft, `entered`, `defineNet`, `givenOf`, what a state starts in its shape, and a peer told by its name |
 
 ### Legacy's scope, member by member
 
@@ -306,8 +306,8 @@ here, and the claim that restoring it as legacy had it would break:
 | `snapshot` | The same: the handler's own state as it was given it | Nothing: it is restored (`handler.scope-reads-under`) |
 | `armed` | On `Value`, beside `at` and `data` | Nothing: it is restored, by the track that adds `calls` |
 | `read(child(...))` | The same, a value or `undefined`, as the step has it at the moment it is read. Legacy's read of a `Handle` gave `V` and never `undefined`; an address does not say its state is running, so here it is always `V \| undefined` | Nothing: it is restored (`handler.scope-reads-under`) |
-| `onExit(fn)` | Inside the system, its state's `exit`, which its handlers leave what it needs in the state's data for: a step run in every leaving that is attempted, one taken back included, and what it did is taken back with the move (`handler.exit-as-left`); neither the contract's `StepScope` nor the door's step scope has `onExit`. What legacy's `onExit` did outside, apack's `releaseRepository` (`code/be/features/commit.ts:545`), the flow's flag and trigger disposers (`brain/be/flow-system.ts:615`, `647`, `655`) and `services.runHistory.stopActive()` (`brain/be/system.ts:274`), is an `effect`'s cleanup, or what the effect scope's `onExit` or `defer` is given (item 11, pull request 216): those run once, at release, after the commit, and only when the state really is left. A hold's `release` is the other place | `handler.no-waiting`: legacy's `fn` could return a promise, and ran at once when work called it after its state had gone, so it was outside every step. `handler.exit-as-left` places it in one, and `step.no-runtime-functions` keeps runtime closures out of the configuration |
-| `defer(fn)` | In work, work's `defer`, as legacy's `run` and an ask's handler had it (`door.work-defers`); in an effect, its `onExit` or `defer`. A step has none: what its state does as it is left is its `exit` | Nothing: it is kept in work, where legacy gave it. A step has none, as legacy's event handler had none (`handler.no-waiting`) |
+| `onExit(fn)` | Inside the system, its state's `exit`, which its handlers leave what it needs in the state's data for: a step run in every leaving that is attempted, one taken back included, and what it did is taken back with the move (`handler.exit-as-left`); neither the contract's `StepScope` nor the door's step scope has `onExit`. What legacy's `onExit` did outside, apack's `releaseRepository` (`code/be/features/commit.ts:545`), the flow's flag and trigger disposers (`brain/be/flow-system.ts:615`, `647`, `655`) and `services.runHistory.stopActive()` (`brain/be/system.ts:274`), is a hold's `release` or a short hold's returned cleanup: those run once, at release, after the commit, and only when the state really is left | `handler.no-waiting`: legacy's `fn` could return a promise, and ran at once when work called it after its state had gone, so it was outside every step. `handler.exit-as-left` places it in one, and `step.no-runtime-functions` keeps runtime closures out of the configuration |
+| `defer(fn)` | In work, work's `defer`, as legacy's `run` and an ask's handler had it (`door.work-defers`). A step has none: what its state does as it is left is its `exit`, and what a state holds outside is a `holds` entry | Nothing: it is kept in work, where legacy gave it. A step has none, as legacy's event handler had none (`handler.no-waiting`) |
 | `sleep(ms)` | A timer: `arms: { t: { after, expired } }` and `arm('t')` | `handler.no-waiting` and `step.takes-only-its-input`: a step that slept would read a clock, and a step cannot be resumed |
 | `outside(work)` | `answer({ prepare?, work, done? })` for an ask, and `run` for a state's own work | `handler.no-waiting` and `step.function`: a handler resumed after an `await` is a function of when it resumed |
 | `ask` | In an answer, `answer({ prepare?, work: async (input, { ask }) => ..., done? })`, or `forward(to)` for the same ask; for a state, a read | `handler.no-waiting` and `step.nothing-outside`: an ask made in a step is outside it before the step has left |
@@ -321,7 +321,7 @@ is `answer({ prepare?, work, done })`, where `done` receives `scope.input` from 
 runs inside a step transaction. An answer that is another's ask, three lines in legacy, is `forward(to)`. A `sleep`
 was a line in an `async` function and is a timer's entry and an `arm`, which a handler can also take back. What is
 written as `read` and `snapshot` is written as legacy wrote it. An `onExit` that does nothing outside the system is its
-state's `exit`, and the five of apack's that do move to an effect's cleanup. A `rootSignal` is the `signal` the same
+state's `exit`, and the five of apack's that do move to a hold's cleanup. A `rootSignal` is the `signal` the same
 work already has.
 
 ## What the contract has so far
@@ -672,7 +672,7 @@ contract's definition back, having checked it. The shape says the fields of each
   tell it from a plain object; the kernel refuses it at run time.
 - **Every function a definition gives is called unbound.** Each is typed `this: void`, so one that declares a
   `this` to read does not compile, whichever table it is in, and both kernels and the host call each through a
-  local, so none is called as a method of the table it was declared in. So is what an effect gives `onExit`.
+  local, so none is called as a method of the table it was declared in. So is the cleanup a short hold returns.
 - **An invariant is typed by its state.** It is given `{ at, data }` for each path at or inside its state, `at` a
   path and `data` the fields of the states on it, so reading `at` narrows `data`. A compound state's invariant reads
   a child's field only once `at` says which child it is.
@@ -687,11 +687,16 @@ contract's definition back, having checked it. The shape says the fields of each
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
-- **A definition may say what it can reach**: `stateIn<Net>({ resolve?, peers })` in place of `state`. The net names
-  the states of its system with the events and asks each takes, the peers of its system, which a net with none need
-  not name, and the views it may follow. What a handler tells, what its work asks and what it follows are then held
-  to it: a name the net does not have, an event that state does not take and rows of another type do not compile.
-  Neither does a name that may be one of several, nor work written for no net, which could ask any name.
+- **A net is declared once with `defineNet<Net>({ resolve?, peers })`**: it returns `{ state, define, peers, resolve }`,
+  where `net.state` builds a state in that net and `net.define(name)<S, I>()(def)` binds to a state named in
+  `Net['here']` so its events and asks come from the net. The net names the states of its system with the events and
+  asks each takes, the peers of its system, which a net with none need not name, and the views it may follow. What a
+  handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an event
+  that state does not take and rows of another type do not compile. Neither does a name that may be one of several, nor
+  work written for no net, which could ask any name.
+- **Typed `given` fields**: `givenOf<T>()` returns the contract's own `given` symbol typed as `GivenField<T>`, so a
+  data literal carries its `given` types directly and `InferShape<{ data: typeof data, ... }>` derives the shape's
+  `data` and `given` fields without repeating them.
 - **A peer is told and asked by its name, as a state of the system is**: `tell('backend', e)` and work's
   `ask('backend', ASK, args)`, as well as `{ peer: 'backend' }`. The door tells the two apart by the names given as
   `peers`, which a net with peers is given: a record of every peer's name and no other, `{ backend: true }`, since a
@@ -810,7 +815,7 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   in `Matches`. A net is refused where it is named, by each definition held to it and by `system<N>()`, and a system
   held to it wherever it is used, each as what its `this` must be (`NetArgsDeclared`): the net is named by the type
   argument alone, the options may be left out, and a bound on `N` that named it would be one `N` is circular in. What
-  `state` and `stateIn` make carries the names it is refused for, under the same field, as a record of them, and
+  `state` and `defineNet` make carries the names it is refused for, under the same field, as a record of them, and
   `never` where there are none (`State`'s `R`, written by `ArgsRefused` and read by `NamesIn`). It is one mechanism,
   not a table of starts beside it: an entry `starts` built carries what its state is refused for (`BuiltStart`), and
   what the definition built is read with it (`DefinedStarts`), so a parent is refused for what a child it was given
@@ -855,54 +860,44 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   read-only object goes wherever a writable one does, and it is frozen: changing it in that edit fails the handler,
   and the next edit is handed a copy. Each callback of these forms is called unbound, is handed data it cannot write,
   and a load that asks is given the fields its `from` names, as every other load is.
-- **An `effect` is a hold**: one named `@apackdev/state/effect` on its state, which a definition may not declare
-  itself. It runs after the step that enters the state, with the data the state was entered with, `raise`, which is
-  the hold's `report`, `tell` and `report`, a signal of its own, and `onExit(fn)` and `defer(fn)`, which gives a way
-  to take it back. It
-  may give a cleanup, which may finish later; it is no promise itself. Leaving the state aborts the signal, then
-  runs the cleanups last first, the one it gave first of all; the first that throws is the release's failure, once
-  all have run. One that throws is undone at once and its acquire has failed, a defect. It is for what is outside
-  and has nothing else to read it: what is held for work to use is a `holds` entry. Being a hold, the effect of a
-  state left in the step that enters it is withdrawn with the rest of what that step began: it never runs, and
-  nothing of it is undone.
-- **An effect tells and reports as a handler of its state does**, by the same names and with the same types: in a
-  net a name is resolved and a peer is told as `{ peer }` or by its name. Each goes through its state as what it
-  raises does, as an event of the door's own, `@apackdev/state/effect <path>`, whose internal handler on the state
-  tells or reports it, in a step of its own: an effect is no step, and what it sends is sent from one, so a tell is
-  ordered with the state's other sends and a report reaches the starter as one from a handler. Being the hold's
-  report, one sent once the state is left reaches nobody, as a late `raise` does: the host drops it after the
-  release, and a kernel drops one queued before the state was left with a trace. A definition that handles that
-  event itself is refused, and the event sent from outside is not it, since only what a state raises or holds
-  reaches an internal handler. Without them, an effect that told a peer or reported to its starter raised an event of
-  its state's own for a handler to send, an event and a handler for each.
-- **What is held is released where it was acquired.** What a state holds outside the system is released by its effect's
-  cleanup, or by what the effect scope's `onExit` or `defer` is given, when the state is left. What work holds is
-  released by work's `defer`, when the work ends or is dropped, whichever is first, so a resource work holds is released
-  when its work ends rather than held until its state is left. apack's two uses are what each keeps short:
-  `flow-system.ts:612`, whose effect registers trigger disposers, some only once a promise settles, gives each to
-  `onExit`, which runs them last first and runs one given after the release at once; and `git-watcher-actor.ts:107`,
-  whose start is work that moves the state once it settles, gives the watcher's stop to that work's `defer`, which runs
-  at the drop whether or not the start has settled.
+- **A short hold is a function in `holds`**: `hold((data, { signal, report }) => cleanup)` compiles into a contract
+  `Hold` whose `args` hands the state's data, whose `acquire` checks that the sync or async return is a cleanup
+  function or `undefined`, and whose `release` aborts its signal once, then calls that cleanup and returns its result
+  so the host waits on an asynchronous cleanup. Both hold forms follow one signal rule: a signal lives as long as the
+  call it was handed to — a contract hold's `acquire` signal ends when `acquire` lands (held by
+  `checks/differential/host.test.mjs`), while a short hold's function is the whole hold so its signal lives until the
+  hold is let go (aborting once on state exit, `close()`, acquire throw/rejection, or leaving while still acquiring).
+  It has `report` (to its own state) and no `tell`: a hold that needs to tell a peer reports to an `internal` handler,
+  which tells. Being a hold, one on a state left in the step that enters it is withdrawn with the rest of what that
+  step began: it never runs, and nothing of it is undone.
+- **What is held is released where it was acquired, and asynchronous cleanups are waited for (`door.cleanup-waited`).**
+  What a state holds outside the system is released by its hold's `release` (or its short hold's returned cleanup) when
+  the state is left, and the host waits on any promise returned. What work holds is released by work's `defer`, when
+  the work ends or is dropped, whichever is first: cleanups run one after another, last first, each awaited before the
+  next. On a normal end, work settles only once every deferred cleanup has settled, and a cleanup that throws or
+  rejects fails the work once every other has settled; when work is dropped, `drain`, `settled`, and `idle` wait until
+  every registered cleanup settles, and a throwing or rejecting cleanup is reported as a defect, never an unhandled
+  rejection.
 - **`entered` is the contract's `setup`, at the door**: it runs as its state is entered, inside the move that enters
   it, on every entry, and what it gives is the change `setup` gives, which may be an edit of a draft. A change of the
   fields alone is made at once; a move is made once the move has entered everything, the outermost state's first, and
   not where a move made so before it has left the state; each counts against the budget (the contract's `setup`,
-  above). It gives no function: what is undone as a state is left is given by its `effect`. One that is written to
+  above). It gives no function: what is undone as a state is left is given by its `holds`. One that is written to
   does not compile, the compiler saying so, and one that gives one as it runs fails the step that entered its state.
   A state has no `setup` at the door: one written does not compile, and the door refuses it as the definition is made,
-  each naming `entered` and `effect`. A move the kernel makes for an `entered` is logged as a handled entry of kind
-  `setup`, naming its state, as an exit is.
+  each naming `entered` and `holds`. A move the kernel makes for an `entered` is logged as a handled entry of kind
+  `entered`, naming its state, as an exit is.
 - **What changes for an `entered` written before**, which was the internal handler of an event `setup` raised: it
   ran once the step that entered its state had handled what it had queued before, and not for a state left before
   its turn came. Now it runs inside the move, before the states inside its state are entered and before anything
   the step queued, so it sees the data as the move left it, and it runs for a state the step goes on to leave. A
   move it gives is made before what the step queued is taken, where before it came after. A change of its fields it
   gives is made before its state's `initial` is read, so a function `initial` chooses by it.
-- **Work is given `defer(fn)`**: what it defers runs last first, once, when the work ends or is dropped, whichever is
-  first. A cleanup that throws fails the work once every other has run. One that throws as the work is dropped is a
-  defect of its state, reported through the work's `defect`, since nothing hears how dropped work ends. A step has no
-  `defer` and no signal: it is over before anything could abort it, and what is undone as a state is left is an
-  effect's.
+- **Work is given `defer(fn)`**: what it defers runs one after another, last first, each awaited before the next, once,
+  when the work ends or is dropped, whichever is first. A cleanup that throws or rejects fails the work once every
+  other has settled. One that throws or rejects as the work is dropped is a defect of its state, reported through the
+  work's `defect`, since nothing hears how dropped work ends. A step has no `defer` and no signal: it is over before
+  anything could abort it, and what is undone as a state is left is in `holds`.
 - **A shape may say what a state starts**: `starts: { name: State | Each<State> }`. A definition of that shape
   defines each of them and no other, as the state the shape says, one for each key where it says `Each` and one where
   it does not.
@@ -921,7 +916,7 @@ An exemplar is something apack does today, written on the door and run on the re
 | `tabs.ts` | A surface spawns a state for each open file and keeps it among its children, so whatever changes which files are open starts and stops them | Which tabs run follows from the list of open files, and nothing starts or stops a tab but the list |
 | `staging.ts` | Staging is a call for each file, asking the repository; a commit cancels the one before it | Staging is an `each` call with a `concurrency` of one, the mark a timer for each file, and a commit a `single` that restarts |
 | `surface-data.ts` | Every window load asks another state, `load('brain', 'REQUEST_SURFACE_DATA', …)` | The same load, made into work by the door; `done` is handed the ask's answer or its refusal, and `progress` what the answer reported |
-| `flow-runs.ts` | The next run started from every handler that ends one, each change a spread of the map, a lock released in `finally`, a log subscription made in `setup` | The state that waits picks the next run as it is entered, a run changes by an edit, the lock is deferred, and the log is followed by an effect |
+| `flow-runs.ts` | The next run started from every handler that ends one, each change a spread of the map, a lock released in `finally`, a log subscription made in `setup` | The state that waits picks the next run as it is entered, a run changes by an edit, the lock is deferred, and the log is followed by a short hold |
 
 What reading apack for them found:
 
@@ -932,8 +927,8 @@ What reading apack for them found:
   database, where the first still happens and only its answer is lost: those are a `write` with the next one
   postponed.
 - **About 17 `setup`s hold something outside**: watchers, broker sessions, subscriptions, listeners. Each is a
-  `holds` entry, or an `effect` where nothing but its cleanup reads what it holds. Most push events back, which
-  `report` and an effect's `raise` are for.
+  `holds` entry (or a short hold where nothing but its cleanup reads what it holds). Most push events back, which
+  `report` is for.
 - **About 15 states run their own work as they are entered** and handle its failure, which `run` and `write` are.
 
 - **`starts`, `follows` and `loads` are written through builders**, as `holds`, `write` and `run` are, so the types of
@@ -1147,7 +1142,8 @@ TypeScript it loaded made.
 What it reads:
 
 - **A definition is found by its type**: a `State` of the door, whose brand is declared in the door's library file,
-  whichever call made it, `state`, `stateIn<Net>()`, an alias, a factory or a builder held in a variable.
+  whichever call made it, `state`, `defineNet<Net>().state`, `defineNet<Net>().define`, an alias, a factory or a
+  builder held in a variable.
 - **The shape's states and `initial`**, written out or as a function of data.
 - **Every handler's moves, from what it returns, read by its declared type**: `{ at }`, `answered(answer, next)` and
   `prepared(input, next)`. A handler of `on` and `internal` is named by its event; an answer's by its ask,
@@ -1159,18 +1155,17 @@ What it reads:
   read in part or not at all; a helper it calls whose code is followed is read by its code likewise.
 - **A forwarded answer**: `forward(to)` moves nowhere, and `answered(forward(to), next)` moves to `next`; a `prepare`
   whose every run returns `forward(to)` launches neither its `work` nor its `done`.
-- **`exit`, and what an effect gives `onExit`**: neither moves, and each reaches whom it tells. An `arm`
+- **`exit`**: moves nowhere, and reaches whom it tells. An `arm`
   in an `exit` arms nothing, since the kernel refuses to set a timer there, so a timer
   armed nowhere else is said never to be armed. A `call` there of what the state left, or a state inside it,
   declares calls nothing either, since its step leaves that state. A call there of what a state around it declares is
   called where some move out of the state left stays in the one that declares it, and not where every move out of it
   leaves that one too; where some may and some may not, it is called and said as uncertain. What could not be read of
   a call there may be any around it, as in a handler.
-- **Nothing a declaration releases is listed**: a hold is listed without its `release`, an effect not at all, and a
-  work without its `finally` or what it gives `defer`. A release moves nothing, and what it sends is read as a
-  handler's is: whom a work's `defer`, an effect's `onExit`, `defer` and cleanup tell, and what they ask and report,
-  are in `reaches`. Listing one kind of release, a work's `defer`s, beside its work would make the graph say some
-  releases and not others.
+- **Nothing a declaration releases is listed**: a hold is listed without its `release`, and a work without its
+  `finally` or what it gives `defer`. A release moves nothing: what a work's `defer` asks is in `reaches`, and what a
+  hold's `acquire` or cleanup reports is in the state's own events. Listing one kind of release, a work's `defer`s,
+  beside its work would make the graph say some releases and not others.
 - **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer or a call that a handler, an
   `entered` or an `exit` arms or calls, and that a state the same step then leaves declares, by
   a move out of it or into it again, is never set or launched, and what its `expired` or `done` does is not done from
@@ -1192,15 +1187,15 @@ What it reads:
   event from outside, as any the environment sends.
 - **The forms the door expands** (`door/forms.ts`), as what the door makes of them: `entered` is the contract's
   `setup`, run inside the move that enters its state, which raises, arms and calls as a `setup` does and moves as a
-  handler does, under the label `entered`, the name the log's `setup` entry for its move is read as. A state that
-  enters a state whose `entered` may move out of the one being left may go on to leave it. An `effect` runs outside
-  any step: it moves nothing, what it raises is its state's own, and whom it tells is reached from its state as a
-  handler's tell is. A change that is an edit of a draft, `{ data: (draft) => … }`, alone or beside `at`, is the change
+  handler does, under the label `entered`, the name the log's `entered` entry for its move is read as. A state that
+  enters a state whose `entered` may move out of the one being left may go on to leave it. A short hold
+  (`hold((data, { signal, report }) => ...)`) runs outside any step: it moves nothing, and what it reports is its
+  state's own. A change that is an edit of a draft, `{ data: (draft) => … }`, alone or beside `at`, is the change
   it is. A load that asks, `load(to, ASK, { … })`, however often it asks again and however many keys it reads at once,
   is an ask edge, and its `done` moves as any load's does. What `child` gives is the address of a state this one
   started, told and forwarded to as one, and a `read` of it is no edge. In a net, a name its `peers` lists is a peer's,
   told and asked bare as by `{ peer }`, and every other name is a root's, told and asked as by `{ root }`.
-  `STATE_KEYS` says `entered` and `effect` beside the contract's keys.
+  `STATE_KEYS` says `entered` beside the contract's keys.
 - **The builder tables**: `answers` as a plain table or `(answer) => ({ X: answer({ prepare?, work, done? }) })`,
   and `holds`, `starts`, `follows`, `loads`, `calls`, `arms`, `write` and `run`, each a builder written as an arrow
   whose body is the table or, for `write` and `run`, the call, or as an arrow with a body, a method or a function whose
@@ -1216,8 +1211,7 @@ What it reads:
   or the timer and make nothing run. A call or a timer named by a value that could not be read may be any the state
   or one around it declares, and one handed on in the scope (`helper({ call })`) any at all, each said as uncertain.
 - **Where a run ends**: every function read where it is written (a handler, an answer, its `prepare` and its `done`, a
-  builder, `entered`, `exit`, what an effect gives `onExit`, a function `initial`, a helper it calls and a getter it
-  returns) is
+  builder, `entered`, `exit`, a function `initial`, a helper it calls and a getter it returns) is
   read by the `return`s a run of it can end at and the statements a run of it reaches (`graph/flow.ts`). A `return` no
   run ends at moves nowhere and names no state, so a state only it would move to is said never to be entered, and a
   statement no run reaches tells and arms nothing; a function declared there is still read, since it is called where it
@@ -1242,7 +1236,7 @@ What it reads:
   returns (`neverReturns`: every run throws, calls what is typed `never` or never ends) calls, arms, tells, raises and
   moves nowhere, what it did before the throw included, since the kernel undoes a handler that throws, and a draft edit
   that never returns sets nothing; a throw on a condition, one a `catch` swallows, a call of a function typed to return,
-  an async function and an `effect` keep what came before. An answer, `prepare` or `done` that always returns a refusal
+  an async function and a hold keep what came before. An answer, `prepare` or `done` that always returns a refusal
   bare is thrown, and makes nothing too. A handler or an `entered` that always moves into a state that fails as it is
   entered, one whose `entered` never returns or always moves where that fails, or each child it may start in does, makes
   nothing and moves nowhere (`failingIn`); a `prepare` that never hands its work on launches none and runs no `done`.
@@ -1292,7 +1286,7 @@ walks definitions itself needs are the analyser's, so it asks for them rather th
 - **`findStateDefinitions(files, { tsconfig | program })`** lists the definitions in each file, each with where it is
   (where its graph's `location` is), the call that makes it, a node of the program read, and the directive that skips
   it where one does. They are the definitions `analyseGraphs` reads and skips: a call is one by what it makes, the
-  door's `State`, and by what it calls, the door's `state` or `stateIn` or a function a declaration file says takes a
+  door's `State`, and by what it calls, the door's `state` or `defineNet` or a function a declaration file says takes a
   definition. What it is handed does not decide it. The door's mark that says a type is a `State` is the door's
   private key, and nothing outside the analyser reads it.
 - **`STATE_KEYS`** says what each key of a definition holds, as the door reads it: a value, a step, handlers by name,
@@ -1325,7 +1319,7 @@ What it does not read yet, each where it would go:
   out (a call, for `write` and `run`), a return of nothing, or no return; one a run of which can reach the end of its
   body, which returns nothing, as the door's type refuses; and one no run of which returns, because it always throws,
   calls what is typed `never` on every run or loops for ever.
-- **The forms the door has not got**, one place each: `effect` and `entered`, each an entry of the switch in
+- **The forms the door has not got**, one place each: `entered`, an entry of the switch in
   `declarations()` and of `STATE_KEYS`; `forward` as an answer that only passes an ask on, a branch of the
   pass-through nudge (`passThroughSlot`); and the ask form of a load, `load(to, ASK, options)`, which is read already.
   `read(ref)` reads another running state and reaches nothing.
@@ -1462,19 +1456,19 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **`defined` is the package's too**: apack tells a state the door built from a table that looks like one.
 - **A view that fails is the program's to say in its rows**: apack's rows are its own envelope, ok or not.
 - **`within` is the package's**, since every component that reads a state needs it.
-- **An author writes three lifecycle forms: `entered`, `exit` and `effect`.** `entered` and `exit` are steps: what a
-  state does as it is entered, which may move, and as it is left. `effect` is for what is outside, undone as the
-  state is left. The door has no `setup`: `entered` is the contract's `setup` under the name an author reads, so
-  there is one form for a step on entry and not two that differ only in whether they move, and a `setup` that gave a
-  cleanup, as legacy's did, is not written as an `entered` that gives one. The door expands `effect` into a hold,
-  which is what is acquired outside, so a kernel has none. A move an `entered` gives is the contract's `setup`'s
-  (**A `setup` is part of the move that enters its state**), so it keeps every guarantee a `setup` has: it runs
-  inside the move that enters its state and is never halted.
+- **An author writes lifecycle forms as `entered`, `exit` and `holds`.** `entered` and `exit` are steps: what a
+  state does as it is entered, which may move, and as it is left. `holds` (including its short function form) is for
+  what is outside, undone as the state is left. The door has no `setup`: `entered` is the contract's `setup` under the
+  name an author reads, so there is one form for a step on entry and not two that differ only in whether they move, and
+  a `setup` that gave a cleanup, as legacy's did, is not written as an `entered` that gives one. The door expands a
+  short hold into a contract `Hold`, so a kernel has only one hold form. A move an `entered` gives is the contract's
+  `setup`'s (**A `setup` is part of the move that enters its state**), so it keeps every guarantee a `setup` has: it
+  runs inside the move that enters its state and is never halted.
 - **A step has no `onExit`.** Neither the contract's `StepScope` nor the door's step scope carries `onExit`. What a
-  state does inside the system as it is left is its `exit`, and what is undone outside is given by its `effect` or a
-  hold's `release`. What a handler would have given `onExit`, it writes into its state's data for the `exit` to read,
-  which a handler that fails takes back. A handler that leaves the state in the change that writes it is leaving
-  anyway, and an exit sees its state as it was, so it does the work itself.
+  state does inside the system as it is left is its `exit`, and what is undone outside is given by its `holds`
+  (a hold's `release` or a short hold's returned cleanup). What a handler would have given `onExit`, it writes into its
+  state's data for the `exit` to read, which a handler that fails takes back. A handler that leaves the state in the
+  change that writes it is leaving anyway, and an exit sees its state as it was, so it does the work itself.
 - **An exit may raise**, and what it raises is handled in the step that leaves its state, by whatever is then active
   to handle it. It is refused only what needs its state to stay: a timer and a reload. Its log entry is
   named by the state's path, the root's empty.
@@ -1497,8 +1491,8 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   this ask's.
 - **An exit is a step, and does nothing outside.** It runs in every leaving that is attempted, one taken back
   included, and what it did is taken back with it. Running it only once a leaving is known to be kept would part it
-  from the step that leaves, where it tells and raises. Outside work at a leaving is an effect's cleanup or a hold's
-  `release`.
+  from the step that leaves, where it tells and raises. Outside work at a leaving is a hold's `release` (or a short
+  hold's returned cleanup).
 - **A unit runs its handler once, while it runs.** One that returns without running it, or runs it twice, fails
   it, as one that throws does; a call after it returned is refused and runs nothing.
 - **What a configuration keeps is held by a measure**: `Kernel.size`, one for each field, place and entry of what it
@@ -1516,11 +1510,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   any address. Two children are refused as well where the form is held to one target, as a tell and a `forward`
   are; a call that works out whom it asks is held to each of them instead. A program that means text says so,
   `child('kid').started`, and is then held to nothing, as any text is.
-- **A peer is listed to `stateIn` as a record, `{ backend: true }`**, and not as a list. A record of exactly the net's
-  peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A net
-  with no peers need not be given the record, and one given it names none. A record is a value, and one wider than
-  the compiler sees reaches `stateIn` as it is, so a name is a peer only where it is listed as `true`, and a system
-  refuses to run a name as both a state of its own and a peer: `stateIn` cannot, since what the system's states are
+- **A peer is listed to `defineNet` as a record, `{ backend: true }`**, and not as a list. A record of exactly the
+  net's peers is a type a compiler checks in one step; a list of exactly them would have to be every order of them. A
+  net with no peers need not be given the record, and one given it names none. A record is a value, and one wider than
+  the compiler sees reaches `defineNet` as it is, so a name is a peer only where it is listed as `true`, and a system
+  refuses to run a name as both a state of its own and a peer: `defineNet` cannot, since what the system's states are
   is a type it is never given. The runtime refuses it in two places. Where a caller starts a state, `start` throws.
   Where a state starts another, the kernel has started it within a step, which only its starter can undo, so the
   host tells the runtime of every running address a step changed as it takes that step (`Outside.runs`): a state
@@ -1532,17 +1526,17 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
   in the step that started it. What another state told it by its address in that same step reached it.
 - **A definition is inferred whole, to be held to what its shape says it starts.** A `starts` builder gives a table
   its definition writes, and a compiler checks what a function gives by assignability alone, so a start the shape does
-  not say would pass. `state` and `stateIn` take the definition as a type of its own, bounded by what the shape allows,
-  and refuse one whose `starts`, at any depth, names a start its shape does not. Once any state of the shape says what
-  it starts, `child` is typed by what they say, so a state whose shape says nothing starts nothing. A builder whose
-  result is typed as the shape's table and holds another name besides is beyond it: the type it gives has no other
-  name, and what a state starts is not known at run time.
+  not say would pass. `state` and `defineNet` take the definition as a type of its own, bounded by what the shape
+  allows, and refuse one whose `starts`, at any depth, names a start its shape does not. Once any state of the shape
+  says what it starts, `child` is typed by what they say, so a state whose shape says nothing starts nothing. A builder
+  whose result is typed as the shape's table and holds another name besides is beyond it: the type it gives has no
+  other name, and what a state starts is not known at run time.
 - **A load that asks hands its `progress` what the answer reports**, one update at a time, through the `progress`
   sink work's `ask` takes, so nothing in the contract moved for it.
 - **Work is given `defect(error)`, in the contract's work scope and the door's `WorkGiven`**, for what went wrong
   that no outcome of it can carry. The host reports it as a defect of the state the work is of, whether or not the
   work is still live. A cleanup that `defer` ran as the work was dropped is what needs it: the kernels discard what
-  dropped work ends with, so its failure had nowhere to go, where an effect's has the hold's release.
+  dropped work ends with, so its failure had nowhere to go, where a hold's cleanup has the hold's release.
 - **A window's `child` is `child(name, key?)`**, typed by the shape of the state it is asked of, and takes no
   definition.
 - **`Cancelled` is the package's error for what was given up before it finished**, for a program to throw and test

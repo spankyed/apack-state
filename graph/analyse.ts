@@ -56,8 +56,6 @@ import { createNudgeCollector } from './nudges.ts'
 
 const VERBS = new Set(['tell', 'ask', 'call', 'cancel', 'arm', 'disarm', 'reload'])
 const EXTRA_EDGE_VERBS = new Set(['raise', 'report'])
-/** What an effect's scope is given what runs as its state is left with. */
-const ON_EXIT = new Set(['onExit'])
 /** What an answer's scope answers with another's answer by: an ask of the same name, which its work makes. */
 const FORWARD = new Set(['forward'])
 /** What the package marks an answer with that a `prepare` may give instead of what it hands its work. */
@@ -370,7 +368,7 @@ const analyseState = (
 ): StateGraph => {
   const { ts, checker } = env
   /** The names this definition's net says are peers: a tell or an ask by one of them reaches a peer. */
-  const peers = peersOf(env, callNode)
+  const peers = peersOf(env, callNode, library)
   type ScopeContext = {
     readonly syms: Set<TS.Symbol>
     readonly patterns: Set<TS.ObjectBindingPattern>
@@ -748,7 +746,7 @@ const analyseState = (
   const exitOf = new Set<TS.Node>()
   /** What each handler, `entered` and `exit` written raises, and whether every run of it that does not throw does. */
   const raisedBy = new Map<TS.Node, Array<{ readonly type: string; readonly always: boolean }>>()
-  /** What is raised as each state is entered or left: by its `entered`, its `exit` and what is given its `onExit`. */
+  /** What is raised as each state is entered or left: by its `entered` and its `exit`. */
   const raisedInMoves = new Map<string, Set<string>>()
   const raisesInMoves = (path: string): Set<string> => {
     let found = raisedInMoves.get(path)
@@ -810,7 +808,7 @@ const analyseState = (
     })
   }
   /**
-   * Makes what each handler, `entered`, `exit` and what is given `onExit` arms and calls, by whether the step it runs
+   * Makes what each handler, `entered` and `exit` arms and calls, by whether the step it runs
    * in leaves the state that declares the timer or the call. A step takes back what it began in a state it leaves, by
    * any route (`step.withdraws-what-it-ends`): the handler's own move; the move an `entered` gives, made once the move
    * that entered its state has entered everything; the moves out of the state an `exit` runs as it is left; and what
@@ -1046,9 +1044,9 @@ const analyseState = (
       const raised = (from: TS.Node | undefined): string[] =>
         !from || tellsOwn.has(from) ? ['*'] : (raisedBy.get(from) ?? []).map((each) => each.type)
       if (at.leaves !== undefined) {
-        // An exit, and what is given `onExit`, runs in each step that leaves its state, and in no other.
+        // An exit runs in each step that leaves its state, and in no other.
         const exit = by !== undefined && exitOf.has(by) ? by : undefined
-        const label = where(at.leaves, exit ? 'exit' : 'onExit')
+        const label = where(at.leaves, 'exit')
         const { to, unknown } = movesOutOf(at.leaves)
         const stay = to.filter((target) => inside(target, declaring)).length
         // The move that leaves the state runs its exits whole, and is not halted partway.
@@ -1541,14 +1539,6 @@ const analyseState = (
       if (init && isScopeNode(init, scopeCtx)) scopeCtx.patterns.add(inner.name)
     }
     scanScopeEscape(inner, at, scopeCtx)
-    if (
-      ts.isCallExpression(inner) &&
-      verbOf(unwrapParens(ts, inner.expression) ?? inner.expression, scopeCtx, ON_EXIT)
-    ) {
-      scan(inner.expression, at, scopeCtx, fromAsk)
-      for (const given of inner.arguments) scan(given, leaving(at), scopeCtx, fromAsk)
-      return
-    }
     if (ts.isCallExpression(inner) && inner.arguments[0]) {
       const callee = unwrapParens(ts, inner.expression) ?? inner.expression
       const verb = verbOf(callee, scopeCtx)
@@ -1669,7 +1659,7 @@ const analyseState = (
    * Scans what runs in a step, as a handler, an answer, its `prepare` and `done`, a timer's `expired`, what a
    * declaration hears with, an `entered` or an `exit`: one no run of which returns makes nothing, what it did before it
    * threw included, since the kernel undoes a handler that throws, and an `entered` that throws fails the move that
-   * entered its state. An `effect` runs outside any step, and is scanned as a handler is (`scanHandler`).
+   * entered its state.
    */
   const scanStep = (written: TS.Node, at: Site, scopeIndex: number, fromAsk?: string): void => {
     const fn = inlineHandlerFn(written)
@@ -2463,6 +2453,24 @@ const analyseState = (
     const heardKeys = Object.keys(heardAt)
     const labelOf = (heard: string): string => `${entryName} (${heard})`
     if (
+      name === 'holds' &&
+      own &&
+      opts &&
+      !ts.isObjectLiteralExpression(opts) &&
+      !call.arguments.some((arg) => ts.isSpreadElement(arg))
+    ) {
+      const optsType = checker.getTypeAtLocation(opts)
+      if (ts.isFunctionLike(opts) || (optsType.getCallSignatures().length > 0 && !optsType.getProperty('acquire'))) {
+        scan(call.expression, here)
+        scan(opts, here)
+        const alreadyPlaced = placed.some(
+          (each) => each.path === path && each.kind === 'holds' && each.name === entryName && each.detail === '',
+        )
+        if (!alreadyPlaced) placed.push({ path, kind: 'holds', name: entryName, detail: '' })
+        return
+      }
+    }
+    if (
       (!own && (!first || !second)) ||
       !opts ||
       !ts.isObjectLiteralExpression(opts) ||
@@ -2823,13 +2831,6 @@ const analyseState = (
         handlerAt(path, 'entered', 'entered')
         scanStep(property, here, 0)
         handler(property, here, path, 'entered', 'entered')
-        continue
-      }
-      if (name === 'effect') {
-        // An effect runs outside any step while the state is active. It moves nowhere: what it raises, tells and
-        // reports is sent through the state, and what it gives `onExit` and `defer`, or returns, runs as the state is
-        // left, outside a step too.
-        scanHandler(property, here, 0)
         continue
       }
       if (name === 'write' || name === 'run') {
@@ -3355,7 +3356,7 @@ const readAskRefuses = (env: GraphEnv, askType: TS.Type | undefined): Readonly<R
 }
 
 /** Discovers and analyses every state definition in a single `SourceFile`. */
-/** A definition the package's `state` or `stateIn` makes, as it is found in a file. */
+/** A definition the package's `state` or `defineNet` makes, as it is found in a file. */
 export interface FoundDefinition {
   /** The call that makes it, handed the definition. */
   readonly node: TS.CallExpression
