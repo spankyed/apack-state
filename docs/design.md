@@ -337,7 +337,7 @@ A state declares:
 | `data`, with `given` | Its fields. Each belongs to the state that declares it: it starts as declared when that state is entered and is gone when it is left. A field marked `given` must be given |
 | `initial`, `states` | The states inside it and the one it starts in |
 | `on`, `internal` | Handlers of events. `internal` takes only what the state itself raised |
-| `answers` | A function, or `{ prepare?, work, done? }`. `prepare` may return `prepared(input, change)` to change its state as it launches, or `answered(...)`, `forward(...)`, or a bare `refuse(...)` to end or forward at once and launch nothing; without `done`, `work`’s value is the answer |
+| `answers` | A function, or `{ prepare?, work, done? }`. `prepare` may return `prepared(input, change)` to change its state as it launches, `answered(...)` or a bare `refuse(...)` to end at once and launch nothing, or `forward(...)` to forward instead of launching its own `work`; without `done`, `work`’s value is the answer |
 | `postpones` | Names kept while the state is active |
 | `arms` | Timers a handler may set, one to a name, or with `each` one to a key |
 | `calls` | Work a handler may call by name, each `{ kind, whenPending?, concurrency?, args?, work, progress?, done? }`: a `single` one at a time, an `each` one at a time for each key, a `many` as many as are called |
