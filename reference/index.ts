@@ -11,8 +11,6 @@ import {
   type Arm,
   type Armed,
   type Call,
-  type Awaits,
-  awaits,
   type Changed,
   type Config,
   type Data,
@@ -20,15 +18,18 @@ import {
   type Def,
   defined,
   noArgs,
-  type Exit,
   type Follows,
+  FORWARD_WORK,
+  forwardAnswer,
+  type Forwarded,
+  type ForwardTarget,
   forwarding,
   given,
   type Handled,
   type Hold,
   type Input,
   isAnswered,
-  isAwaits,
+  isForwarded,
   isPrepared,
   isRefusal,
   type Kernel,
@@ -101,14 +102,16 @@ interface WorkEntry {
   readonly from: string | undefined
   /** An answer's args, or what a call was called with. */
   readonly args: unknown
+  /** What this piece of work was launched with. */
+  readonly input: unknown
   /** The work that made the ask this answers, where work did. */
   readonly by: number | undefined
   /** The asks this work answers at the end of, outermost first, each as `ref NAME`. Its own asks nest under them. */
   readonly chain: readonly string[]
   /** The step it was launched in. */
   readonly step: number
-  /** What an answer that awaits it runs when it settles. Without it, an answer's `done` runs. */
-  readonly awaits: Awaits | undefined
+  /** Where a forwarded ask forwards to, as plain data; `undefined` for declared work. */
+  readonly forward: ForwardTarget | undefined
 }
 
 interface HoldEntry {
@@ -159,12 +162,6 @@ interface Calling {
   readonly name: string
   readonly input: unknown
   readonly key: string | undefined
-}
-
-/** What is to run when an entry of a state is left, given to `onExit`. */
-interface Leaving {
-  readonly entry: number
-  readonly fn: Exit
 }
 
 /** The handler that raised, told or reported an event: the step it ran in, and which of that step's handlers. */
@@ -286,8 +283,6 @@ interface Cfg {
   readonly decls: readonly Decl[]
   /** Reloads a halted step was asked for and did not get to. The next step does them. */
   readonly reloads: readonly Reload[]
-  /** What handlers gave `onExit`, in the order given. */
-  readonly exits: readonly Leaving[]
 }
 
 const open = (config: Config): Cfg => config as unknown as Cfg
@@ -959,22 +954,18 @@ const abort = (w: Working, id: number): void => {
 }
 
 /**
- * Runs what is to run as the state the running state at `ref` entered as `entry` is left: its `exit`, then what
- * was given to `onExit`, the last given first, each a handler of its own. The running state is as it was while it
- * was there.
+ * Runs the `exit` of the state the running state at `ref` entered as `entry`, as a handler of its own. The running
+ * state is as it was while it was there.
  */
 const exit = (w: Working, ref: string, entry: number): void => {
-  const given = w.cfg.exits.filter((leaving) => leaving.entry === entry)
-  if (given.length > 0) w.cfg = { ...w.cfg, exits: w.cfg.exits.filter((leaving) => leaving.entry !== entry) }
   if (w.refusing) return
   const r = current(w, ref)
   const depth = r.entered.indexOf(entry)
   if (depth < 0) return
+  const fn = decl(must(defsOn(r.def, r.path)[depth]), 'exit')
+  if (fn === undefined) return
   const record = { ref, kind: 'exit', name: r.path.slice(0, depth).join('.') } as const
-  for (const fn of [decl(must(defsOn(r.def, r.path)[depth]), 'exit'), ...given.map((one) => one.fn).reverse()]) {
-    if (fn === undefined) continue
-    handle(w, record, () => within(w, ref, depth, (scope) => void fn(scope), { leaving: true }))
-  }
+  handle(w, record, () => within(w, ref, depth, (scope) => void fn(scope), { leaving: true }))
 }
 
 /**
@@ -1080,14 +1071,17 @@ const argsOf = (
 ): { readonly input: unknown } | undefined => {
   if (args === undefined) return { input: undefined }
   try {
-    return { input: args(visible(r, depth)) }
+    const input = args(visible(r, depth))
+    if (thenable(input)) throw new Refused(`the args of ${what} is synchronous, and gives what could be awaited`)
+    freeze(input, 'args')
+    return { input }
   } catch (error) {
     defect(
       w,
       `${whereOf(r.ref, r.path.slice(0, depth))}: the args of its ${what} threw, so it was not started: ${textOf(error)}`,
       {
         ref: r.ref,
-        error,
+        ...(isRefused(error) ? {} : { error }),
         inStep: true,
       },
     )
@@ -1164,10 +1158,11 @@ const enter = (w: Working, ref: string, depth: number): SetupMove | undefined =>
           aborted: false,
           from: undefined,
           args: undefined,
+          input: made.input,
           by: undefined,
           chain: [],
           step: w.number,
-          awaits: undefined,
+          forward: undefined,
         },
       ],
     }
@@ -1438,10 +1433,11 @@ const fill = (w: Working, ref: string, entry: number, kind: 'call' | 'load', nam
       aborted: false,
       from: undefined,
       args: next.input,
+      input: next.given,
       by: undefined,
       chain: [],
       step: w.number,
-      awaits: undefined,
+      forward: undefined,
     }
     w.cfg = { ...w.cfg, waiting: w.cfg.waiting.filter((one) => one !== next), work: [...w.cfg.work, work] }
     w.out.push({ kind: 'launch', work: next.id, ref, fn: declared.work, input: next.given })
@@ -1670,12 +1666,6 @@ function within<T>(
       const there = w.cfg.running[at]
       return there === undefined ? undefined : valueOf(w.cfg, there)
     }),
-    onExit: held((fn: Exit) => {
-      alive()
-      stays('gives onExit nothing')
-      if (typeof fn !== 'function') throw new Error(`${where}: what it gave onExit is not a function`)
-      w.cfg = { ...w.cfg, exits: [...w.cfg.exits, { entry: must(current(w, ref).entered[depth]), fn }] }
-    }),
     raise: held((event) => {
       alive()
       said(event)
@@ -1774,7 +1764,6 @@ function within<T>(
         throw new Error(`${where}: what it forwards to is neither an address, a peer nor a root`)
       return forwarding(target, asked.name, asked.args)
     }),
-    awaits,
   }
   try {
     const made = body(scope, answering)
@@ -1967,14 +1956,14 @@ interface Asked {
   readonly entry: number
 }
 
-/** Launches the work an answer waits for. What runs when it settles is beside it: `awaits`'s, or the `done` of a two-phase answer. */
+/** Launches the work an answer waits for: declared two-phase work, or a forwarded ask stored as plain data. */
 const launchAnswer = (
   w: Working,
   ref: string,
   asked: Asked,
   fn: Work,
   input: unknown,
-  awaits: Awaits | undefined,
+  forward: ForwardTarget | undefined,
 ): void => {
   const r = current(w, ref)
   const id = nextId(w)
@@ -1997,10 +1986,11 @@ const launchAnswer = (
         aborted: false,
         from: asked.from,
         args: asked.args,
+        input,
         by: asked.by,
         chain: asked.chain,
         step: w.number,
-        awaits,
+        forward,
       },
     ],
   }
@@ -2008,13 +1998,36 @@ const launchAnswer = (
   w.out.push({ kind: 'launch', work: id, ref, fn, input, ...(asked.from === undefined ? {} : { asked: asked.from }) })
 }
 
+const ownData = (value: object, key: string): unknown => {
+  const held = Object.getOwnPropertyDescriptor(value, key)
+  if (held === undefined) throw new Refused(`a forwarded answer has no ${key}`)
+  return held.value
+}
+
+const forwardTarget = (forwarded: Forwarded): ForwardTarget => {
+  freeze(forwarded, 'forward')
+  const rawTo = ownData(forwarded, 'to')
+  const to = typeof rawTo === 'string' ? rawTo : targetOf(rawTo)
+  if (to === undefined) throw new Refused('what it forwards to is neither an address, a peer nor a root')
+  const ask = ownData(forwarded, 'ask')
+  if (typeof ask !== 'string') throw new Refused('a forwarded answer’s ask is not text')
+  const args = ownData(forwarded, 'args')
+  const target: ForwardTarget = { to, ask, args }
+  freeze(target, 'forward')
+  return target
+}
+
 /**
  * What a handler of an ask returned, as the outcome it means, with any change beside it made, or `undefined` where
- * the answer waits for work, which is launched.
+ * the answer forwards to another state or peer, which is launched.
  */
 const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcome | undefined => {
   if (isRefusal(value)) throw value
-  if (isAwaits(value)) return void launchAnswer(w, ref, asked, value.work, value.input, value)
+  if (thenable(value)) throw new Refused('a handler is synchronous')
+  if (isForwarded(value)) {
+    const target = forwardTarget(value)
+    return void launchAnswer(w, ref, asked, FORWARD_WORK, target, target)
+  }
   if (isAnswered(value)) {
     const told = value.answer
     if (thenable(told)) throw new Refused('a handler is synchronous, and so is what it answers with')
@@ -2023,16 +2036,16 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
       apply(w, ref, value.next)
       return outcome
     }
-    if (!isAwaits(told)) freeze(told, 'answer')
+    const target = isForwarded(told) ? forwardTarget(told) : undefined
+    if (target === undefined) freeze(told, 'answer')
     apply(w, ref, value.next)
-    if (isAwaits(told)) {
+    if (target !== undefined) {
       if (!current(w, ref).entered.includes(asked.entry))
-        throw new Refused(`the change beside what the answer to ${asked.name} awaits left the state that answers it`)
-      return void launchAnswer(w, ref, asked, told.work, told.input, told)
+        throw new Refused(`the change beside the forwarded answer to ${asked.name} left the state that answers it`)
+      return void launchAnswer(w, ref, asked, FORWARD_WORK, target, target)
     }
     return { ok: true, value: told }
   }
-  if (thenable(value)) throw new Refused('a handler is synchronous')
   freeze(value, 'answer')
   return { ok: true, value }
 }
@@ -2142,7 +2155,7 @@ const takeAsk = (w: Working, queued: Queued, item: Item & { kind: 'ask' }): void
         const prepare = answerer.prepare
         if (prepare !== undefined) {
           const made = within(w, r.ref, depth, (_scope, answering) => prepare(item.args, answering), purpose)
-          if (isRefusal(made) || isAnswered(made) || isAwaits(made)) {
+          if (isRefusal(made) || isAnswered(made) || isForwarded(made)) {
             ended.outcome = conclude(w, r.ref, made, asked)
             return
           }
@@ -2282,15 +2295,16 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
   if (work.kind === 'answer') {
     const record = { ref: r.ref, kind: 'done', name: work.name, since: work.step } as const
     const asked: Asked = { ...work, from: work.from }
-    // What runs: a two-phase answer's done, or what the answer awaits gives its value or its failure to
-    const awaited = work.awaits
-    const done = awaited === undefined ? (must(own(decl(def, 'answers'), work.name)) as TwoPhase).done : undefined
+    // What runs: a forwarded ask's outcome adapter, or a two-phase answer's declared `done`
+    const done = work.forward === undefined ? (must(own(decl(def, 'answers'), work.name)) as TwoPhase).done : undefined
     const then =
-      done !== undefined
-        ? (answering: AnswerScope) => done(outcome, { ...answering, args: work.args })
-        : outcome.ok
-          ? awaited?.onValue && ((answering: AnswerScope) => must(awaited.onValue)(outcome.value, answering))
-          : awaited?.onFailure && ((answering: AnswerScope) => must(awaited.onFailure)(outcome.failure, answering))
+      work.forward !== undefined
+        ? outcome.ok
+          ? () => forwardAnswer(outcome.value)
+          : undefined
+        : done !== undefined
+          ? (answering: AnswerScope) => done(outcome, { ...answering, args: work.args, input: work.input })
+          : undefined
     const ended: { outcome?: Outcome | undefined } = {}
     if (then === undefined) ended.outcome = outcome.ok ? outcome : failure('failed', outcome.failure.message)
     else {
@@ -2309,7 +2323,7 @@ const settled = (w: Working, id: number, outcome: WorkOutcome): void => {
         },
       )
     }
-    // An answer that awaits more work again is answered when that settles
+    // A `done` that forwards to another state or peer answers when that settles
     if (ended.outcome === undefined) return
     if (work.from !== undefined) answer(w, work.from, ended.outcome)
     else
@@ -3147,7 +3161,6 @@ const create = (setup: Setup = {}): Config =>
     stopping: [],
     decls: [],
     reloads: [],
-    exits: [],
   })
 
 const text = (value: unknown): boolean => typeof value === 'string'

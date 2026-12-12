@@ -1,5 +1,5 @@
 // What a run of a function the analyser reads where it is written can do, read from how it is written: a handler, an
-// answer and what it awaits once that settles, an `entered`, an `exit`, what an effect gives `onExit` and a function
+// answer and its prepare/done, an `entered`, an `exit`, what an effect gives `onExit` and a function
 // `initial`. A `return` no run ends at makes no move, a statement no run reaches tells and arms nothing, and a branch
 // a condition's type decides is not taken is not read. Each handler is run on the kernel as well, which goes where the
 // graph says.
@@ -74,23 +74,21 @@ ${body}
   },
 })
 `
-/** A state that answers `X` by awaiting work, whose `then` is the body given. */
-const awaiting = (then: string, failed = 'undefined'): string => `${BESIDE}
+/** A state with a two-phase answer `X`, whose `done` is the body given. */
+const twoPhase = (done: string): string => `${BESIDE}
 type Asks = { X: { args: {}; answer: string } }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 type Shape = { states: { idle: {}; x: {}; y: {} } }
 export const asked = stateIn<Net>()<Shape, never, Asks>()({
   initial: 'idle',
-  answers: {
-    X: (_, { awaits }) =>
-      awaits(
-        async () => 1,
-        () => {
-${then}
-        },
-        ${failed},
-      ),
-  },
+  answers: (answer) => ({
+    X: answer({
+      work: async () => 1,
+      done: (outcome) => {
+${done}
+      },
+    }),
+  }),
   states: { idle: {}, x: {}, y: {} },
 })
 `
@@ -421,21 +419,20 @@ export const s = state<Shape>()({
   ],
   // holds: graph.runs-read
   [
-    'what an answer awaits returns only where a run of its then or its failed ends',
+    'a two-phase answer done returns only where a run of it ends',
     () => {
       const x = `answered('a', { at: 'x' } as const)`
       const y = `answered('b', { at: 'y' } as const)`
-      for (const [then, failed, to, never] of [
-        [`return ${x}\nreturn ${y}`, 'undefined', 'x', 'y'],
-        [`try { return ${x} } finally { return ${y} }`, 'undefined', 'y', 'x'],
-        [`if (true) return ${x}\nreturn ${y}`, 'undefined', 'x', 'y'],
-        [`return ${x}`, `() => {\nreturn ${x}\nreturn ${y} }`, 'x', 'y'],
-        [`return ${x}`, 'settle', 'x', 'y'],
+      for (const [done, to, never] of [
+        [`return ${x}\nreturn ${y}`, 'x', 'y'],
+        [`try { return ${x} } finally { return ${y} }`, 'y', 'x'],
+        [`if (true) return ${x}\nreturn ${y}`, 'x', 'y'],
+        [`if (outcome.ok) return ${x}\nreturn settle()`, 'x', 'y'],
       ] as const) {
-        const graph = only(awaiting(then, failed))
-        strictEqual(graph.complete, true, `${then}: ${messages(graph).join('; ')}`)
-        deepStrictEqual(moves(graph), [`X (answering) → ${to}`], then)
-        deepStrictEqual(dead(messages(graph)), [`${never} is never entered`], then)
+        const graph = only(twoPhase(done))
+        strictEqual(graph.complete, true, `${done}: ${messages(graph).join('; ')}`)
+        deepStrictEqual(moves(graph), [`X (answering) → ${to}`], done)
+        deepStrictEqual(dead(messages(graph)), [`${never} is never entered`], done)
       }
     },
   ],
@@ -841,7 +838,7 @@ export const g = state<Shape, never, Asks>()({
 `
       const plain = (end: string): string => `{ GET: (_, { call, refuse, data }) => { call('x'); ${end} } }`
       const prepared = (end: string, done = "arm('t'); return answered(1, { at: 'got' })"): string =>
-        `(answer) => ({ GET: answer({ prepare: (_, { call, refuse, data, awaits }) => { call('x'); ${end} }, work: async (_, { ask }) => { await ask('other', 'PING', {}); return 1 }, done: (_, { arm, refuse }) => { ${done} } }) })`
+        `(answer) => ({ GET: answer({ prepare: (_, { call, refuse, data, forward }) => { call('x'); ${end} }, work: async (_, { ask }) => { await ask('other', 'PING', {}); return 1 }, done: (_, { arm, refuse }) => { ${done} } }) })`
       const refused = "return refuse('no', 'never')"
       // What answers, whether the graph reads it as calling `x`, launching its work and arming `t` once that settles,
       // and what each kernel does as it is asked: the work it launches and how it answers.
@@ -861,7 +858,7 @@ export const g = state<Shape, never, Asks>()({
         [prepared('if (data.k) return answered(1); return'), true, true, ['launch', 'launch']],
         [prepared("return answered(refuse('no', 'kept'))"), true, false, ['launch', 'refused no']],
         [prepared('return answered(1)'), true, false, ['launch', 'answered']],
-        [prepared('return awaits(async () => 2, () => 1)'), true, false, ['launch', 'launch']],
+        [prepared("return forward('other')"), true, false, ['launch', 'launch']],
         [prepared(`if (data.k) ${refused}; return answered(1)`), true, false, ['launch', 'answered']],
       ]
       for (const [answer, calls, works, ran] of forms) {

@@ -136,16 +136,15 @@ for (const backend of ['sqlite', 'sim']) {
           state()({
             data: { n: 0 },
             on: { INC: (_e, { data }) => ((incRan += 1), { data: { n: data.n + 1 } }) },
-            answers: {
-              GET: (_a, { awaits }) =>
-                awaits(
-                  () =>
-                    new Promise((resolve) => {
-                      release = resolve
-                    }),
-                  (v) => v + 1,
-                ),
-            },
+            answers: (answer) => ({
+              GET: answer({
+                work: () =>
+                  new Promise((resolve) => {
+                    release = resolve
+                  }),
+                done: (outcome) => (outcome.ok ? outcome.value + 1 : 0),
+              }),
+            }),
           }),
         )
         const asked = sys.ask(s, 'GET')

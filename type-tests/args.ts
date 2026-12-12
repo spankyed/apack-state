@@ -128,7 +128,7 @@ export const leftOut = [
 ]
 
 // An answer to an ask that declares no arguments is handed `{}`, typed `{}`, the value every asker hands it, so it
-// reads no field of it: as a step, and in each phase of one that awaits work
+// reads no field of it: as a step, and in each phase of a two-phase answer
 type Bare = { BARE: { answer: string }; PAGE: { args: { page?: number }; answer: string } }
 // holds: handler.net-checked
 export const answering = [

@@ -385,22 +385,25 @@ for (const [name, kernel] of kernels) {
         data: {},
         run: (run) => run({ work: watching('its own work') }),
         loads: (load) => ({ read: load({ work: watching('a read'), done: () => {} }) }),
+        calls: ({ single }) => ({ job: single({ work: watching('a call’s work'), done: () => {} }) }),
+        on: { KICK: (_event, { call }) => void call('job', undefined) },
         answers: (answer) => ({
           SLOW: answer({ work: watching('an answer’s work'), done: () => 'done' }),
-          WAITS: (_args, { awaits }) => awaits((scope) => watching('what an answer awaits')(undefined, scope)),
+          DIRECT: answer({ work: watching('a direct answer’s work') }),
         }),
       }),
     )
-    const asked = [sys.ask(s, 'SLOW', undefined), sys.ask(s, 'WAITS', undefined)]
+    await sys.send(s, { type: 'KICK' })
+    const asked = [sys.ask(s, 'SLOW', undefined), sys.ask(s, 'DIRECT', undefined)]
     await sleep(10)
     equal(saw.size, 0, 'nothing is dropped while its state runs')
     sys.close('the check closed it')
     await Promise.all(asked.map((one) => one.outcome))
     await sys.settled()
-    for (let tries = 0; saw.size < 4 && tries < 100; tries++) await sleep(5)
+    for (let tries = 0; saw.size < 5 && tries < 100; tries++) await sleep(5)
     equal(
       [...saw].toSorted(),
-      ['a read', 'an answer’s work', 'its own work', 'what an answer awaits'],
+      ['a call’s work', 'a direct answer’s work', 'a read', 'an answer’s work', 'its own work'],
       'each saw its own signal aborted, with nothing of the system’s beside it',
     )
     equal(defects, [], 'with no defect')

@@ -1,5 +1,5 @@
 // What a configuration keeps, held to what is live.
-import { awaits, define, type Output } from '../contract/index.ts'
+import { define, type Output } from '../contract/index.ts'
 import { bench, of, only, type Case } from './bench.ts'
 import { equal, ok } from './expect.ts'
 
@@ -15,8 +15,7 @@ export const kept: readonly Case[] = [
         states: {
           idle: { on: { GO: () => ({ at: 'busy' }) } },
           busy: {
-            setup: ({ onExit, arm }) => {
-              onExit(() => {})
+            setup: ({ arm }) => {
               arm('t')
             },
             arms: { t: { after: 10, expired: () => {} } },
@@ -24,8 +23,11 @@ export const kept: readonly Case[] = [
             run: { work: () => 0 },
             holds: { h: { acquire: () => {}, release: () => {} } },
             postpones: ['LATER'],
-            on: { MORE: (_event, { onExit }) => onExit(() => {}), LEAVE: () => ({ at: 'idle' }) },
-            answers: { Q: () => awaits(() => 1) },
+            on: { LEAVE: () => ({ at: 'idle' }) },
+            answers: {
+              Q: { work: () => 1, done: () => 1 },
+              F: (_args, { forward }) => forward('other'),
+            },
           },
         },
       })
@@ -34,12 +36,11 @@ export const kept: readonly Case[] = [
       const size = (): number => kernel.size(b.config)
       const idle = size()
       let busy = 0
-      /** Enters, gives onExit twice, keeps an event, is asked, holds, and leaves, with what it left settled. */
+      /** Enters, keeps an event, is asked (two-phase and forwarded), holds, and leaves, with what it left settled. */
       const cycle = (): void => {
         const entered = [...b.event('s', 'GO')]
-        b.event('s', 'MORE')
         b.event('s', 'LATER')
-        entered.push(...b.ask('s', 'Q', 'q'))
+        entered.push(...b.ask('s', 'Q', 'q'), ...b.ask('s', 'F', 'f'))
         const hold = only(entered, 'acquire').hold
         b.step({ kind: 'acquired', hold, outcome: { ok: true } })
         busy = size()

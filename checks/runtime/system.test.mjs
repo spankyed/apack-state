@@ -777,7 +777,11 @@ for (const [name, kernel] of kernels) {
     ok(runOne('hold '), 'hold acquire job lane ran')
     await new Promise((resolve) => setImmediate(resolve))
     equal(events, ['work', 'acquire'], 'acquire ran when its schedule lane was chosen')
-    equal([...s.holds.values()], [{ acquired: false, released: false, owed: true }], 'acquire awaits its landing task')
+    equal(
+      [...s.holds.values()],
+      [{ acquired: false, released: false, owed: true }],
+      'acquire waits for its landing task',
+    )
     ok(runOne('hold '), 'hold acquire landing lane ran')
     equal([...s.holds.values()], [{ acquired: true, released: false, owed: false }], 'acquire landed once its lane ran')
 

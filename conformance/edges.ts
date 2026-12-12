@@ -3,7 +3,6 @@
 // or never runs what it was given.
 import {
   answered,
-  awaits,
   define,
   given,
   prepared,
@@ -1365,11 +1364,10 @@ export const edges: readonly Case[] = [
           data: { n: 0 },
           on: { MORE: () => ({ data: { n: 1 } }) },
           answers: {
-            Q: () =>
-              awaits(
-                () => 0,
-                () => 'then',
-              ),
+            Q: {
+              work: () => 0,
+              done: () => 'then',
+            },
           },
         }),
       )
