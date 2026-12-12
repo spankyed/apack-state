@@ -174,6 +174,8 @@ type Item =
   | {
       readonly kind: 'event'
       readonly event: AnyEvent
+      /** The event's `type`, read once when accepted so a late-throwing Proxy is never re-read outside `try`. */
+      readonly type: string
       /** Whether the running state raised it, or something held of it reported it. */
       readonly inside: boolean
       /** What reported it, where something held did. */
@@ -311,6 +313,8 @@ interface Working {
   /** Past the limit on steps: no handler runs. A stop is still taken, and what is owed is still settled. */
   readonly refusing: boolean
   readonly out: Output[]
+  /** Cached `event.type` for each `send` output pushed in this step, read once when `tell` accepted it. */
+  readonly sendNames: Map<Output, string>
   /**
    * What the step began and then ended itself, by id: work it launched, timers it set and holds it began to acquire.
    * Neither the beginning nor the end of any of it is sent, so nothing runs for it.
@@ -825,13 +829,15 @@ const freeze = (value: unknown, root: string): void => {
 
 /**
  * Freezes what is handed over as an event, and throws for what is none: a table whose `type` is a field that
- * holds text. It is looked at once frozen, when it can no longer say of its type what is not so.
+ * holds text. Its `type` is read once here, once frozen, so a late-throwing Proxy is never re-read outside `try`.
  */
-const eventOf = (value: unknown): AnyEvent => {
+const eventOf = (value: unknown): { readonly event: AnyEvent; readonly type: string } => {
   freeze(value, 'event')
-  if (!table(value) || typeof value['type'] !== 'string')
+  if (!table(value) || !Object.hasOwn(value, 'type'))
     throw new Refused('it is not an event, which is a table whose type is text')
-  return value as unknown as AnyEvent
+  const type = value['type']
+  if (typeof type !== 'string') throw new Refused('it is not an event, which is a table whose type is text')
+  return { event: value as unknown as AnyEvent, type }
 }
 
 /** Whether a value is what `await` would wait for: an object or a function whose `then` is a function. */
@@ -942,7 +948,7 @@ const current = (w: Working, ref: string): Running => must(w.cfg.running[ref])
 const endKept = (w: Working, kept: Kept, why: string): void => {
   if (kept.item.kind === 'ask')
     answer(w, kept.item.from, failure('unavailable', `${kept.item.name} was kept and ${why}`))
-  else w.out.push({ kind: 'trace', about: 'dropped', line: `${kept.ref}: ${kept.item.event.type} was kept and ${why}` })
+  else w.out.push({ kind: 'trace', about: 'dropped', line: `${kept.ref}: ${kept.item.type} was kept and ${why}` })
 }
 
 /** Tells a piece of work to stop, where nothing has yet. */
@@ -1644,15 +1650,21 @@ function within<T>(
     for (const timer of set) untimer(w, timer.id)
   }
   /** What a handler says is an event, or the handler has failed. */
-  const said = (event: unknown): void => {
+  const said = (event: unknown): string => {
     try {
-      eventOf(event)
+      return eventOf(event).type
     } catch (error) {
       throw new Error(`${where}: what it said was not taken: ${textOf(error)}`)
     }
   }
   /** What a handler says, with the handler that said it. */
-  const saying = (event: AnyEvent, inside: boolean): Item => ({ kind: 'event', event, inside, cause: w.doing })
+  const saying = (event: AnyEvent, type: string, inside: boolean): Item => ({
+    kind: 'event',
+    event,
+    type,
+    inside,
+    cause: w.doing,
+  })
   const scope: StepScope = {
     ref,
     at: r.path.join('.'),
@@ -1668,21 +1680,26 @@ function within<T>(
     }),
     raise: held((event) => {
       alive()
-      said(event)
-      w.queue.push({ ref, item: saying(event, true) })
+      const type = said(event)
+      w.queue.push({ ref, item: saying(event, type, true) })
     }),
     tell: held((to: string | Peer | Root, event) => {
       alive()
-      said(event)
+      const type = said(event)
       if (typeof to === 'string') {
-        w.queue.push({ ref: to, item: saying(event, false) })
+        w.queue.push({ ref: to, item: saying(event, type, false) })
         return
       }
       // Read once: what is told is a state by its address or as a root, or a peer by its name, and each is text
       const target = targetOf(to)
       if (target === undefined) throw new Error(`${where}: what it told is neither an address, a peer nor a root`)
-      if ('peer' in target) return void w.out.push({ kind: 'send', peer: target.peer, event })
-      w.queue.push({ ref: target.root, item: { ...saying(event, false), root: true } })
+      if ('peer' in target) {
+        const out: Output = { kind: 'send', peer: target.peer, event }
+        w.sendNames.set(out, type)
+        w.out.push(out)
+        return
+      }
+      w.queue.push({ ref: target.root, item: { ...saying(event, type, false), root: true } })
     }),
     arm: held((name, ms, key) => {
       alive()
@@ -1725,14 +1742,14 @@ function within<T>(
     }),
     report: held((event) => {
       alive()
-      said(event)
+      const type = said(event)
       const starter = current(w, ref).starter
-      if (starter !== undefined) w.queue.push({ ref: starter, item: saying(event, true) })
+      if (starter !== undefined) w.queue.push({ ref: starter, item: saying(event, type, true) })
       else {
         w.out.push({
           kind: 'trace',
           about: 'ignored',
-          line: `${where}: no state started it, so ${String(event?.type)} was reported to nobody`,
+          line: `${where}: no state started it, so ${type} was reported to nobody`,
         })
       }
     }),
@@ -2055,7 +2072,7 @@ const conclude = (w: Working, ref: string, value: unknown, asked: Asked): Outcom
 const keep = (w: Working, r: Running, depth: number, queued: Queued): void => {
   const parent = depth === 0 ? r.run : must(r.entered[depth - 1])
   const where = whereOf(r.ref, r.path.slice(0, depth))
-  const name = queued.item.kind === 'ask' ? queued.item.name : queued.item.event.type
+  const name = queued.item.kind === 'ask' ? queued.item.name : queued.item.type
   if (w.cfg.kept.filter((kept) => kept.parent === parent).length >= w.cfg.limits.keep) {
     if (queued.item.kind === 'ask') {
       answer(
@@ -2077,9 +2094,9 @@ const reporting = (w: Working, id: number): HoldEntry | undefined =>
 
 const takeEvent = (w: Working, queued: Queued, item: Item & { kind: 'event' }): void => {
   const r = w.cfg.running[queued.ref]
-  const type: unknown = item.event?.type
-  if (r === undefined || typeof type !== 'string') {
-    w.out.push({ kind: 'trace', about: 'ignored', line: `${queued.ref}: nothing runs there to take ${String(type)}` })
+  const type = item.type
+  if (r === undefined) {
+    w.out.push({ kind: 'trace', about: 'ignored', line: `${queued.ref}: nothing runs there to take ${type}` })
     return
   }
   if (item.root === true && r.starter !== undefined) {
@@ -2205,7 +2222,7 @@ const halt = (w: Working): void => {
       w.out.push({
         kind: 'trace',
         about: 'dropped',
-        line: `${ref}: ${String(item.event?.type)} was dropped with a halted step`,
+        line: `${ref}: ${item.type} was dropped with a halted step`,
       })
   }
   w.head = w.queue.length
@@ -2490,10 +2507,10 @@ const acquired = (w: Working, id: number, failed: WorkFailure | undefined): void
 }
 
 /** An event from what a state is acquiring or holds is handled as one the state raised. Any other is too late. */
-const reported = (w: Working, id: number, event: AnyEvent): void => {
+const reported = (w: Working, id: number, event: AnyEvent, type: string): void => {
   const hold = reporting(w, id)
   if (hold === undefined || w.refusing) return
-  w.queue.push({ ref: hold.ref, item: { kind: 'event', event, inside: true, hold: id } })
+  w.queue.push({ ref: hold.ref, item: { kind: 'event', event, type, inside: true, hold: id } })
 }
 
 const released = (w: Working, id: number, failed: WorkFailure | undefined): void => {
@@ -2519,7 +2536,7 @@ type Starter =
 const shares = (w: Working, ref: string): string | undefined =>
   Object.keys(w.cfg.running).find((other) => ref.startsWith(`${other}/`) || other.startsWith(`${ref}/`))
 
-const start = (w: Working, ref: string, state: Def, give: Data, by: Starter): void => {
+const start = (w: Working, ref: string, state: Def, give: Data, by: Starter, givenIsTable: boolean): void => {
   const draining = w.cfg.stopping.some((stopping) => stopping.owner !== undefined && stopping.owner === by.owner)
   const shared = 'starter' in by ? undefined : shares(w, ref)
   const problem =
@@ -2532,7 +2549,7 @@ const start = (w: Working, ref: string, state: Def, give: Data, by: Starter): vo
           : // What a state starts was settled with it, as part of what define built
             !('starter' in by) && !defined(state)
             ? `${ref} was not built by define`
-            : !table(give)
+            : !givenIsTable
               ? `${ref} is given what is not its fields`
               : wrong(state, [], ref)
   if (problem !== undefined) {
@@ -2799,7 +2816,7 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
   if (d.kind === 'starts') {
     const ref = childRef(d.ref, d.name, item.key)
     const there = w.cfg.running[ref]?.run
-    start(w, ref, (declared as Starts).state, item.args as Data, { starter: d.ref, line: r.line, owner: r.owner })
+    start(w, ref, (declared as Starts).state, item.args as Data, { starter: d.ref, line: r.line, owner: r.owner }, true)
     const child = w.cfg.running[ref]
     // One that could not be started is not asked for again until what it is asked from changes
     // One that ran there already is another's: what another declaration of this state started, or an input
@@ -2897,7 +2914,25 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     }
     for (const live of d.live) {
       const want = d.wanted.find((item) => item.key === live.key)
-      if (phase === 'again' ? want === undefined || same(want.args, live.held) : want !== undefined) continue
+      if (phase === 'again') {
+        if (want === undefined) continue
+        let unchanged = false
+        try {
+          unchanged = same(want.args, live.held)
+        } catch (error) {
+          defect(
+            w,
+            `${declarationOf(w, d).where}: comparing what ${d.kind} ${d.name} asks for threw: ${textOf(error)}`,
+            {
+              ref: d.ref,
+              inStep: true,
+            },
+          )
+        }
+        if (unchanged) continue
+      } else if (want !== undefined) {
+        continue
+      }
       if (phase === 'again' && circling(w, d, live)) {
         refuseCircle(w, d, live, must(want).args)
         continue
@@ -3110,7 +3145,7 @@ const finish = (w: Working, before: Config): Stepped => {
   for (const output of outputs) left[output.kind] = (left[output.kind] ?? 0) + 1
   const sent: Sent[] = []
   for (const output of outputs) {
-    if (output.kind === 'send') sent.push({ kind: 'send', to: output.peer, name: output.event.type })
+    if (output.kind === 'send') sent.push({ kind: 'send', to: output.peer, name: must(w.sendNames.get(output)) })
     if (output.kind === 'answer')
       sent.push({ kind: 'answer', to: output.to, outcome: output.outcome.ok ? 'ok' : output.outcome.failure.kind })
   }
@@ -3213,11 +3248,28 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   if (typeof ok !== 'boolean') wrong ??= 'it does not say whether it went well'
   if (kind !== 'settled' && ok !== false) return { outcome: { ok: true }, ...(wrong === undefined ? {} : { wrong }) }
   if (wrong !== undefined) return failed(wrong)
-  if (ok === true) return { outcome: { ok: true, value: read('value') } }
+  if (ok === true) {
+    try {
+      const held = Object.getOwnPropertyDescriptor(outcome as object, 'value')
+      return { outcome: { ok: true, value: held === undefined ? undefined : held.value } }
+    } catch (error) {
+      return failed(textOf(error))
+    }
+  }
   const failure = read('failure')
-  if (!table(failure) || !text(failure['kind']) || !text(failure['message']))
+  try {
+    if (!table(failure)) return failed('it failed, and does not say how')
+    const fields: Record<string, unknown> = {}
+    for (const key of Object.keys(failure)) {
+      const held = Object.getOwnPropertyDescriptor(failure, key)
+      if (held === undefined) continue
+      Object.defineProperty(fields, key, { value: held.value, enumerable: true, writable: true, configurable: true })
+    }
+    if (!text(fields['kind']) || !text(fields['message'])) return failed('it failed, and does not say how')
+    return { outcome: { ok: false, failure: Object.freeze(fields) as unknown as WorkFailure } }
+  } catch {
     return failed('it failed, and does not say how')
-  return { outcome: { ok: false, failure: failure as unknown as WorkFailure } }
+  }
 }
 
 /**
@@ -3227,7 +3279,7 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
  */
 const arrived = (input: unknown): { input: Input; wrong?: string } | string => {
   if (!table(input)) return 'it is not a plain object'
-  const fields: Record<string, unknown> = {}
+  const fields: Record<string, unknown> = Object.create(null)
   for (const key of Object.keys(input)) {
     const held = Object.getOwnPropertyDescriptor(input, key)
     if (held === undefined) continue
@@ -3265,6 +3317,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     number: cfg.steps + 1,
     refusing: cfg.steps >= cfg.limits.steps,
     out: [],
+    sendNames: new Map(),
     withdrawn: [],
     queue: [],
     head: 0,
@@ -3300,12 +3353,24 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
   }
 
   // What an input hands a handler is frozen through, so that a handler cannot make the input another input
+  let eventType: string | undefined
+  let givenIsTable = true
+  let progressUpdates: readonly unknown[] | undefined
   try {
-    if (input.kind === 'event' || input.kind === 'reported') eventOf(input.event)
+    if (input.kind === 'event' || input.kind === 'reported') eventType = eventOf(input.event).type
     if (input.kind === 'event' || input.kind === 'ask') freeze(input.origin, 'origin')
     if (input.kind === 'ask') freeze(input.args, 'args')
-    if (input.kind === 'start') freeze(input.given, 'given')
-    if (input.kind === 'progress') freeze(input.updates, 'progress')
+    if (input.kind === 'start') {
+      freeze(input.given, 'given')
+      givenIsTable = input.given === undefined ? true : table(input.given)
+    }
+    if (input.kind === 'progress') {
+      freeze(input.updates, 'progress')
+      const copy: unknown[] = []
+      for (const [, update] of input.updates.entries()) copy.push(update)
+      freeze(copy, 'progress')
+      progressUpdates = copy
+    }
     if (input.kind === 'view') freeze(input.rows, 'rows')
   } catch (error) {
     // An input that is not one value is not taken: no handler sees it
@@ -3317,7 +3382,14 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
 
   switch (input.kind) {
     case 'start':
-      start(w, input.ref, input.state, input.given === undefined ? {} : input.given, { owner: input.owner })
+      start(
+        w,
+        input.ref,
+        input.state,
+        input.given === undefined ? {} : input.given,
+        { owner: input.owner },
+        givenIsTable,
+      )
       break
     case 'stop':
       stop(w, input.ref)
@@ -3329,13 +3401,16 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
       view(w, input.follow, input.rows)
       break
     case 'event':
-      w.queue.push({ ref: input.to, item: { kind: 'event', event: input.event, inside: false, ...originOf(input) } })
+      w.queue.push({
+        ref: input.to,
+        item: { kind: 'event', event: input.event, type: must(eventType), inside: false, ...originOf(input) },
+      })
       break
     case 'ask':
       ask(w, input)
       break
     case 'progress':
-      progress(w, input.work, input.updates)
+      progress(w, input.work, must(progressUpdates))
       break
     case 'asker-gone':
       gone(w, (from) => from === input.from)
@@ -3350,7 +3425,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
       acquired(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)
       break
     case 'reported':
-      reported(w, input.hold, input.event)
+      reported(w, input.hold, input.event, must(eventType))
       break
     case 'released':
       released(w, input.hold, input.outcome.ok ? undefined : input.outcome.failure)

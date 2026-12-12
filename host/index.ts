@@ -381,14 +381,25 @@ const MAX_CAUSE_DEPTH = 16
  * with `code` where text or number and `cause` made plain the same way; a plain value with no cycle is kept as-is;
  * anything else becomes `{ name: 'Thrown', message }`.
  */
-const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unknown => {
+const normaliseThrown = (
+  thrown: unknown,
+  seen = new Set<object>(),
+  depth = 0,
+): { readonly plain: unknown; readonly message: string } => {
   if (isErrorLike(thrown)) {
-    if (seen.has(thrown)) return { name: 'Thrown', message: '[Circular]' }
-    if (depth >= MAX_CAUSE_DEPTH) return { name: 'Thrown', message: safeText(thrown) }
+    if (seen.has(thrown)) {
+      const plain = { name: 'Thrown', message: '[Circular]' }
+      return { plain, message: '[Circular]' }
+    }
+    if (depth >= MAX_CAUSE_DEPTH) {
+      const message = safeText(thrown)
+      return { plain: { name: 'Thrown', message }, message }
+    }
     seen.add(thrown)
     try {
       let name = 'Error'
       let message = ''
+      let hasStringMessage = false
       let stack: string | undefined
       let code: string | number | undefined
       let hasCause = false
@@ -401,7 +412,10 @@ const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unkn
       }
       try {
         const rawMessage: unknown = thrown.message
-        if (typeof rawMessage === 'string') message = rawMessage
+        if (typeof rawMessage === 'string') {
+          message = rawMessage
+          hasStringMessage = true
+        }
       } catch {
         // Ignore throwing getter on error message
       }
@@ -423,38 +437,28 @@ const plainThrown = (thrown: unknown, seen = new Set<object>(), depth = 0): unkn
       } catch {
         // Ignore throwing getter on error cause
       }
-      return {
+      const plain = {
         name,
         message,
         ...(stack === undefined ? {} : { stack }),
         ...(code === undefined ? {} : { code }),
-        ...(hasCause ? { cause: plainThrown(rawCause, seen, depth + 1) } : {}),
+        ...(hasCause ? { cause: normaliseThrown(rawCause, seen, depth + 1).plain } : {}),
       }
+      return { plain, message: hasStringMessage ? message : safeText(thrown) }
     } finally {
       seen.delete(thrown)
     }
   }
   const cloned = clonePlainAcyclic(thrown)
-  if (cloned.ok) return cloned.value
-  return { name: 'Thrown', message: safeText(thrown) }
+  if (cloned.ok) return { plain: cloned.value, message: safeText(cloned.value) }
+  const message = safeText(thrown)
+  return { plain: { name: 'Thrown', message }, message }
 }
 
-const messageOf = (thrown: unknown): string => {
-  if (isErrorLike(thrown)) {
-    try {
-      const raw: unknown = thrown.message
-      if (typeof raw === 'string') return raw
-    } catch {
-      // Fall through to safeText
-    }
-  }
-  return safeText(thrown)
+const failed = (error: unknown): { ok: false; failure: WorkFailure } => {
+  const { plain, message } = normaliseThrown(error)
+  return { ok: false, failure: { kind: 'failed', message, error: plain } }
 }
-
-const failed = (error: unknown): { ok: false; failure: WorkFailure } => ({
-  ok: false,
-  failure: { kind: 'failed', message: messageOf(error), error: plainThrown(error) },
-})
 
 const direct: Calls = (_what, _id, job, landed) => {
   let gave: unknown

@@ -386,10 +386,15 @@ const startedAt = (def: unknown, base: string, rest: string, read: (ref: string)
 type Table = Readonly<Record<string, unknown>>
 
 /** An event's type as a message names it, whatever was sent. */
-const typeOf = (event: unknown): string =>
-  typeof event === 'object' && event !== null && typeof (event as { type?: unknown }).type === 'string'
-    ? (event as { type: string }).type
-    : 'an event'
+const typeOf = (event: unknown): string => {
+  try {
+    if (typeof event !== 'object' || event === null) return 'an event'
+    const type: unknown = (event as { type?: unknown }).type
+    return typeof type === 'string' ? type : 'an event'
+  } catch {
+    return 'an event'
+  }
+}
 
 /** What a definition starts on any path, the root's and every nested state's alike, by name. */
 const startsAnywhere = (def: unknown): readonly (readonly [string, Table])[] => {
@@ -498,13 +503,13 @@ export const runtime =
           // What a state tells as a peer under the name of a state of this system is told to neither
           if (running(name))
             return defect({
-              message: `${name} was told ${event.type} as a peer, and ${name} is a state of this system`,
+              message: `${name} was told ${typeOf(event)} as a peer, and ${name} is a state of this system`,
             })
           const peer = peers.get(name)
           if (typeof peer === 'function') return peer(event, tie)
           if (peer !== undefined) return peer.tell(name, event, { origin: tie })
           if (attached.size === 0)
-            return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
+            return defect({ message: `${name} was told ${typeOf(event)}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })
         },
         ask: (name, ask, args, done, tie, progress) => {
@@ -631,10 +636,10 @@ export const runtime =
         ([top, state]) => ref === top || (ref.startsWith(`${top}/`) && mayStart(state, ref.slice(top.length + 1))),
       )
     /** A program's send or stop to an address no state could ever have run at is a defect that names it. */
-    const unnamed = (ref: string, what: string): boolean => {
+    const unnamed = (ref: string, what: () => string): boolean => {
       // A closed system takes nothing, and says so as it does for any address
       if (h.closed() || running(ref) || named(ref)) return false
-      defect({ message: `${ref} was ${what}, and no state was ever started there or could be`, ref })
+      defect({ message: `${ref} was ${what()}, and no state was ever started there or could be`, ref })
       return true
     }
 
@@ -666,9 +671,9 @@ export const runtime =
       },
       at: (ref: string) => ({ ref }) as never,
       child: ((of: Handle<Shape, never>, name: string, key?: string) => ({ ref: address(of.ref, name, key) })) as never,
-      stop: (of) => (of !== undefined && unnamed(of.ref, 'stopped') ? Promise.resolve([]) : h.stop(of?.ref)),
+      stop: (of) => (of !== undefined && unnamed(of.ref, () => 'stopped') ? Promise.resolve([]) : h.stop(of?.ref)),
       drain: h.drain,
-      send: (to, event) => (unnamed(to.ref, `sent ${typeOf(event)}`) ? Promise.resolve() : h.send(to.ref, event)),
+      send: (to, event) => (unnamed(to.ref, () => `sent ${typeOf(event)}`) ? Promise.resolve() : h.send(to.ref, event)),
       ask: (of, name, ...given) =>
         asking(
           of.ref,

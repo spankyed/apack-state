@@ -1404,4 +1404,836 @@ export const data: readonly Case[] = [
       equal(b.read('sym-err')?.data['n'], 0, 'Error with Symbol message leaves state unchanged')
     },
   },
+
+  // holds: data.plain-values
+  {
+    name: 'hostile late-throwing Proxies at event, reported, start given, progress updates, raise, tell, and report never throw out of step',
+    run: (kernel) => {
+      const makeEventThrowsOnSecondType = (type: string) => {
+        let typeReads = 0
+        return new Proxy(
+          { type },
+          {
+            get(t, k, r) {
+              if (k === 'type') {
+                typeReads += 1
+                if (typeReads >= 2) throw new Error('late type trap')
+              }
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+      }
+
+      const makeEventThrowsOnFirstType = () =>
+        new Proxy(
+          { type: 'PING' },
+          {
+            get(t, k, r) {
+              if (k === 'type') throw new Error('first type trap')
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+
+      const makeGivenThrowsAfterFreeze = (atCall: number) => {
+        let protoReads = 0
+        return new Proxy(
+          { n: 1 },
+          {
+            getPrototypeOf(t) {
+              protoReads += 1
+              // Pass 1 + Pass 2 inside freeze() read prototype 3 times; the 4th is step's table(given) check;
+              // a 5th would only occur if start/startTop re-read table(give) outside try/catch.
+              if (protoReads >= atCall) throw new Error('late given proto trap')
+              return Reflect.getPrototypeOf(t)
+            },
+          },
+        )
+      }
+
+      const makeProgressThrowsOnIter = () =>
+        new Proxy([1, 2], {
+          get(t, k, r) {
+            if (k === 'entries' || k === Symbol.iterator) throw new Error('progress entries trap')
+            return Reflect.get(t, k, r)
+          },
+        })
+
+      const makeProgressThrowsOnIndex = () =>
+        new Proxy([1, 2], {
+          get(t, k, r) {
+            if (k === '0') throw new Error('progress index trap')
+            return Reflect.get(t, k, r)
+          },
+        })
+
+      const seen: string[] = []
+      const state = define({
+        data: { n: 0 },
+        initial: 'ready',
+        states: {
+          ready: {
+            holds: {
+              h: {
+                acquire: () => 1,
+                release: () => {},
+              },
+            },
+            calls: {
+              c: {
+                kind: 'single',
+                work: () => 1,
+                progress: (u) => {
+                  seen.push(`prog:${String(u)}`)
+                },
+                done: () => {},
+              },
+            },
+            on: {
+              PING: () => {
+                seen.push('ping')
+                return { data: { n: 1 } }
+              },
+              DEFER_MODE: () => ({ at: 'holding' }),
+              CALL: (_e, { call }) => {
+                call('c', 1)
+              },
+              DO_RAISE_LATE: (_e, { raise }) => {
+                raise(makeEventThrowsOnSecondType('INNER') as never)
+              },
+              DO_RAISE_FIRST: (_e, { raise }) => {
+                raise(makeEventThrowsOnFirstType() as never)
+              },
+              DO_TELL_LOCAL: (_e, { tell }) => {
+                tell('other', makeEventThrowsOnSecondType('PING') as never)
+              },
+              DO_TELL_ROOT: (_e, { tell }) => {
+                tell({ root: 'other' }, makeEventThrowsOnSecondType('PING') as never)
+              },
+              DO_TELL_PEER: (_e, { tell }) => {
+                tell({ peer: 'ext' }, makeEventThrowsOnSecondType('PING') as never)
+              },
+              DO_REPORT_ROOT: (_e, { report }) => {
+                report(makeEventThrowsOnSecondType('PING') as never)
+              },
+              HALT_LOOP: (_e, { raise }) => {
+                raise(makeEventThrowsOnSecondType('HALT_LOOP') as never)
+              },
+            },
+            internal: {
+              INNER: () => {
+                seen.push('inner')
+                return { data: { n: 2 } }
+              },
+              FROM_HOLD: () => {
+                seen.push('from-hold')
+                return { data: { n: 3 } }
+              },
+            },
+          },
+          holding: {
+            postpones: ['PING'],
+            on: {
+              LEAVE: () => ({ at: 'ready' }),
+            },
+          },
+        },
+      })
+
+      const otherState = define({
+        data: { got: 0 },
+        on: {
+          PING: () => ({ data: { got: 1 } }),
+        },
+      })
+
+      const b = bench(kernel, { limits: { budget: 3 } })
+      const started = b.start('s', state)
+      b.start('other', otherState)
+      const holdId = only(started, 'acquire').hold
+      b.step({ kind: 'acquired', hold: holdId, outcome: { ok: true } })
+
+      // 1. event input: throws on 1st type read -> refused cleanly with defect
+      const evFirstOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnFirstType() as never })
+      equal(of(evFirstOut, 'defect').length, 1, 'event throwing on 1st type read produces a defect')
+      ok(
+        only(evFirstOut, 'defect').message.includes('an input was not taken'),
+        `event 1st-read refusal uses standard input wording: ${only(evFirstOut, 'defect').message}`,
+      )
+
+      // 2. event input: honest on 1st type read, throws on 2nd -> handled cleanly (takeEvent, keep, endKept, missing target)
+      const evLateOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnSecondType('PING') as never })
+      equal(of(evLateOut, 'defect'), [], 'event throwing on 2nd type read is delivered cleanly without throwing')
+      equal(b.read('s')?.data['n'], 1, '2nd-read throwing event updates state data')
+
+      const evMissOut = b.step({ kind: 'event', to: 'nobody', event: makeEventThrowsOnSecondType('PING') as never })
+      equal(of(evMissOut, 'defect'), [], 'event to missing target throwing on 2nd type read emits trace cleanly')
+
+      // Postponed (keep) and dropped (endKept) with late-throwing type Proxy
+      b.event('s', 'DEFER_MODE')
+      const keptOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnSecondType('PING') as never })
+      equal(of(keptOut, 'defect'), [], 'postponed event throwing on 2nd type read is kept without throwing')
+      const stopKeptOut = b.stop('s')
+      equal(of(stopKeptOut, 'defect'), [], 'ending kept late-throwing event on stop does not throw')
+
+      // Restart s for remaining checks
+      const restarted = b.start('s', state)
+      const holdId2 = only(restarted, 'acquire').hold
+      b.step({ kind: 'acquired', hold: holdId2, outcome: { ok: true } })
+
+      // 3. reported input with late-throwing type Proxy
+      const repOut = b.step({
+        kind: 'reported',
+        hold: holdId2,
+        event: makeEventThrowsOnSecondType('FROM_HOLD') as never,
+      })
+      equal(of(repOut, 'defect'), [], 'reported event throwing on 2nd type read is handled cleanly')
+      equal(b.read('s')?.data['n'], 3, 'reported late-throwing event updates state data')
+
+      // 4. start given Proxy throwing on 4th getPrototypeOf (caught in step's try) and on 5th (never re-read in start/startTop)
+      const startOut = b.step({
+        kind: 'start',
+        ref: 'bad-given',
+        state,
+        given: makeGivenThrowsAfterFreeze(4) as never,
+      })
+      equal(of(startOut, 'defect').length, 1, 'start given throwing after freeze produces a defect without throwing')
+      ok(
+        only(startOut, 'defect').message.includes('an input was not taken'),
+        `start given refusal uses input wording: ${only(startOut, 'defect').message}`,
+      )
+      equal(b.read('bad-given'), undefined, 'refused start starts nothing')
+
+      const startFifthOut = b.step({
+        kind: 'start',
+        ref: 'ok-given-5',
+        state,
+        given: makeGivenThrowsAfterFreeze(5) as never,
+      })
+      equal(of(startFifthOut, 'defect'), [], 'start does not re-check table(give) outside try after step checked it')
+      equal(b.read('ok-given-5')?.data['n'], 1, 'state starts cleanly when given passes freeze and table check')
+      b.stop('ok-given-5')
+
+      // 5. progress updates Array Proxy throwing on entries/iterator and on index read
+      const callOut = b.event('s', 'CALL')
+      const callWork = only(callOut, 'launch').work
+      for (const [label, makeProg] of [
+        ['entries/iterator', makeProgressThrowsOnIter],
+        ['index 0', makeProgressThrowsOnIndex],
+      ] as const) {
+        const progOut = b.step({ kind: 'progress', work: callWork, updates: makeProg() as never })
+        equal(of(progOut, 'defect').length, 1, `progress throwing on ${label} produces one defect without throwing`)
+        ok(
+          only(progOut, 'defect').message.includes('an input was not taken'),
+          `progress ${label} refusal uses input wording: ${only(progOut, 'defect').message}`,
+        )
+      }
+      equal(
+        seen.filter((s) => s.startsWith('prog:')),
+        [],
+        'refused progress updates invoke no progress handler',
+      )
+
+      // 6. raise: 1st-read throw (handler fails cleanly) and 2nd-read throw (internal delivery + halt)
+      const raiseFirstOut = b.event('s', 'DO_RAISE_FIRST')
+      equal(of(raiseFirstOut, 'defect').length, 1, 'raise with 1st-read throwing Proxy produces a defect')
+      ok(
+        only(raiseFirstOut, 'defect').message.includes('what it said was not taken'),
+        `raise 1st-read defect wording: ${only(raiseFirstOut, 'defect').message}`,
+      )
+      const raiseLateOut = b.event('s', 'DO_RAISE_LATE')
+      equal(of(raiseLateOut, 'defect'), [], 'raise with 2nd-read throwing Proxy delivers internal event cleanly')
+      equal(b.read('s')?.data['n'], 2, 'raised late-throwing event updates state data')
+
+      // halt dropping a queued late-throwing event at budget limit
+      const haltOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnSecondType('HALT_LOOP') as never })
+      equal(of(haltOut, 'defect').length, 1, 'halt at budget with late-throwing event emits only the budget defect')
+      ok(
+        only(haltOut, 'defect').message.includes('budget'),
+        `halt defect names budget: ${only(haltOut, 'defect').message}`,
+      )
+
+      // 7. tell: local state, root target, and peer (which finish() logs in step.sent)
+      const tellLocalOut = b.event('s', 'DO_TELL_LOCAL')
+      equal(of(tellLocalOut, 'defect'), [], 'tell local with 2nd-read throwing Proxy delivers cleanly')
+      equal(b.read('other')?.data['got'], 1, 'tell local late-throwing event updates target state')
+
+      const tellRootOut = b.event('s', 'DO_TELL_ROOT')
+      equal(of(tellRootOut, 'defect'), [], 'tell root with 2nd-read throwing Proxy delivers cleanly')
+
+      const tellPeerOut = b.event('s', 'DO_TELL_PEER')
+      equal(of(tellPeerOut, 'defect'), [], 'tell peer with 2nd-read throwing Proxy logs step.sent without throwing')
+      const log = logOf(tellPeerOut)
+      equal(log?.sent, [{ kind: 'send', to: 'ext', name: 'PING' }], 'step.sent records cached peer event name')
+
+      // 8. report on a root state (ignored trace line reads cached type without re-reading Proxy)
+      const reportRootOut = b.event('s', 'DO_REPORT_ROOT')
+      equal(of(reportRootOut, 'defect'), [], 'report with 2nd-read throwing Proxy on root state emits trace cleanly')
+
+      // 9. R1-2: progress Proxy spoofing .entries or a sparse hole to smuggle a Map is refused cleanly on both call and answer progress
+      const mapEntriesProxy = new Proxy([1], {
+        get(t, k, r) {
+          if (k === 'entries') {
+            return function* () {
+              yield [0, new Map([['a', 1]])]
+            }
+          }
+          return Reflect.get(t, k, r)
+        },
+      })
+      const sparseUpdates: unknown[] = []
+      sparseUpdates.length = 1
+      const mapHoleProxy = new Proxy(sparseUpdates, {
+        get(t, k, r) {
+          if (k === '0') return new Map([['b', 2]])
+          return Reflect.get(t, k, r)
+        },
+      })
+      for (const [label, spoof] of [
+        ['.entries spoof', mapEntriesProxy],
+        ['sparse hole spoof', mapHoleProxy],
+      ] as const) {
+        const spoofOut = b.step({ kind: 'progress', work: callWork, updates: spoof as never })
+        equal(of(spoofOut, 'defect').length, 1, `progress ${label} produces one defect`)
+        ok(
+          only(spoofOut, 'defect').message.includes('an input was not taken') &&
+            only(spoofOut, 'defect').message.includes('Map'),
+          `progress ${label} refuses Map naming input: ${only(spoofOut, 'defect').message}`,
+        )
+      }
+      equal(
+        seen.filter((s) => s.startsWith('prog:')),
+        [],
+        'spoofed progress updates invoke no progress handler',
+      )
+
+      // Also verify progress refuses Array subclasses and arrays with non-plain extra own properties (kills dropping freeze(input.updates, 'progress'))
+      class SubArr extends Array {}
+      const subArr = new SubArr(1)
+      const subArrOut = b.step({ kind: 'progress', work: callWork, updates: subArr as never })
+      equal(of(subArrOut, 'defect').length, 1, 'progress Array subclass produces one defect')
+      ok(
+        only(subArrOut, 'defect').message.includes('at progress') &&
+          only(subArrOut, 'defect').message.includes('SubArr'),
+        `progress Array subclass refusal names path and kind: ${only(subArrOut, 'defect').message}`,
+      )
+      const extraPropArr = Object.assign([1], { bad: new Map() })
+      const extraPropOut = b.step({ kind: 'progress', work: callWork, updates: extraPropArr as never })
+      equal(of(extraPropOut, 'defect').length, 1, 'progress array with non-plain extra property produces one defect')
+      ok(
+        only(extraPropOut, 'defect').message.includes('at progress.bad') &&
+          only(extraPropOut, 'defect').message.includes('Map'),
+        `progress extra-property refusal names path and kind: ${only(extraPropOut, 'defect').message}`,
+      )
+
+      // Also verify answer progress forwarding refuses .entries spoof
+      const ansState = define({
+        data: {},
+        answers: {
+          LONG: { work: () => 1 },
+        },
+      })
+      b.start('ans', ansState)
+      const ansWork = only(b.ask('ans', 'LONG', 'a-spoof'), 'launch').work
+      const ansSpoofOut = b.step({ kind: 'progress', work: ansWork, updates: mapEntriesProxy as never })
+      equal(of(ansSpoofOut, 'defect').length, 1, 'answer progress .entries spoof produces one defect')
+      equal(of(ansSpoofOut, 'progress'), [], 'answer progress .entries spoof forwards nothing')
+      b.stop('ans')
+
+      // 10. R1-3: starts child whose args Proxy throws on 5th getPrototypeOf matches core/reference parity without throwing
+      const childDef = define({
+        data: { x: 0 },
+      })
+      const makeProtoThrowAt = (target: object, atCall: number) => {
+        let calls = 0
+        return new Proxy(target, {
+          getPrototypeOf(t) {
+            calls += 1
+            if (calls >= atCall) throw new Error(`proto trap at call ${atCall}`)
+            return Reflect.getPrototypeOf(t)
+          },
+        })
+      }
+      const parentDef = define({
+        data: { go: false },
+        on: { GO: () => ({ data: { go: true } }) },
+        starts: {
+          kid: {
+            from: ['go'],
+            state: childDef,
+            args: (d) => (d['go'] ? (makeProtoThrowAt({ x: 7 }, 5) as never) : undefined),
+          },
+        },
+      })
+      b.start('parent', parentDef)
+      const childStartOut = b.event('parent', 'GO')
+      equal(of(childStartOut, 'defect'), [], 'starts child does not re-check table(give) outside try')
+      equal(b.read('parent/kid')?.data['x'], 7, 'starts child started cleanly on both kernels')
+      b.stop('parent')
+
+      // 11. R1-4: settled, acquired, and released with hostile failure Proxies (1st- and 2nd-read throwing message, or throwing descriptor) never throw out of step or leak work/holds
+      const makeLateMsgFailure = (throwAt: number) => {
+        let reads = 0
+        return new Proxy(
+          { kind: 'failed', message: 'boom' },
+          {
+            get(t, k, r) {
+              if (k === 'message') {
+                reads += 1
+                if (reads >= throwAt) throw new Error(`failure.message trap at ${throwAt}`)
+              }
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+      }
+      const makeLateDescFailure = (atCall: number) => {
+        let descReads = 0
+        return new Proxy(
+          { kind: 'failed', message: 'boom' },
+          {
+            getOwnPropertyDescriptor(t, k) {
+              if (k === 'message') {
+                descReads += 1
+                // Pass 1 (1) + Object.freeze (2) + Pass 2 (3) read descriptor 3 times;
+                // call 4 is Object.keys(failure) and call 5 is Object.getOwnPropertyDescriptor(failure, key) inside ended().
+                if (descReads >= atCall) throw new Error(`late failure descriptor trap at ${atCall}`)
+              }
+              return Reflect.getOwnPropertyDescriptor(t, k)
+            },
+          },
+        )
+      }
+
+      const workState = define({
+        data: {},
+        run: { work: () => 1 },
+        calls: { c: { kind: 'single', work: () => 1, done: () => {} } },
+        answers: { A: { work: () => 1 } },
+        holds: { h: { acquire: () => 1, release: () => {} } },
+        on: { C: (_e, { call }) => void call('c', 1) },
+      })
+      for (const [label, makeFail, expectWrong] of [
+        ['1st-read get(message)', () => makeLateMsgFailure(1), false],
+        ['2nd-read get(message)', () => makeLateMsgFailure(2), false],
+        ['late getOwnPropertyDescriptor(message) at 4 (Object.keys)', () => makeLateDescFailure(4), true],
+        ['late getOwnPropertyDescriptor(message) at 5 (descriptor read)', () => makeLateDescFailure(5), true],
+      ] as const) {
+        const wb = bench(kernel)
+        const wStart = wb.start('w', workState)
+        const runWork = only(wStart, 'launch').work
+        const holdAcquire = only(wStart, 'acquire').hold
+        const callW = only(wb.event('w', 'C'), 'launch').work
+        const askW = only(wb.ask('w', 'A', 'ask-id'), 'launch').work
+
+        // settled(run), settled(call), settled(answer)
+        for (const [wlabel, wid] of [
+          ['run', runWork],
+          ['call', callW],
+          ['answer', askW],
+        ] as const) {
+          const out = wb.step({ kind: 'settled', work: wid, outcome: { ok: false, failure: makeFail() as never } })
+          if (expectWrong) {
+            ok(
+              of(out, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+              `settled(${wlabel}) ${label} reports wrong-outcome defect`,
+            )
+          }
+          if (wlabel === 'answer') {
+            const [ans] = answersTo(out, 'ask-id')
+            ok(ans !== undefined && !ans.ok && ans.failure.kind === 'failed', `settled(answer) ${label} fails ask`)
+          }
+        }
+        // acquired failure
+        const acqOut = wb.step({
+          kind: 'acquired',
+          hold: holdAcquire,
+          outcome: { ok: false, failure: makeFail() as never },
+        })
+        if (expectWrong) {
+          ok(
+            of(acqOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+            `acquired ${label} reports wrong-outcome defect`,
+          )
+        }
+        wb.stop('w')
+        ok(kernel.idle(wb.config), `${label}: no work or hold leaked in flight after stop`)
+
+        // released failure
+        const rb = bench(kernel)
+        const rStart = rb.start('r', workState)
+        const rRun = only(rStart, 'launch').work
+        const rHold = only(rStart, 'acquire').hold
+        rb.step({ kind: 'acquired', hold: rHold, outcome: { ok: true } })
+        rb.settle(rRun, { ok: true, value: 1 })
+        rb.stop('r')
+        const relOut = rb.step({
+          kind: 'released',
+          hold: rHold,
+          outcome: { ok: false, failure: makeFail() as never },
+        })
+        ok(of(relOut, 'defect').length >= 1, `released ${label} emits release-failure defect without throwing`)
+        if (expectWrong) {
+          ok(
+            of(relOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+            `released ${label} reports wrong-outcome defect`,
+          )
+        }
+        ok(kernel.idle(rb.config), `released ${label} does not leak hold`)
+      }
+
+      // 11b. R2-1: failure with own '__proto__' key does not mutate prototype or allow spoofed/throwing inherited kind/message
+      {
+        let protoMsgReads = 0
+        const evilProto = new Proxy(
+          { kind: 'failed', message: 'boom' },
+          {
+            get(t, k, r) {
+              if (k === 'message') {
+                protoMsgReads += 1
+                if (protoMsgReads >= 2) throw new Error('raw escape on proto message')
+              }
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+        const protoOnlyFailure = Object.defineProperty({}, '__proto__', {
+          value: evilProto,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+        const pb = bench(kernel)
+        const pStart = pb.start('p', workState)
+        const pRun = only(pStart, 'launch').work
+        const pHold = only(pStart, 'acquire').hold
+        const pAsk = only(pb.ask('p', 'A', 'p-ask'), 'launch').work
+        const pRunOut = pb.step({
+          kind: 'settled',
+          work: pRun,
+          outcome: { ok: false, failure: protoOnlyFailure as never },
+        })
+        ok(
+          of(pRunOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+          'settled rejects __proto__-spoofed failure without mutating prototype',
+        )
+        const pAskOut = pb.step({
+          kind: 'settled',
+          work: pAsk,
+          outcome: { ok: false, failure: JSON.parse('{"__proto__":{"kind":"failed","message":"spoofed"}}') as never },
+        })
+        ok(
+          of(pAskOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+          'settled rejects JSON __proto__-only failure',
+        )
+        const pAcqOut = pb.step({
+          kind: 'acquired',
+          hold: pHold,
+          outcome: { ok: false, failure: JSON.parse('{"__proto__":{"kind":"failed","message":"spoofed"}}') as never },
+        })
+        ok(
+          of(pAcqOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+          'acquired rejects JSON __proto__-only failure',
+        )
+        pb.stop('p')
+        ok(kernel.idle(pb.config), '__proto__ failure cases leave nothing in flight')
+
+        // Valid plain failure with an extra own '__proto__' property stays a plain object (Object.prototype)
+        const keepFailState = define({
+          data: { last: null as unknown },
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              done: (outcome) => ({ data: { last: outcome.ok ? outcome.value : outcome.failure } }),
+            },
+          },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        const kb = bench(kernel)
+        kb.start('k', keepFailState)
+        const kw = only(kb.event('k', 'C'), 'launch').work
+        const kOut = kb.step({
+          kind: 'settled',
+          work: kw,
+          outcome: { ok: false, failure: JSON.parse('{"kind":"failed","message":"ok","__proto__":{"x":1}}') as never },
+        })
+        equal(of(kOut, 'defect'), [], 'valid failure with own __proto__ key stays plain and can be stored in data')
+        equal(
+          Object.getPrototypeOf(kb.read('k')?.data['last']),
+          Object.prototype,
+          'stored failure preserves Object.prototype',
+        )
+      }
+
+      // 11c. R2-2: late getOwnPropertyDescriptor('value') throw on { ok: true, value } refuses with defect instead of silently turning value into undefined
+      {
+        let valueDescReads = 0
+        const lateValueOutcome = new Proxy(
+          { ok: true, value: 42 },
+          {
+            getOwnPropertyDescriptor(t, k) {
+              if (k === 'value') {
+                valueDescReads += 1
+                if (valueDescReads >= 4) throw new Error('late value descriptor trap at 4')
+              }
+              return Reflect.getOwnPropertyDescriptor(t, k)
+            },
+          },
+        )
+        const vb = bench(kernel)
+        const vState = define({
+          data: { got: 'unset' as unknown },
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.kind } }),
+            },
+          },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        vb.start('v', vState)
+        const vw = only(vb.event('v', 'C'), 'launch').work
+        const vOut = vb.step({ kind: 'settled', work: vw, outcome: lateValueOutcome as never })
+        ok(
+          of(vOut, 'defect').some((d) => d.message.includes('late value descriptor trap at 4')),
+          `settled late value descriptor throw emits defect: ${JSON.stringify(of(vOut, 'defect'))}`,
+        )
+        equal(vb.read('v')?.data['got'], 'failed', 'late value descriptor throw settles as failed, not ok:undefined')
+        ok(kernel.idle(vb.config), 'late value descriptor throw leaves no work in flight')
+      }
+
+      // 12. OOS-1: event Proxy over {} fabricating non-own 'type' via get trap is refused by eventOf
+      const fakeTypeEvent = new Proxy(
+        {},
+        {
+          get(t, k, r) {
+            if (k === 'type') return 'PING'
+            return Reflect.get(t, k, r)
+          },
+        },
+      )
+      const fakeTypeOut = b.step({ kind: 'event', to: 's', event: fakeTypeEvent as never })
+      equal(of(fakeTypeOut, 'defect').length, 1, 'event with non-own fabricated type is refused with defect')
+      ok(
+        only(fakeTypeOut, 'defect').message.includes('it is not an event'),
+        `non-own type refusal wording: ${only(fakeTypeOut, 'defect').message}`,
+      )
+
+      // 13. R3-1: arrived() rejects __proto__-spoofed inputs (both JSON stop spoof and late-throwing Proxy proto)
+      {
+        const ab = bench(kernel)
+        ab.start('s', otherState)
+        const jsonStopOut = ab.step(JSON.parse('{"__proto__":{"kind":"stop"}}') as never)
+        equal(of(jsonStopOut, 'defect').length, 1, 'JSON __proto__-only stop input is refused with a defect')
+        ok(
+          only(jsonStopOut, 'defect').message.includes('an input was not taken'),
+          `JSON __proto__ stop refusal wording: ${only(jsonStopOut, 'defect').message}`,
+        )
+        ok(ab.read('s') !== undefined, 'JSON __proto__-only stop input does not stop running state')
+
+        let toReads = 0
+        const evilProto = new Proxy(
+          { kind: 'event', to: 's', event: { type: 'PING' } },
+          {
+            get(t, k, r) {
+              if (k === 'to' && ++toReads >= 2) throw new Error('raw escape from arrived __proto__')
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+        const evilInput = Object.defineProperty({}, '__proto__', {
+          value: evilProto,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+        const evilOut = ab.step(evilInput as never)
+        equal(of(evilOut, 'defect').length, 1, 'Proxy __proto__-only input is refused cleanly without throwing')
+        ok(
+          only(evilOut, 'defect').message.includes('an input was not taken'),
+          `Proxy __proto__ refusal wording: ${only(evilOut, 'defect').message}`,
+        )
+        equal(ab.read('s')?.data['got'], 0, 'Proxy __proto__-only input delivers nothing')
+      }
+
+      // 14. R3-2: 2nd-read throwing progress Proxy passes step's snapshot once and delivers/forwards frozen copy without re-reading Proxy
+      {
+        const makeProgressThrowsOnSecondEntries = () => {
+          let entriesReads = 0
+          return new Proxy([10, 20], {
+            get(t, k, r) {
+              if (k === 'entries') {
+                entriesReads += 1
+                if (entriesReads >= 2) throw new Error('second entries trap')
+              }
+              return Reflect.get(t, k, r)
+            },
+          })
+        }
+        const pb = bench(kernel)
+        const pSeen: unknown[] = []
+        const progState = define({
+          data: {},
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              progress: (u) => void pSeen.push(u),
+              done: () => {},
+            },
+          },
+          answers: { LONG: { work: () => 1 } },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        pb.start('p', progState)
+        const cw = only(pb.event('p', 'C'), 'launch').work
+        const cpOut = pb.step({
+          kind: 'progress',
+          work: cw,
+          updates: makeProgressThrowsOnSecondEntries() as never,
+        })
+        equal(of(cpOut, 'defect'), [], 'call progress uses snapshotted copy without re-reading Proxy')
+        equal(pSeen, [10, 20], 'call progress receives snapshotted updates')
+
+        const aw = only(pb.ask('p', 'LONG', 'a-2nd'), 'launch').work
+        const apOut = pb.step({
+          kind: 'progress',
+          work: aw,
+          updates: makeProgressThrowsOnSecondEntries() as never,
+        })
+        equal(of(apOut, 'defect'), [], 'answer progress uses snapshotted copy without throwing')
+        const forwarded = only(apOut, 'progress').updates
+        ok(Object.isFrozen(forwarded), 'forwarded answer progress updates array is frozen')
+        equal(
+          [...forwarded.entries()],
+          [
+            [0, 10],
+            [1, 20],
+          ],
+          'iterating forwarded answer progress updates does not hit Proxy 2nd-read trap',
+        )
+      }
+
+      // 15. R3-3: cloned failure from ended() handed to done() is frozen
+      {
+        let failureWasFrozen = false
+        const fb = bench(kernel)
+        const fState = define({
+          data: {},
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              done: (outcome) => {
+                if (!outcome.ok) failureWasFrozen = Object.isFrozen(outcome.failure)
+              },
+            },
+          },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        fb.start('f', fState)
+        const fw = only(fb.event('f', 'C'), 'launch').work
+        const fOut = fb.step({
+          kind: 'settled',
+          work: fw,
+          outcome: { ok: false, failure: { kind: 'failed', message: 'boom' } },
+        })
+        equal(of(fOut, 'defect'), [], 'settled failure runs done cleanly')
+        ok(failureWasFrozen, 'ended() freezes the cloned failure handed to done()')
+      }
+
+      // 16. R3-4: child state report() with 2nd-read throwing type Proxy delivers to starter internal handler cleanly
+      {
+        const repChild = define({
+          data: {},
+          on: {
+            SEND_UP: (_e, { report }) => {
+              report(makeEventThrowsOnSecondType('FROM_CHILD') as never)
+            },
+          },
+        })
+        const repParent = define({
+          data: { heard: 0 },
+          starts: {
+            kid: { state: repChild },
+          },
+          internal: {
+            FROM_CHILD: () => ({ data: { heard: 1 } }),
+          },
+        })
+        const cb = bench(kernel)
+        cb.start('rp', repParent)
+        const crOut = cb.event('rp/kid', 'SEND_UP')
+        equal(of(crOut, 'defect'), [], 'child report() with 2nd-read throwing Proxy delivers without throwing')
+        equal(cb.read('rp')?.data['heard'], 1, 'starter internal handler received child report cleanly')
+      }
+
+      // 17. R4-1: reconcile -> same(want.args, live.held) with late-throwing Proxy emits a defect instead of throwing raw out of step
+      {
+        const lateGetProxy = new Proxy(
+          { q: 1 },
+          {
+            get(t, k, r) {
+              if (k === 'q') throw new Error('event-originated proxy threw in same()')
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+        const recState = define({
+          data: { filter: null as unknown },
+          on: {
+            SET: (e) => ({ data: { filter: (e as unknown as { filter: unknown }).filter } }),
+          },
+          loads: {
+            q: {
+              from: ['filter'],
+              args: (d) => d['filter'],
+              work: () => 1,
+              done: () => {},
+            },
+          },
+        })
+        const rb = bench(kernel)
+        rb.start('rs', recState)
+        const firstOut = rb.step({ kind: 'event', to: 'rs', event: { type: 'SET', filter: lateGetProxy } as never })
+        equal(of(firstOut, 'defect'), [], 'initial event with late-get Proxy enters cleanly')
+        const secondOut = rb.step({ kind: 'event', to: 'rs', event: { type: 'SET', filter: { q: 2 } } as never })
+        equal(of(secondOut, 'defect').length, 1, 'reconcile same() throw emits one defect instead of throwing raw')
+        ok(
+          only(secondOut, 'defect').message.includes('comparing what loads q asks for threw') &&
+            only(secondOut, 'defect').message.includes('event-originated proxy threw in same()'),
+          `reconcile same() defect wording: ${only(secondOut, 'defect').message}`,
+        )
+        equal(of(secondOut, 'launch').length, 1, 'reconcile replaces live load with new clean args after defect')
+
+        // Also starts child whose live.held throws on 5th getPrototypeOf when reconciled on a second event
+        const p2Def = define({
+          data: { step: 0 },
+          on: { NEXT: (_e, { data }) => ({ data: { step: Number(data['step']) + 1 } }) },
+          starts: {
+            kid: {
+              from: ['step'],
+              state: childDef,
+              args: (d) =>
+                d['step'] === 1 ? (makeProtoThrowAt({ x: 7 }, 5) as never) : d['step'] === 2 ? { x: 8 } : undefined,
+            },
+          },
+        })
+        const sb = bench(kernel)
+        sb.start('sp', p2Def)
+        equal(of(sb.event('sp', 'NEXT'), 'defect'), [], 'first NEXT starts child with 5th-call proto Proxy')
+        equal(sb.read('sp/kid')?.data['x'], 7, 'child starts with x: 7')
+        const nextOut = sb.event('sp', 'NEXT')
+        equal(of(nextOut, 'defect').length, 1, 'second NEXT catches same() proto throw as a defect')
+        ok(
+          only(nextOut, 'defect').message.includes('comparing what starts kid asks for threw'),
+          `starts reconcile defect wording: ${only(nextOut, 'defect').message}`,
+        )
+        equal(sb.read('sp/kid')?.data['x'], 8, 'child restarts cleanly with new x: 8')
+      }
+    },
+  },
 ]
