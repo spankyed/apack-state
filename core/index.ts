@@ -3523,7 +3523,7 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
  */
 const arrived = (input: unknown): { input: Input; wrong?: string } | string => {
   if (!table(input)) return 'it is not a plain object'
-  const fields: Record<string, unknown> = {}
+  const fields: Record<string, unknown> = Object.create(null)
   for (const key of Object.keys(input)) {
     const held = Object.getOwnPropertyDescriptor(input, key)
     if (held === undefined) continue

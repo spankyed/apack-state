@@ -2002,6 +2002,155 @@ export const data: readonly Case[] = [
         only(fakeTypeOut, 'defect').message.includes('it is not an event'),
         `non-own type refusal wording: ${only(fakeTypeOut, 'defect').message}`,
       )
+
+      // 13. R3-1: arrived() rejects __proto__-spoofed inputs (both JSON stop spoof and late-throwing Proxy proto)
+      {
+        const ab = bench(kernel)
+        ab.start('s', otherState)
+        const jsonStopOut = ab.step(JSON.parse('{"__proto__":{"kind":"stop"}}') as never)
+        equal(of(jsonStopOut, 'defect').length, 1, 'JSON __proto__-only stop input is refused with a defect')
+        ok(
+          only(jsonStopOut, 'defect').message.includes('an input was not taken'),
+          `JSON __proto__ stop refusal wording: ${only(jsonStopOut, 'defect').message}`,
+        )
+        ok(ab.read('s') !== undefined, 'JSON __proto__-only stop input does not stop running state')
+
+        let toReads = 0
+        const evilProto = new Proxy(
+          { kind: 'event', to: 's', event: { type: 'PING' } },
+          {
+            get(t, k, r) {
+              if (k === 'to' && ++toReads >= 2) throw new Error('raw escape from arrived __proto__')
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+        const evilInput = Object.defineProperty({}, '__proto__', {
+          value: evilProto,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+        const evilOut = ab.step(evilInput as never)
+        equal(of(evilOut, 'defect').length, 1, 'Proxy __proto__-only input is refused cleanly without throwing')
+        ok(
+          only(evilOut, 'defect').message.includes('an input was not taken'),
+          `Proxy __proto__ refusal wording: ${only(evilOut, 'defect').message}`,
+        )
+        equal(ab.read('s')?.data['got'], 0, 'Proxy __proto__-only input delivers nothing')
+      }
+
+      // 14. R3-2: 2nd-read throwing progress Proxy passes step's snapshot once and delivers/forwards frozen copy without re-reading Proxy
+      {
+        const makeProgressThrowsOnSecondEntries = () => {
+          let entriesReads = 0
+          return new Proxy([10, 20], {
+            get(t, k, r) {
+              if (k === 'entries') {
+                entriesReads += 1
+                if (entriesReads >= 2) throw new Error('second entries trap')
+              }
+              return Reflect.get(t, k, r)
+            },
+          })
+        }
+        const pb = bench(kernel)
+        const pSeen: unknown[] = []
+        const progState = define({
+          data: {},
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              progress: (u) => void pSeen.push(u),
+              done: () => {},
+            },
+          },
+          answers: { LONG: { work: () => 1 } },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        pb.start('p', progState)
+        const cw = only(pb.event('p', 'C'), 'launch').work
+        const cpOut = pb.step({
+          kind: 'progress',
+          work: cw,
+          updates: makeProgressThrowsOnSecondEntries() as never,
+        })
+        equal(of(cpOut, 'defect'), [], 'call progress uses snapshotted copy without re-reading Proxy')
+        equal(pSeen, [10, 20], 'call progress receives snapshotted updates')
+
+        const aw = only(pb.ask('p', 'LONG', 'a-2nd'), 'launch').work
+        const apOut = pb.step({
+          kind: 'progress',
+          work: aw,
+          updates: makeProgressThrowsOnSecondEntries() as never,
+        })
+        equal(of(apOut, 'defect'), [], 'answer progress uses snapshotted copy without throwing')
+        const forwarded = only(apOut, 'progress').updates
+        ok(Object.isFrozen(forwarded), 'forwarded answer progress updates array is frozen')
+        equal(
+          [...forwarded.entries()],
+          [
+            [0, 10],
+            [1, 20],
+          ],
+          'iterating forwarded answer progress updates does not hit Proxy 2nd-read trap',
+        )
+      }
+
+      // 15. R3-3: cloned failure from ended() handed to done() is frozen
+      {
+        let failureWasFrozen = false
+        const fb = bench(kernel)
+        const fState = define({
+          data: {},
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              done: (outcome) => {
+                if (!outcome.ok) failureWasFrozen = Object.isFrozen(outcome.failure)
+              },
+            },
+          },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        fb.start('f', fState)
+        const fw = only(fb.event('f', 'C'), 'launch').work
+        const fOut = fb.step({
+          kind: 'settled',
+          work: fw,
+          outcome: { ok: false, failure: { kind: 'failed', message: 'boom' } },
+        })
+        equal(of(fOut, 'defect'), [], 'settled failure runs done cleanly')
+        ok(failureWasFrozen, 'ended() freezes the cloned failure handed to done()')
+      }
+
+      // 16. R3-4: child state report() with 2nd-read throwing type Proxy delivers to starter internal handler cleanly
+      {
+        const repChild = define({
+          data: {},
+          on: {
+            SEND_UP: (_e, { report }) => {
+              report(makeEventThrowsOnSecondType('FROM_CHILD') as never)
+            },
+          },
+        })
+        const repParent = define({
+          data: { heard: 0 },
+          starts: {
+            kid: { state: repChild },
+          },
+          internal: {
+            FROM_CHILD: () => ({ data: { heard: 1 } }),
+          },
+        })
+        const cb = bench(kernel)
+        cb.start('rp', repParent)
+        const crOut = cb.event('rp/kid', 'SEND_UP')
+        equal(of(crOut, 'defect'), [], 'child report() with 2nd-read throwing Proxy delivers without throwing')
+        equal(cb.read('rp')?.data['heard'], 1, 'starter internal handler received child report cleanly')
+      }
     },
   },
 ]
