@@ -1404,4 +1404,272 @@ export const data: readonly Case[] = [
       equal(b.read('sym-err')?.data['n'], 0, 'Error with Symbol message leaves state unchanged')
     },
   },
+
+  // holds: data.plain-values
+  {
+    name: 'hostile late-throwing Proxies at event, reported, start given, progress updates, raise, tell, and report never throw out of step',
+    run: (kernel) => {
+      const makeEventThrowsOnSecondType = (type: string) => {
+        let typeReads = 0
+        return new Proxy(
+          { type },
+          {
+            get(t, k, r) {
+              if (k === 'type') {
+                typeReads += 1
+                if (typeReads >= 2) throw new Error('late type trap')
+              }
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+      }
+
+      const makeEventThrowsOnFirstType = () =>
+        new Proxy(
+          { type: 'PING' },
+          {
+            get(t, k, r) {
+              if (k === 'type') throw new Error('first type trap')
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+
+      const makeGivenThrowsAfterFreeze = (atCall: number) => {
+        let protoReads = 0
+        return new Proxy(
+          { n: 1 },
+          {
+            getPrototypeOf(t) {
+              protoReads += 1
+              // Pass 1 + Pass 2 inside freeze() read prototype 3 times; the 4th is step's table(given) check;
+              // a 5th would only occur if start/startTop re-read table(give) outside try/catch.
+              if (protoReads >= atCall) throw new Error('late given proto trap')
+              return Reflect.getPrototypeOf(t)
+            },
+          },
+        )
+      }
+
+      const makeProgressThrowsOnIter = () =>
+        new Proxy([1, 2], {
+          get(t, k, r) {
+            if (k === 'entries' || k === Symbol.iterator) throw new Error('progress entries trap')
+            return Reflect.get(t, k, r)
+          },
+        })
+
+      const makeProgressThrowsOnIndex = () =>
+        new Proxy([1, 2], {
+          get(t, k, r) {
+            if (k === '0') throw new Error('progress index trap')
+            return Reflect.get(t, k, r)
+          },
+        })
+
+      const seen: string[] = []
+      const state = define({
+        data: { n: 0 },
+        initial: 'ready',
+        states: {
+          ready: {
+            holds: {
+              h: {
+                acquire: () => 1,
+                release: () => {},
+              },
+            },
+            calls: {
+              c: {
+                kind: 'single',
+                work: () => 1,
+                progress: (u) => {
+                  seen.push(`prog:${String(u)}`)
+                },
+                done: () => {},
+              },
+            },
+            on: {
+              PING: () => {
+                seen.push('ping')
+                return { data: { n: 1 } }
+              },
+              DEFER_MODE: () => ({ at: 'holding' }),
+              CALL: (_e, { call }) => {
+                call('c', 1)
+              },
+              DO_RAISE_LATE: (_e, { raise }) => {
+                raise(makeEventThrowsOnSecondType('INNER') as never)
+              },
+              DO_RAISE_FIRST: (_e, { raise }) => {
+                raise(makeEventThrowsOnFirstType() as never)
+              },
+              DO_TELL_LOCAL: (_e, { tell }) => {
+                tell('other', makeEventThrowsOnSecondType('PING') as never)
+              },
+              DO_TELL_ROOT: (_e, { tell }) => {
+                tell({ root: 'other' }, makeEventThrowsOnSecondType('PING') as never)
+              },
+              DO_TELL_PEER: (_e, { tell }) => {
+                tell({ peer: 'ext' }, makeEventThrowsOnSecondType('PING') as never)
+              },
+              DO_REPORT_ROOT: (_e, { report }) => {
+                report(makeEventThrowsOnSecondType('PING') as never)
+              },
+              HALT_LOOP: (_e, { raise }) => {
+                raise(makeEventThrowsOnSecondType('HALT_LOOP') as never)
+              },
+            },
+            internal: {
+              INNER: () => {
+                seen.push('inner')
+                return { data: { n: 2 } }
+              },
+              FROM_HOLD: () => {
+                seen.push('from-hold')
+                return { data: { n: 3 } }
+              },
+            },
+          },
+          holding: {
+            postpones: ['PING'],
+            on: {
+              LEAVE: () => ({ at: 'ready' }),
+            },
+          },
+        },
+      })
+
+      const otherState = define({
+        data: { got: 0 },
+        on: {
+          PING: () => ({ data: { got: 1 } }),
+        },
+      })
+
+      const b = bench(kernel, { limits: { budget: 3 } })
+      const started = b.start('s', state)
+      b.start('other', otherState)
+      const holdId = only(started, 'acquire').hold
+      b.step({ kind: 'acquired', hold: holdId, outcome: { ok: true } })
+
+      // 1. event input: throws on 1st type read -> refused cleanly with defect
+      const evFirstOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnFirstType() as never })
+      equal(of(evFirstOut, 'defect').length, 1, 'event throwing on 1st type read produces a defect')
+      ok(
+        only(evFirstOut, 'defect').message.includes('an input was not taken'),
+        `event 1st-read refusal uses standard input wording: ${only(evFirstOut, 'defect').message}`,
+      )
+
+      // 2. event input: honest on 1st type read, throws on 2nd -> handled cleanly (takeEvent, keep, endKept, missing target)
+      const evLateOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnSecondType('PING') as never })
+      equal(of(evLateOut, 'defect'), [], 'event throwing on 2nd type read is delivered cleanly without throwing')
+      equal(b.read('s')?.data['n'], 1, '2nd-read throwing event updates state data')
+
+      const evMissOut = b.step({ kind: 'event', to: 'nobody', event: makeEventThrowsOnSecondType('PING') as never })
+      equal(of(evMissOut, 'defect'), [], 'event to missing target throwing on 2nd type read emits trace cleanly')
+
+      // Postponed (keep) and dropped (endKept) with late-throwing type Proxy
+      b.event('s', 'DEFER_MODE')
+      const keptOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnSecondType('PING') as never })
+      equal(of(keptOut, 'defect'), [], 'postponed event throwing on 2nd type read is kept without throwing')
+      const stopKeptOut = b.stop('s')
+      equal(of(stopKeptOut, 'defect'), [], 'ending kept late-throwing event on stop does not throw')
+
+      // Restart s for remaining checks
+      const restarted = b.start('s', state)
+      const holdId2 = only(restarted, 'acquire').hold
+      b.step({ kind: 'acquired', hold: holdId2, outcome: { ok: true } })
+
+      // 3. reported input with late-throwing type Proxy
+      const repOut = b.step({
+        kind: 'reported',
+        hold: holdId2,
+        event: makeEventThrowsOnSecondType('FROM_HOLD') as never,
+      })
+      equal(of(repOut, 'defect'), [], 'reported event throwing on 2nd type read is handled cleanly')
+      equal(b.read('s')?.data['n'], 3, 'reported late-throwing event updates state data')
+
+      // 4. start given Proxy throwing on 4th getPrototypeOf (caught in step's try) and on 5th (never re-read in start/startTop)
+      const startOut = b.step({
+        kind: 'start',
+        ref: 'bad-given',
+        state,
+        given: makeGivenThrowsAfterFreeze(4) as never,
+      })
+      equal(of(startOut, 'defect').length, 1, 'start given throwing after freeze produces a defect without throwing')
+      ok(
+        only(startOut, 'defect').message.includes('an input was not taken'),
+        `start given refusal uses input wording: ${only(startOut, 'defect').message}`,
+      )
+      equal(b.read('bad-given'), undefined, 'refused start starts nothing')
+
+      const startFifthOut = b.step({
+        kind: 'start',
+        ref: 'ok-given-5',
+        state,
+        given: makeGivenThrowsAfterFreeze(5) as never,
+      })
+      equal(of(startFifthOut, 'defect'), [], 'start does not re-check table(give) outside try after step checked it')
+      equal(b.read('ok-given-5')?.data['n'], 1, 'state starts cleanly when given passes freeze and table check')
+      b.stop('ok-given-5')
+
+      // 5. progress updates Array Proxy throwing on entries/iterator and on index read
+      const callOut = b.event('s', 'CALL')
+      const callWork = only(callOut, 'launch').work
+      for (const [label, makeProg] of [
+        ['entries/iterator', makeProgressThrowsOnIter],
+        ['index 0', makeProgressThrowsOnIndex],
+      ] as const) {
+        const progOut = b.step({ kind: 'progress', work: callWork, updates: makeProg() as never })
+        equal(of(progOut, 'defect').length, 1, `progress throwing on ${label} produces one defect without throwing`)
+        ok(
+          only(progOut, 'defect').message.includes('an input was not taken'),
+          `progress ${label} refusal uses input wording: ${only(progOut, 'defect').message}`,
+        )
+      }
+      equal(
+        seen.filter((s) => s.startsWith('prog:')),
+        [],
+        'refused progress updates invoke no progress handler',
+      )
+
+      // 6. raise: 1st-read throw (handler fails cleanly) and 2nd-read throw (internal delivery + halt)
+      const raiseFirstOut = b.event('s', 'DO_RAISE_FIRST')
+      equal(of(raiseFirstOut, 'defect').length, 1, 'raise with 1st-read throwing Proxy produces a defect')
+      ok(
+        only(raiseFirstOut, 'defect').message.includes('what it said was not taken'),
+        `raise 1st-read defect wording: ${only(raiseFirstOut, 'defect').message}`,
+      )
+      const raiseLateOut = b.event('s', 'DO_RAISE_LATE')
+      equal(of(raiseLateOut, 'defect'), [], 'raise with 2nd-read throwing Proxy delivers internal event cleanly')
+      equal(b.read('s')?.data['n'], 2, 'raised late-throwing event updates state data')
+
+      // halt dropping a queued late-throwing event at budget limit
+      const haltOut = b.step({ kind: 'event', to: 's', event: makeEventThrowsOnSecondType('HALT_LOOP') as never })
+      equal(of(haltOut, 'defect').length, 1, 'halt at budget with late-throwing event emits only the budget defect')
+      ok(
+        only(haltOut, 'defect').message.includes('budget'),
+        `halt defect names budget: ${only(haltOut, 'defect').message}`,
+      )
+
+      // 7. tell: local state, root target, and peer (which finish() logs in step.sent)
+      const tellLocalOut = b.event('s', 'DO_TELL_LOCAL')
+      equal(of(tellLocalOut, 'defect'), [], 'tell local with 2nd-read throwing Proxy delivers cleanly')
+      equal(b.read('other')?.data['got'], 1, 'tell local late-throwing event updates target state')
+
+      const tellRootOut = b.event('s', 'DO_TELL_ROOT')
+      equal(of(tellRootOut, 'defect'), [], 'tell root with 2nd-read throwing Proxy delivers cleanly')
+
+      const tellPeerOut = b.event('s', 'DO_TELL_PEER')
+      equal(of(tellPeerOut, 'defect'), [], 'tell peer with 2nd-read throwing Proxy logs step.sent without throwing')
+      const log = logOf(tellPeerOut)
+      equal(log?.sent, [{ kind: 'send', to: 'ext', name: 'PING' }], 'step.sent records cached peer event name')
+
+      // 8. report on a root state (ignored trace line reads cached type without re-reading Proxy)
+      const reportRootOut = b.event('s', 'DO_REPORT_ROOT')
+      equal(of(reportRootOut, 'defect'), [], 'report with 2nd-read throwing Proxy on root state emits trace cleanly')
+    },
+  },
 ]

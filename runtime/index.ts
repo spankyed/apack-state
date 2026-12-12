@@ -386,10 +386,15 @@ const startedAt = (def: unknown, base: string, rest: string, read: (ref: string)
 type Table = Readonly<Record<string, unknown>>
 
 /** An event's type as a message names it, whatever was sent. */
-const typeOf = (event: unknown): string =>
-  typeof event === 'object' && event !== null && typeof (event as { type?: unknown }).type === 'string'
-    ? (event as { type: string }).type
-    : 'an event'
+const typeOf = (event: unknown): string => {
+  try {
+    return typeof event === 'object' && event !== null && typeof (event as { type?: unknown }).type === 'string'
+      ? (event as { type: string }).type
+      : 'an event'
+  } catch {
+    return 'an event'
+  }
+}
 
 /** What a definition starts on any path, the root's and every nested state's alike, by name. */
 const startsAnywhere = (def: unknown): readonly (readonly [string, Table])[] => {
@@ -631,10 +636,10 @@ export const runtime =
         ([top, state]) => ref === top || (ref.startsWith(`${top}/`) && mayStart(state, ref.slice(top.length + 1))),
       )
     /** A program's send or stop to an address no state could ever have run at is a defect that names it. */
-    const unnamed = (ref: string, what: string): boolean => {
+    const unnamed = (ref: string, what: () => string): boolean => {
       // A closed system takes nothing, and says so as it does for any address
       if (h.closed() || running(ref) || named(ref)) return false
-      defect({ message: `${ref} was ${what}, and no state was ever started there or could be`, ref })
+      defect({ message: `${ref} was ${what()}, and no state was ever started there or could be`, ref })
       return true
     }
 
@@ -666,9 +671,9 @@ export const runtime =
       },
       at: (ref: string) => ({ ref }) as never,
       child: ((of: Handle<Shape, never>, name: string, key?: string) => ({ ref: address(of.ref, name, key) })) as never,
-      stop: (of) => (of !== undefined && unnamed(of.ref, 'stopped') ? Promise.resolve([]) : h.stop(of?.ref)),
+      stop: (of) => (of !== undefined && unnamed(of.ref, () => 'stopped') ? Promise.resolve([]) : h.stop(of?.ref)),
       drain: h.drain,
-      send: (to, event) => (unnamed(to.ref, `sent ${typeOf(event)}`) ? Promise.resolve() : h.send(to.ref, event)),
+      send: (to, event) => (unnamed(to.ref, () => `sent ${typeOf(event)}`) ? Promise.resolve() : h.send(to.ref, event)),
       ask: (of, name, ...given) =>
         asking(
           of.ref,

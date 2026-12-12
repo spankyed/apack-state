@@ -167,10 +167,17 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
     }
   }
 
-  const plainError = (thrown: unknown, seen = new Set<object>(), depth = 0): unknown => {
+  const normaliseError = (
+    thrown: unknown,
+    seen = new Set<object>(),
+    depth = 0,
+  ): { readonly plain: unknown; readonly message: string } => {
     if (isErrorLike(thrown)) {
-      if (seen.has(thrown)) return { name: 'Thrown', message: '[Circular]' }
-      if (depth >= 16) return { name: 'Thrown', message: safeText(thrown) }
+      if (seen.has(thrown)) return { plain: { name: 'Thrown', message: '[Circular]' }, message: '[Circular]' }
+      if (depth >= 16) {
+        const message = safeText(thrown)
+        return { plain: { name: 'Thrown', message }, message }
+      }
       seen.add(thrown)
       try {
         const readStr = (key: string, fallback: string): string => {
@@ -180,6 +187,17 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
           } catch {
             return fallback
           }
+        }
+        let message = ''
+        let hasStringMessage = false
+        try {
+          const raw: unknown = thrown.message
+          if (typeof raw === 'string') {
+            message = raw
+            hasStringMessage = true
+          }
+        } catch {
+          // ignore throwing message getter
         }
         let stack: string | undefined
         try {
@@ -201,40 +219,31 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
           const rawCause: unknown = (thrown as { readonly cause?: unknown }).cause
           if (rawCause !== undefined) {
             hasCause = true
-            cause = plainError(rawCause, seen, depth + 1)
+            cause = normaliseError(rawCause, seen, depth + 1).plain
           }
         } catch {
           // ignore throwing cause getter
         }
-        return {
+        const plain = {
           name: readStr('name', 'Error'),
-          message: readStr('message', ''),
+          message,
           ...(stack === undefined ? {} : { stack }),
           ...(code === undefined ? {} : { code }),
           ...(hasCause ? { cause } : {}),
         }
+        return { plain, message: hasStringMessage ? message : safeText(thrown) }
       } finally {
         seen.delete(thrown)
       }
     }
     const cloned = clonePlainAcyclic(thrown)
-    if (cloned.ok) return cloned.value
-    return { name: 'Thrown', message: safeText(thrown) }
+    if (cloned.ok) return { plain: cloned.value, message: safeText(cloned.value) }
+    const message = safeText(thrown)
+    return { plain: { name: 'Thrown', message }, message }
   }
 
   const failed = (error: unknown) => {
-    const plain = plainError(error)
-    let message: string
-    if (isErrorLike(error)) {
-      try {
-        const raw: unknown = error.message
-        message = typeof raw === 'string' ? raw : safeText(error)
-      } catch {
-        message = safeText(error)
-      }
-    } else {
-      message = safeText(error)
-    }
+    const { plain, message } = normaliseError(error)
     return {
       ok: false,
       failure: {

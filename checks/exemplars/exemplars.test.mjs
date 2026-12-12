@@ -371,7 +371,7 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
-      'Error with stateful TOCTOU getters on name, message, stack, code, and cause never leaks a Map',
+      'Error with stateful TOCTOU getters on name, message, stack, code, and cause reads message once and never leaks a Map',
       () => {
         const flip = (first) => {
           let reads = 0
@@ -394,10 +394,11 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
       (f) => {
         equal(f.kind, 'failed')
-        equal(typeof f.message, 'string')
-        equal(typeof f.error.name, 'string')
-        equal(typeof f.error.message, 'string')
-        ok(f.error.stack === undefined || typeof f.error.stack === 'string')
+        equal(f.message, 'first-msg')
+        equal(f.error.name, 'FlipErr')
+        equal(f.error.message, 'first-msg')
+        equal(f.message, f.error.message)
+        equal(f.error.stack, 'first-stack')
         equal(f.error.code, 'E_ONCE')
         equal(f.error.cause, 'root-cause')
       },

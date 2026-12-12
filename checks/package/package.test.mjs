@@ -3540,7 +3540,7 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
-      'Error with stateful TOCTOU getters on name, message, and stack never leaks a Map into the kernel',
+      'Error with stateful TOCTOU getters on name, message, and stack reads message once and never leaks a Map',
       () => {
         const flip = (first) => {
           let reads = 0
@@ -3554,10 +3554,11 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
       (failure) => {
         equal(failure.kind, 'failed')
-        equal(typeof failure.message, 'string')
-        equal(typeof failure.error.name, 'string')
-        equal(typeof failure.error.message, 'string')
-        ok(failure.error.stack === undefined || typeof failure.error.stack === 'string')
+        equal(failure.message, 'first-msg')
+        equal(failure.error.name, 'FlipErr')
+        equal(failure.error.message, 'first-msg')
+        equal(failure.message, failure.error.message)
+        equal(failure.error.stack, 'first-stack')
       },
     ],
     [
@@ -3949,5 +3950,70 @@ test('emitted declarations enforce strict Error identity under the required lib:
     )
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// holds: data.plain-values
+test('system.send with hostile Proxy event never throws synchronously and reports a defect on both kernels', async (t) => {
+  const box = state()({
+    data: { n: 0 },
+    on: {
+      PING: () => ({ data: { n: 1 } }),
+    },
+  })
+  const makeFirstTypeThrow = () =>
+    new Proxy(
+      { type: 'PING' },
+      {
+        get(target, key, receiver) {
+          if (key === 'type') throw new Error('send type trap')
+          return Reflect.get(target, key, receiver)
+        },
+      },
+    )
+  const makeSecondTypeThrow = () => {
+    let reads = 0
+    return new Proxy(
+      { type: 'PING' },
+      {
+        get(target, key, receiver) {
+          if (key === 'type') {
+            reads += 1
+            if (reads >= 2) throw new Error('send second type trap')
+          }
+          return Reflect.get(target, key, receiver)
+        },
+      },
+    )
+  }
+
+  for (const [kname, kernel] of [
+    ['reference', reference],
+    ['core', core],
+  ]) {
+    const defects = []
+    const sys = runtime(kernel)({ clock: manualClock(), onDefect: (d) => void defects.push(d.message) })
+    t.after(() => sys.close())
+    const h = sys.start('box', box)
+
+    // 1. Named running handle with 1st-read throwing event Proxy: does not throw synchronously; kernel refuses cleanly
+    await sys.send(h, makeFirstTypeThrow())
+    equal(defects.length, 1, `${kname}: send to running handle with throwing type Proxy emits one defect`)
+    ok(defects[0].includes('an input was not taken'), `${kname}: send refusal uses kernel input wording: ${defects[0]}`)
+
+    // 2. Named running handle with 2nd-read throwing event Proxy: runtime does not read event.type eagerly, so kernel delivers cleanly
+    defects.length = 0
+    await sys.send(h, makeSecondTypeThrow())
+    equal(defects, [], `${kname}: send to running handle does not trigger 2nd type read`)
+    equal(sys.read(h)?.data.n, 1, `${kname}: event was delivered to running handle`)
+
+    // 3. Unnamed handle with 1st-read throwing event Proxy: runtime catches typeOf error and emits unnamed defect
+    defects.length = 0
+    await sys.send(sys.at('ghost'), makeFirstTypeThrow())
+    equal(defects.length, 1, `${kname}: send to unnamed handle with throwing type Proxy emits one defect`)
+    ok(
+      defects[0].includes('ghost was sent an event, and no state was ever started there or could be'),
+      `${kname}: unnamed send falls back to "an event": ${defects[0]}`,
+    )
   }
 })
