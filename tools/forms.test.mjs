@@ -266,6 +266,37 @@ test('adding a key to Typed via inline, helper, utility, mapped, string-literal,
       },
       'sneaky',
     ],
+    [
+      'Partial wrapping a conditional helper not matching FullShape',
+      {
+        'door/index.ts': miniDoor
+          .replace(
+            'type CallsKey<S>',
+            'type SecretKey<S> = S extends { secret: unknown } ? { readonly secret?: () => void } : {}\ntype CallsKey<S>',
+          )
+          .replace('& CallsKey<S>', '& CallsKey<S> & Partial<SecretKey<S>>'),
+      },
+      'secret',
+    ],
+    [
+      'Readonly wrapping an inline conditional not matching FullShape',
+      {
+        'door/index.ts': miniDoor.replace(
+          '& CallsKey<S>',
+          '& CallsKey<S> & Readonly<S extends { extra: unknown } ? { readonly sneaky: () => void } : {}>',
+        ),
+      },
+      'sneaky',
+    ],
+    [
+      'imported conditional helper alias not matching FullShape',
+      {
+        'door/extra.ts':
+          'export type ExtraKey<S> = S extends { extra: unknown } ? { readonly sneaky: () => void } : {}\n',
+        'door/index.ts': `import type { ExtraKey } from './extra.ts'\n${miniDoor.replace('& CallsKey<S>', '& CallsKey<S> & ExtraKey<S>')}`,
+      },
+      'sneaky',
+    ],
   ]
 
   for (const [label, files, expectedKey] of cases) {
@@ -275,6 +306,14 @@ test('adding a key to Typed via inline, helper, utility, mapped, string-literal,
       `${label}: ${problems.join('; ') || 'no problems'}`,
     )
   }
+
+  // Aliased Refused<...> and aliased undefined on Typed must NOT be reported as accepted forms
+  const aliasedNonForms = checkTree({
+    'door/index.ts': miniDoor
+      .replace('type CallsKey<S>', "type SetupRefused = Refused<'no setup'>\ntype Absent = undefined\ntype CallsKey<S>")
+      .replace("readonly setup?: Refused<'no setup'>", 'readonly setup?: SetupRefused\n  readonly nope?: Absent'),
+  })
+  deepStrictEqual(aliasedNonForms, [])
 })
 
 test('doorForms fails loudly when the probe fails to type-check (e.g. unexported Typed or extra required type param)', () => {
@@ -463,6 +502,23 @@ export const run = async () => {}
     methodProblems.join('; '),
   )
 
+  // Empty function declaration passed by reference (`function emptyRun() {}`) does not satisfy the ledger
+  const emptyFnDecl = `
+function emptyRun() {}
+export const s = state()({
+  on: { GO: () => {} },
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+  run: emptyRun,
+  answers: { A: (_a, { forward }) => forward('peer') },
+})
+export const run = async () => {}
+`
+  const emptyFnDeclProblems = checkTree({ 'exemplars/one.ts': emptyFnDecl })
+  ok(
+    emptyFnDeclProblems.some((p) => p.includes("form 'run': no wired exemplar declares it")),
+    emptyFnDeclProblems.join('; '),
+  )
+
   // Non-empty method, non-empty shorthand binding, and side-effecting `() => void fn()` DO satisfy the ledger
   const nonEmptyVariants = `
 const on = { GO: () => {} }
@@ -597,6 +653,35 @@ export const run = async () => {}
     blockDecoyProblems.some((p) => p.includes("form 'forward': no wired exemplar declares it")),
     blockDecoyProblems.join('; '),
   )
+
+  // Local const/function references for individual answers entries and prepare handlers count
+  const localAnswerRef = `
+const handleA = (_a: unknown, { forward }: { forward: (t: string) => unknown }) => forward('peer')
+export const s = state()({
+  on: { GO: () => {} },
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+  run: (r) => r({ work: () => 1 }),
+  answers: { A: handleA },
+})
+export const run = async () => {}
+`
+  deepStrictEqual(checkTree({ 'exemplars/one.ts': localAnswerRef }), [])
+
+  const localPrepareFnDecl = `
+function prepareA(_a: unknown, { forward }: { forward: (t: string) => unknown }) {
+  return forward('peer')
+}
+export const s = state()({
+  on: { GO: () => {} },
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+  run: (r) => r({ work: () => 1 }),
+  answers: (answer) => ({
+    A: answer({ prepare: prepareA, work: () => 1 }),
+  }),
+})
+export const run = async () => {}
+`
+  deepStrictEqual(checkTree({ 'exemplars/one.ts': localPrepareFnDecl }), [])
 })
 
 test('forbidden grid cell, undefined cell, shared cell without differs, duplicate meanings, and graph/tables.ts drift fail', () => {
