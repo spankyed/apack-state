@@ -1708,6 +1708,25 @@ export const data: readonly Case[] = [
         'spoofed progress updates invoke no progress handler',
       )
 
+      // Also verify progress refuses Array subclasses and arrays with non-plain extra own properties (kills dropping freeze(input.updates, 'progress'))
+      class SubArr extends Array {}
+      const subArr = new SubArr(1)
+      const subArrOut = b.step({ kind: 'progress', work: callWork, updates: subArr as never })
+      equal(of(subArrOut, 'defect').length, 1, 'progress Array subclass produces one defect')
+      ok(
+        only(subArrOut, 'defect').message.includes('at progress') &&
+          only(subArrOut, 'defect').message.includes('SubArr'),
+        `progress Array subclass refusal names path and kind: ${only(subArrOut, 'defect').message}`,
+      )
+      const extraPropArr = Object.assign([1], { bad: new Map() })
+      const extraPropOut = b.step({ kind: 'progress', work: callWork, updates: extraPropArr as never })
+      equal(of(extraPropOut, 'defect').length, 1, 'progress array with non-plain extra property produces one defect')
+      ok(
+        only(extraPropOut, 'defect').message.includes('at progress.bad') &&
+          only(extraPropOut, 'defect').message.includes('Map'),
+        `progress extra-property refusal names path and kind: ${only(extraPropOut, 'defect').message}`,
+      )
+
       // Also verify answer progress forwarding refuses .entries spoof
       const ansState = define({
         data: {},
@@ -2150,6 +2169,70 @@ export const data: readonly Case[] = [
         const crOut = cb.event('rp/kid', 'SEND_UP')
         equal(of(crOut, 'defect'), [], 'child report() with 2nd-read throwing Proxy delivers without throwing')
         equal(cb.read('rp')?.data['heard'], 1, 'starter internal handler received child report cleanly')
+      }
+
+      // 17. R4-1: reconcile -> same(want.args, live.held) with late-throwing Proxy emits a defect instead of throwing raw out of step
+      {
+        const lateGetProxy = new Proxy(
+          { q: 1 },
+          {
+            get(t, k, r) {
+              if (k === 'q') throw new Error('event-originated proxy threw in same()')
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+        const recState = define({
+          data: { filter: null as unknown },
+          on: {
+            SET: (e) => ({ data: { filter: (e as unknown as { filter: unknown }).filter } }),
+          },
+          loads: {
+            q: {
+              from: ['filter'],
+              args: (d) => d['filter'],
+              work: () => 1,
+              done: () => {},
+            },
+          },
+        })
+        const rb = bench(kernel)
+        rb.start('rs', recState)
+        const firstOut = rb.step({ kind: 'event', to: 'rs', event: { type: 'SET', filter: lateGetProxy } as never })
+        equal(of(firstOut, 'defect'), [], 'initial event with late-get Proxy enters cleanly')
+        const secondOut = rb.step({ kind: 'event', to: 'rs', event: { type: 'SET', filter: { q: 2 } } as never })
+        equal(of(secondOut, 'defect').length, 1, 'reconcile same() throw emits one defect instead of throwing raw')
+        ok(
+          only(secondOut, 'defect').message.includes('comparing what loads q asks for threw') &&
+            only(secondOut, 'defect').message.includes('event-originated proxy threw in same()'),
+          `reconcile same() defect wording: ${only(secondOut, 'defect').message}`,
+        )
+        equal(of(secondOut, 'launch').length, 1, 'reconcile replaces live load with new clean args after defect')
+
+        // Also starts child whose live.held throws on 5th getPrototypeOf when reconciled on a second event
+        const p2Def = define({
+          data: { step: 0 },
+          on: { NEXT: (_e, { data }) => ({ data: { step: Number(data['step']) + 1 } }) },
+          starts: {
+            kid: {
+              from: ['step'],
+              state: childDef,
+              args: (d) =>
+                d['step'] === 1 ? (makeProtoThrowAt({ x: 7 }, 5) as never) : d['step'] === 2 ? { x: 8 } : undefined,
+            },
+          },
+        })
+        const sb = bench(kernel)
+        sb.start('sp', p2Def)
+        equal(of(sb.event('sp', 'NEXT'), 'defect'), [], 'first NEXT starts child with 5th-call proto Proxy')
+        equal(sb.read('sp/kid')?.data['x'], 7, 'child starts with x: 7')
+        const nextOut = sb.event('sp', 'NEXT')
+        equal(of(nextOut, 'defect').length, 1, 'second NEXT catches same() proto throw as a defect')
+        ok(
+          only(nextOut, 'defect').message.includes('comparing what starts kid asks for threw'),
+          `starts reconcile defect wording: ${only(nextOut, 'defect').message}`,
+        )
+        equal(sb.read('sp/kid')?.data['x'], 8, 'child restarts cleanly with new x: 8')
       }
     },
   },

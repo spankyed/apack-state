@@ -2914,7 +2914,25 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
     }
     for (const live of d.live) {
       const want = d.wanted.find((item) => item.key === live.key)
-      if (phase === 'again' ? want === undefined || same(want.args, live.held) : want !== undefined) continue
+      if (phase === 'again') {
+        if (want === undefined) continue
+        let unchanged = false
+        try {
+          unchanged = same(want.args, live.held)
+        } catch (error) {
+          defect(
+            w,
+            `${declarationOf(w, d).where}: comparing what ${d.kind} ${d.name} asks for threw: ${textOf(error)}`,
+            {
+              ref: d.ref,
+              inStep: true,
+            },
+          )
+        }
+        if (unchanged) continue
+      } else if (want !== undefined) {
+        continue
+      }
       if (phase === 'again' && circling(w, d, live)) {
         refuseCircle(w, d, live, must(want).args)
         continue
@@ -3232,8 +3250,7 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   if (wrong !== undefined) return failed(wrong)
   if (ok === true) {
     try {
-      const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, 'value') : undefined
-      if (held !== undefined && !('value' in held)) return failed('it ended with a getter on value')
+      const held = Object.getOwnPropertyDescriptor(outcome as object, 'value')
       return { outcome: { ok: true, value: held === undefined ? undefined : held.value } }
     } catch (error) {
       return failed(textOf(error))
@@ -3246,11 +3263,8 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
     for (const key of Object.keys(failure)) {
       const held = Object.getOwnPropertyDescriptor(failure, key)
       if (held === undefined) continue
-      if (!('value' in held)) return failed('it failed, and does not say how')
       Object.defineProperty(fields, key, { value: held.value, enumerable: true, writable: true, configurable: true })
     }
-    if (!Object.hasOwn(fields, 'kind') || !Object.hasOwn(fields, 'message'))
-      return failed('it failed, and does not say how')
     if (!text(fields['kind']) || !text(fields['message'])) return failed('it failed, and does not say how')
     return { outcome: { ok: false, failure: Object.freeze(fields) as unknown as WorkFailure } }
   } catch {
