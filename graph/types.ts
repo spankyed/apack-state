@@ -696,7 +696,27 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
       ts.isInterfaceDeclaration(decl.parent) &&
       decl.parent.name.text === 'DefinedNet',
     )
+  /** Unwraps alias symbols, stopping at an `export default <expr>` assignment before losing `<expr>`. */
+  const resolvePeerDecl = (symbol: TS.Symbol | undefined): TS.Declaration | undefined => {
+    let cur = symbol
+    const visited = new Set<TS.Symbol>()
+    while (cur && cur.flags & ts.SymbolFlags.Alias) {
+      if (visited.has(cur)) return undefined
+      visited.add(cur)
+      const direct = cur.valueDeclaration ?? cur.declarations?.[0]
+      if (direct && ts.isExportAssignment(direct)) return direct
+      const next = checker.getImmediateAliasedSymbol(cur)
+      if (!next) {
+        cur = checker.getAliasedSymbol(cur)
+        break
+      }
+      cur = next
+    }
+    return cur?.valueDeclaration ?? cur?.declarations?.[0]
+  }
   const fromBinding = (decl: TS.BindingElement): TS.Type | undefined => {
+    if (seen.has(decl)) return undefined
+    seen.add(decl)
     if (!ts.isObjectBindingPattern(decl.parent)) return undefined
     const key = decl.propertyName
       ? ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName)
@@ -706,13 +726,14 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
         ? decl.name.text
         : undefined
     if (!key) return undefined
-    const prop = checker.getTypeAtLocation(decl.parent).getProperty(key)
-    const propDecl = prop?.valueDeclaration ?? prop?.declarations?.[0]
+    const propDecl = resolvePeerDecl(checker.getTypeAtLocation(decl.parent).getProperty(key))
     if (isNetBuilderProp(propDecl)) return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent), library)
     if (!propDecl) return undefined
+    if (ts.isBindingElement(propDecl)) return fromBinding(propDecl)
     if (ts.isPropertyAssignment(propDecl)) return findNet(propDecl.initializer)
     if (ts.isShorthandPropertyAssignment(propDecl)) return findNet(propDecl.name)
     if (ts.isVariableDeclaration(propDecl) && propDecl.initializer) return findNet(propDecl.initializer)
+    if (ts.isExportAssignment(propDecl)) return findNet(propDecl.expression)
     return undefined
   }
   // Walk back through calls and const aliases to find `DefinedNet<N>` (`.state` / `.define`).
@@ -723,8 +744,7 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
     seen.add(cur)
     if (ts.isCallExpression(cur)) return findNet(cur.expression)
     if (ts.isPropertyAccessExpression(cur)) {
-      const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
-      const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+      const decl = resolvePeerDecl(checker.getSymbolAtLocation(cur))
       if (isNetBuilderProp(decl)) {
         const fromNet = definedNetTypeOf(env, checker.getTypeAtLocation(cur.expression), library)
         if (fromNet) return fromNet
@@ -734,12 +754,14 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
       if (ts.isVariableDeclaration(decl) && decl.initializer) return findNet(decl.initializer)
       if (ts.isPropertyAssignment(decl)) return findNet(decl.initializer)
       if (ts.isShorthandPropertyAssignment(decl)) return findNet(decl.name)
+      if (ts.isExportAssignment(decl)) return findNet(decl.expression)
       return undefined
     }
     if (!ts.isIdentifier(cur)) return undefined
-    const decl = resolveAlias(env, symbolOfExpr(env, cur))?.valueDeclaration
+    const decl = resolvePeerDecl(symbolOfExpr(env, cur))
     if (!decl) return undefined
     if (ts.isBindingElement(decl)) return fromBinding(decl)
+    if (ts.isExportAssignment(decl)) return findNet(decl.expression)
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) return undefined
     return findNet(decl.initializer)
   }

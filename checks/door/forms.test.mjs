@@ -1666,6 +1666,60 @@ for (const [name, kernel] of kernels) {
       equal(events, ['aborted', 'cleanup'])
       equal(defects, [])
     }
+
+    // 4. short hold whose acquire starts after the host signal already aborted sees signal.aborted === true immediately
+    {
+      const queued = []
+      const calls = (_what, _id, job, landed) => {
+        queued.push(() => {
+          let gave
+          try {
+            gave = job()
+          } catch (error) {
+            landed({ ok: false, error })
+            return
+          }
+          void Promise.resolve(gave).then(
+            (value) => landed({ ok: true, value }),
+            (error) => landed({ ok: false, error }),
+          )
+        })
+      }
+      const { sys, defects } = make(t, kernel, { calls })
+      let seenAbortedOnEntry
+      let cleaned = 0
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                late: hold((_d, { signal }) => {
+                  seenAbortedOnEntry = signal.aborted
+                  return () => {
+                    cleaned += 1
+                  }
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      // Leave before the queued acquire ever starts so hostSignal is already aborted on entry
+      sys.send(s, { type: 'LEAVE' })
+      while (queued.length > 0) {
+        const next = queued.shift()
+        next()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      await sys.settled()
+      equal(seenAbortedOnEntry, true, 'short hold receives an already-aborted signal when left before acquire starts')
+      equal(cleaned, 1, 'cleanup still runs when late acquire returns one')
+      equal(defects, [])
+    }
   })
 
   test(`${name}: a short hold that throws or returns a non-function is a defect`, async (t) => {
