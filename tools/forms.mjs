@@ -248,7 +248,6 @@ export function doorForms(root) {
   const file = path.join(root, 'door', 'index.ts')
   if (!fs.existsSync(file)) return { error: 'door/index.ts not found', keys: new Set(), calls: new Set() }
   const src = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
-  const localTypes = new Map()
   const exportsFound = new Set()
   let typedDecl
   let answerScopeDecl
@@ -256,11 +255,9 @@ export function doorForms(root) {
   for (const stmt of src.statements) {
     const exported = stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
     if (ts.isTypeAliasDeclaration(stmt)) {
-      localTypes.set(stmt.name.text, stmt.type)
       if (exported) exportsFound.add(stmt.name.text)
       if (stmt.name.text === 'Typed') typedDecl = stmt
     } else if (ts.isInterfaceDeclaration(stmt)) {
-      localTypes.set(stmt.name.text, stmt)
       if (exported) exportsFound.add(stmt.name.text)
       if (stmt.name.text === 'AnswerScope') answerScopeDecl = stmt
       if (stmt.name.text === 'Scope') scopeDecl = stmt
@@ -307,22 +304,37 @@ export function doorForms(root) {
   })
   const checker = program.getTypeChecker()
   const probeSource = program.getSourceFile(probeFile)
-  const probeModule = probeSource !== undefined ? checker.getSymbolAtLocation(probeSource) : undefined
+  if (probeSource === undefined) {
+    return { error: 'doorForms probe failed: could not load probe source', keys: new Set(), calls: new Set() }
+  }
+  const probeDiags = [...program.getSyntacticDiagnostics(probeSource), ...program.getSemanticDiagnostics(probeSource)]
+  if (probeDiags.length > 0) {
+    const detail = probeDiags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, ' ')).join('; ')
+    return { error: `doorForms probe failed: ${detail}`, keys: new Set(), calls: new Set() }
+  }
+
+  const probeModule = checker.getSymbolAtLocation(probeSource)
   const probeExports = probeModule !== undefined ? checker.getExportsOfModule(probeModule) : []
   const exportedType = (name) => {
     const sym = probeExports.find((s) => s.name === name)
     return sym !== undefined ? checker.getDeclaredTypeOfSymbol(sym) : undefined
   }
 
-  const fullTyped = exportedType('__FullTyped')
-  if (fullTyped !== undefined) {
-    for (const prop of fullTyped.getProperties()) {
+  const addCheckedKeys = (type) => {
+    if (type === undefined) return
+    if (type.isUnionOrIntersection()) {
+      for (const part of type.types) addCheckedKeys(part)
+    }
+    for (const prop of type.getProperties()) {
       if (STRUCTURAL_KEYS.has(prop.name)) continue
       const propType = checker.getTypeOfSymbol(prop)
       if (isNonFormCheckedType(propType)) continue
       keys.add(prop.name)
     }
   }
+
+  const fullTyped = exportedType('__FullTyped')
+  addCheckedKeys(fullTyped)
 
   const answerScopeType = exportedType('__AnswerScope')
   const baseScopeType = exportedType('__BaseScope')
@@ -336,7 +348,22 @@ export function doorForms(root) {
     }
   }
 
-  // 2. AST walk of Typed's conditional branches (catches conditional keys whose true branch does not fire on FullShape)
+  // 2. AST + type-checker walk of Typed's conditional branches in program's door/index.ts (catches conditional keys
+  //    whose true branch does not fire on FullShape, including Partial/Readonly/Record/mapped/generic/imported types)
+  const doorSource = program.getSourceFile(path.resolve(file))
+  const programLocalTypes = new Map()
+  let programTypedDecl
+  if (doorSource !== undefined) {
+    for (const stmt of doorSource.statements) {
+      if (ts.isTypeAliasDeclaration(stmt)) {
+        programLocalTypes.set(stmt.name.text, stmt.type)
+        if (stmt.name.text === 'Typed') programTypedDecl = stmt
+      } else if (ts.isInterfaceDeclaration(stmt)) {
+        programLocalTypes.set(stmt.name.text, stmt)
+      }
+    }
+  }
+
   const visited = new Set()
   const collectAst = (node) => {
     if (node === undefined) return
@@ -353,13 +380,23 @@ export function doorForms(root) {
       collectAst(node.falseType)
       return
     }
-    if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
-      const name = node.typeName.text
-      if (!visited.has(name) && localTypes.has(name)) {
-        visited.add(name)
-        collectAst(localTypes.get(name))
+    if (ts.isMappedTypeNode(node)) {
+      addCheckedKeys(checker.getTypeFromTypeNode(node))
+      return
+    }
+    if (ts.isTypeReferenceNode(node)) {
+      addCheckedKeys(checker.getTypeFromTypeNode(node))
+      if (ts.isIdentifier(node.typeName)) {
+        const name = node.typeName.text
+        if (!visited.has(name) && programLocalTypes.has(name)) {
+          visited.add(name)
+          collectAst(programLocalTypes.get(name))
+        }
       }
       return
+    }
+    if (ts.isInterfaceDeclaration(node)) {
+      addCheckedKeys(checker.getTypeAtLocation(node))
     }
     if (ts.isTypeLiteralNode(node) || ts.isInterfaceDeclaration(node)) {
       for (const member of node.members) {
@@ -372,7 +409,7 @@ export function doorForms(root) {
       }
     }
   }
-  collectAst(typedDecl.type)
+  collectAst(programTypedDecl?.type)
 
   return { keys, calls }
 }
@@ -526,25 +563,84 @@ const isPropKey = (node) =>
   (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isMethodDeclaration(node)) &&
   propNameOf(node.name) !== undefined
 
-/** True when a property initializer is a no-op stub: `undefined`, `{}`, `[]`, or a builder returning `{}`. */
-const isEmptyFormInitializer = (expr) => {
+/** Whether an expression is a pure `undefined` or `void <literal>` (never a side-effecting `void fn()`). */
+const isPureUndefinedExpr = (expr) => {
   const value = unwrapExpr(expr)
   if (value === undefined) return true
   if (ts.isIdentifier(value) && value.text === 'undefined') return true
+  if (ts.isVoidExpression(value)) {
+    const operand = unwrapExpr(value.expression)
+    if (operand === undefined) return true
+    if (
+      ts.isLiteralExpression(operand) ||
+      operand.kind === ts.SyntaxKind.NullKeyword ||
+      operand.kind === ts.SyntaxKind.TrueKeyword ||
+      operand.kind === ts.SyntaxKind.FalseKeyword ||
+      (ts.isIdentifier(operand) && operand.text === 'undefined')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** True when a returned expression is empty (`undefined`, `void <literal>`, `{}`, `[]`, or a local alias to one). */
+const isEmptyReturnValue = (expr, localValues, seen) => {
+  const value = unwrapExpr(expr)
+  if (value === undefined) return true
+  if (isPureUndefinedExpr(value)) return true
+  if (ts.isObjectLiteralExpression(value) && value.properties.length === 0) return true
+  if (ts.isArrayLiteralExpression(value) && value.elements.length === 0) return true
+  if (ts.isIdentifier(value) && !seen.has(value.text) && localValues.has(value.text)) {
+    const target = localValues.get(value.text)
+    if (target !== null) {
+      seen.add(value.text)
+      return isEmptyReturnValue(target, localValues, seen)
+    }
+  }
+  return false
+}
+
+/** True when a function/method body does nothing: `() => undefined`, `() => void 0`, `() => ({})`, `{}`, `{ return {} }`. */
+const isEmptyFunctionBody = (body, localValues, seen) => {
+  if (body === undefined) return true
+  if (!ts.isBlock(body)) return isEmptyReturnValue(body, localValues, seen)
+  if (body.statements.length === 0) return true
+  if (body.statements.length === 1 && ts.isReturnStatement(body.statements[0])) {
+    const ret = body.statements[0].expression
+    return ret === undefined || isEmptyReturnValue(ret, localValues, seen)
+  }
+  return false
+}
+
+/** True when a property initializer is a no-op stub: `undefined`, `void <lit>`, `{}`, `[]`, empty function/method, or alias. */
+const isEmptyFormInitializer = (expr, localValues = new Map(), seen = new Set()) => {
+  const value = unwrapExpr(expr)
+  if (value === undefined) return true
+  if (isPureUndefinedExpr(value)) return true
   if (ts.isObjectLiteralExpression(value) && value.properties.length === 0) return true
   if (ts.isArrayLiteralExpression(value) && value.elements.length === 0) return true
   if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) {
-    const body = value.body
-    if (!ts.isBlock(body)) {
-      const ret = unwrapExpr(body)
-      return ret !== undefined && ts.isObjectLiteralExpression(ret) && ret.properties.length === 0
-    }
-    if (body.statements.length === 0) return true
-    if (body.statements.length === 1 && ts.isReturnStatement(body.statements[0])) {
-      const ret = unwrapExpr(body.statements[0].expression)
-      return ret === undefined || (ts.isObjectLiteralExpression(ret) && ret.properties.length === 0)
+    return isEmptyFunctionBody(value.body, localValues, seen)
+  }
+  if (ts.isIdentifier(value) && !seen.has(value.text) && localValues.has(value.text)) {
+    const target = localValues.get(value.text)
+    if (target !== null) {
+      seen.add(value.text)
+      return isEmptyFormInitializer(target, localValues, seen)
     }
   }
+  return false
+}
+
+const isEmptyFormMember = (prop, localValues) => {
+  if (ts.isMethodDeclaration(prop)) return isEmptyFunctionBody(prop.body, localValues, new Set())
+  if (ts.isShorthandPropertyAssignment(prop)) {
+    const target = localValues.get(prop.name.text)
+    if (target === undefined || target === null) return false
+    return isEmptyFormInitializer(target, localValues, new Set([prop.name.text]))
+  }
+  if (ts.isPropertyAssignment(prop)) return isEmptyFormInitializer(prop.initializer, localValues, new Set())
   return false
 }
 
@@ -565,70 +661,116 @@ const boundNamesOf = (name) => {
 const scanScopedCallsInFunction = (fn, callForms, at, hits) => {
   const scopeParam = fn.parameters[1]
   if (scopeParam === undefined) return
-  let scopeVar
-  const directBindings = new Map() // local identifier -> callForm name
+  const initialScopeVars = new Set()
+  const initialDirect = new Map() // local identifier -> callForm name
   if (ts.isIdentifier(scopeParam.name)) {
-    scopeVar = scopeParam.name.text
+    initialScopeVars.add(scopeParam.name.text)
   } else if (ts.isObjectBindingPattern(scopeParam.name)) {
     for (const el of scopeParam.name.elements) {
       if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue
       const prop = el.propertyName !== undefined ? propNameOf(el.propertyName) : el.name.text
       if (prop !== undefined && callForms.has(prop)) {
-        directBindings.set(el.name.text, prop)
+        initialDirect.set(el.name.text, prop)
       }
     }
   }
-  if (scopeVar === undefined && directBindings.size === 0) return
+  if (initialScopeVars.size === 0 && initialDirect.size === 0) return
 
-  const walk = (node, shadowed) => {
+  const shadowNames = (names, scopeVars, direct) => {
+    for (const b of names) {
+      scopeVars.delete(b)
+      direct.delete(b)
+    }
+  }
+
+  const walk = (node, scopeVars, direct) => {
     if (node === undefined) return
     if (ts.isFunctionLike(node) && node !== fn) {
-      const inner = new Set(shadowed)
-      if (node.name !== undefined && ts.isIdentifier(node.name)) inner.add(node.name.text)
-      for (const p of node.parameters) for (const b of boundNamesOf(p.name)) inner.add(b)
-      walk(node.body, inner)
+      const innerScopeVars = new Set(scopeVars)
+      const innerDirect = new Map(direct)
+      if (node.name !== undefined && ts.isIdentifier(node.name)) {
+        innerScopeVars.delete(node.name.text)
+        innerDirect.delete(node.name.text)
+      }
+      for (const p of node.parameters) shadowNames(boundNamesOf(p.name), innerScopeVars, innerDirect)
+      walk(node.body, innerScopeVars, innerDirect)
       return
     }
     if (ts.isBlock(node)) {
-      const inner = new Set(shadowed)
+      const innerScopeVars = new Set(scopeVars)
+      const innerDirect = new Map(direct)
       for (const stmt of node.statements) {
         if (ts.isVariableStatement(stmt)) {
           for (const d of stmt.declarationList.declarations) {
-            walk(d.initializer, inner)
-            for (const b of boundNamesOf(d.name)) inner.add(b)
+            walk(d.initializer, innerScopeVars, innerDirect)
+            const init = unwrapExpr(d.initializer)
+            if (init !== undefined && ts.isIdentifier(init) && innerScopeVars.has(init.text)) {
+              if (ts.isIdentifier(d.name)) {
+                innerDirect.delete(d.name.text)
+                innerScopeVars.add(d.name.text)
+              } else if (ts.isObjectBindingPattern(d.name)) {
+                shadowNames(boundNamesOf(d.name), innerScopeVars, innerDirect)
+                for (const el of d.name.elements) {
+                  if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue
+                  const prop = el.propertyName !== undefined ? propNameOf(el.propertyName) : el.name.text
+                  if (prop !== undefined && callForms.has(prop)) innerDirect.set(el.name.text, prop)
+                }
+              } else {
+                shadowNames(boundNamesOf(d.name), innerScopeVars, innerDirect)
+              }
+            } else if (
+              init !== undefined &&
+              ts.isPropertyAccessExpression(init) &&
+              ts.isIdentifier(unwrapExpr(init.expression)) &&
+              innerScopeVars.has(unwrapExpr(init.expression).text) &&
+              callForms.has(init.name.text) &&
+              ts.isIdentifier(d.name)
+            ) {
+              innerScopeVars.delete(d.name.text)
+              innerDirect.set(d.name.text, init.name.text)
+            } else if (
+              init !== undefined &&
+              ts.isIdentifier(init) &&
+              innerDirect.has(init.text) &&
+              ts.isIdentifier(d.name)
+            ) {
+              innerScopeVars.delete(d.name.text)
+              innerDirect.set(d.name.text, innerDirect.get(init.text))
+            } else {
+              shadowNames(boundNamesOf(d.name), innerScopeVars, innerDirect)
+            }
           }
           continue
         }
         if (ts.isFunctionDeclaration(stmt) && stmt.name !== undefined) {
-          inner.add(stmt.name.text)
+          innerScopeVars.delete(stmt.name.text)
+          innerDirect.delete(stmt.name.text)
         }
-        walk(stmt, inner)
+        walk(stmt, innerScopeVars, innerDirect)
       }
       return
     }
     if (ts.isCallExpression(node)) {
       const callee = unwrapExpr(node.expression)
       if (callee !== undefined) {
-        if (ts.isIdentifier(callee) && !shadowed.has(callee.text) && directBindings.has(callee.text)) {
-          hits[directBindings.get(callee.text)].push(`${at(node)} (call)`)
+        if (ts.isIdentifier(callee) && direct.has(callee.text)) {
+          hits[direct.get(callee.text)].push(`${at(node)} (call)`)
         } else if (
-          scopeVar !== undefined &&
-          !shadowed.has(scopeVar) &&
           ts.isPropertyAccessExpression(callee) &&
           ts.isIdentifier(unwrapExpr(callee.expression)) &&
-          unwrapExpr(callee.expression).text === scopeVar &&
+          scopeVars.has(unwrapExpr(callee.expression).text) &&
           callForms.has(callee.name.text)
         ) {
           hits[callee.name.text].push(`${at(node)} (call)`)
         }
       }
     }
-    ts.forEachChild(node, (child) => walk(child, shadowed))
+    ts.forEachChild(node, (child) => walk(child, scopeVars, direct))
   }
-  walk(fn.body, new Set())
+  walk(fn.body, initialScopeVars, initialDirect)
 }
 
-const scanAnswersForScopeCalls = (answersProp, callForms, at, hits) => {
+const scanAnswersForScopeCalls = (answersProp, callForms, at, hits, localValues) => {
   const inspectAnswerEntry = (expr) => {
     const entry = unwrapExpr(expr)
     if (entry === undefined) return
@@ -663,36 +805,79 @@ const scanAnswersForScopeCalls = (answersProp, callForms, at, hits) => {
     }
   }
 
-  const init = ts.isPropertyAssignment(answersProp) ? unwrapExpr(answersProp.initializer) : undefined
+  const inspectReturns = (body, ownerFn) => {
+    if (body === undefined) return
+    if (!ts.isBlock(body)) {
+      inspectAnswersTable(unwrapExpr(body))
+      return
+    }
+    const walkReturns = (node) => {
+      if (ts.isFunctionLike(node) && node !== ownerFn) return
+      if (ts.isReturnStatement(node) && node.expression !== undefined) {
+        inspectAnswersTable(unwrapExpr(node.expression))
+      }
+      ts.forEachChild(node, walkReturns)
+    }
+    walkReturns(body)
+  }
+
+  if (ts.isMethodDeclaration(answersProp)) {
+    inspectReturns(answersProp.body, answersProp)
+    return
+  }
+
+  let init = ts.isPropertyAssignment(answersProp)
+    ? unwrapExpr(answersProp.initializer)
+    : ts.isShorthandPropertyAssignment(answersProp)
+      ? (localValues.get(answersProp.name.text) ?? undefined)
+      : undefined
+  if (init !== undefined && ts.isIdentifier(init) && localValues.has(init.text)) {
+    const resolved = localValues.get(init.text)
+    if (resolved !== null) init = unwrapExpr(resolved)
+  }
   if (init === undefined) return
   if (ts.isObjectLiteralExpression(init)) {
     inspectAnswersTable(init)
     return
   }
   if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-    const body = init.body
-    if (!ts.isBlock(body)) {
-      inspectAnswersTable(unwrapExpr(body))
-    } else {
-      const walkReturns = (node) => {
-        if (ts.isFunctionLike(node) && node !== init) return
-        if (ts.isReturnStatement(node) && node.expression !== undefined) {
-          inspectAnswersTable(unwrapExpr(node.expression))
-        }
-        ts.forEachChild(node, walkReturns)
-      }
-      walkReturns(body)
-    }
+    inspectReturns(init.body, init)
   }
+}
+
+/** Collects uniquely-declared, never-reassigned local variable initializers in a source file. */
+const collectLocalValues = (src) => {
+  const localValues = new Map() // name -> ts.Expression | null (ambiguous or mutated)
+  const markAmbiguous = (name) => localValues.set(name, null)
+  const recordDecl = (name, init) => {
+    if (localValues.has(name) || init === undefined) markAmbiguous(name)
+    else localValues.set(name, init)
+  }
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      recordDecl(node.name.text, node.initializer)
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      let lhs = unwrapExpr(node.left)
+      while (lhs !== undefined && (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs))) {
+        lhs = unwrapExpr(lhs.expression)
+      }
+      if (lhs !== undefined && ts.isIdentifier(lhs)) markAmbiguous(lhs.text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(src)
+  return localValues
 }
 
 /**
  * Counts non-empty declarations of each form across all wired exemplar files by syntax tree:
- * - key forms are counted only as non-empty keys (not `undefined`, `{}`, `[]`, or `() => ({})`) of a state definition
- *   object literal passed to a state builder (`state()({...})`, `net.state()({...})`, `net.define(...)()({...})`, or a
- *   local const holding such a builder) or nested inside its `states: { ... }` table;
+ * - key forms are counted only as non-empty keys (not `undefined`, `void <lit>`, `{}`, `[]`, empty methods/builders, or
+ *   local aliases to them) of a state definition object literal passed to a state builder (`state()({...})`,
+ *   `net.state()({...})`, `net.define(...)()({...})`, or a local const holding such a builder) or nested inside its
+ *   `states: { ... }` table;
  * - call forms (such as `forward`) are counted only when invoked through an `answers` handler or `prepare` function's
- *   second (scope) parameter, ignoring shadowed bindings and unrelated decoy objects.
+ *   second (scope) parameter (including block-level destructuring or aliasing from it), ignoring shadowed bindings and
+ *   unrelated decoy objects.
  */
 export function exemplarDeclarations(root, forms = FORMS) {
   const wired = wiredExemplars(root)
@@ -714,6 +899,7 @@ export function exemplarDeclarations(root, forms = FORMS) {
     if (!fs.existsSync(full)) continue
     const src = ts.createSourceFile(file, fs.readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true)
     const at = (node) => `${file}:${src.getLineAndCharacterOfPosition(node.getStart(src)).line + 1}`
+    const localValues = collectLocalValues(src)
 
     // Collect local const bindings initialized to a state builder (e.g. `const define = state<Shape>()`)
     const localBuilders = new Set()
@@ -731,7 +917,7 @@ export function exemplarDeclarations(root, forms = FORMS) {
         const name = propNameOf(prop.name)
         if (name === undefined) continue
         if (keyForms.has(name)) {
-          if (!ts.isPropertyAssignment(prop) || !isEmptyFormInitializer(prop.initializer)) {
+          if (!isEmptyFormMember(prop, localValues)) {
             hits[name].push(at(prop))
           }
         }
@@ -746,7 +932,7 @@ export function exemplarDeclarations(root, forms = FORMS) {
             }
           }
         }
-        if (name === 'answers') scanAnswersForScopeCalls(prop, callForms, at, hits)
+        if (name === 'answers') scanAnswersForScopeCalls(prop, callForms, at, hits, localValues)
       }
     }
 

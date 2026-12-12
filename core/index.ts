@@ -460,6 +460,11 @@ interface Working {
   setupMoving: SetupMove[] | undefined
   /** The reads handlers asked to launch again, until the step has handled everything. */
   readonly reloads: Reload[]
+  /**
+   * Declarations whose reload in `again` left an unbegun key without ending anything live, carried into `w.s.dirty`
+   * when this step finishes reconciling so the next step begins them in O(1)/O(log K) without scanning all keys.
+   */
+  deferredDirty: PMap<Todo> | undefined
   /** The last identifier made before this step: what is newer was begun in it, and a reload leaves it be. */
   readonly since: number
   /** The system as the step began: what a circle the step makes changed is told against it. */
@@ -2716,11 +2721,15 @@ const setDecl = (w: Working, place: number, patch: Partial<Decl>): Decl => {
   return next
 }
 
+const addTodo = (dirty: PMap<Todo>, place: number, key?: string): PMap<Todo> => {
+  const so = get(dirty, place)
+  if (so === true) return dirty
+  return put(dirty, place, key === undefined ? true : put(so ?? empty<true>(), keyOf(key), true))
+}
+
 /** All of a declaration is to be brought to what it asks for, or what it has under one key. */
 const todo = (w: Working, place: number, key?: string): void => {
-  const so = get(w.s.dirty, place)
-  if (so === true) return
-  w.s.dirty = put(w.s.dirty, place, key === undefined ? true : put(so ?? empty<true>(), keyOf(key), true))
+  w.s.dirty = addTodo(w.s.dirty, place, key)
 }
 
 /**
@@ -2999,6 +3008,7 @@ const hasUnbegun = (d: Decl): boolean =>
  */
 const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
   let did = false
+  if (phase === 'begin') w.deferredDirty = undefined
   if (phase === 'again') {
     // Each read is asked again once for what was asked of it, however many handlers asked
     const asked = new Map<number, Set<string>>()
@@ -3015,6 +3025,7 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
       const d = key === undefined ? evaluate(w, found, true, threw) : askAgain(w, found, key, threw)
       // One that could not be asked goes on as it was, which is not launched again
       if (!went) continue
+      let endedAny = false
       for (const id of key === undefined ? ascending(d.live) : [get(d.keys, keyOf(key))]) {
         // What this step launched, and what waits for a slot, has not begun to run, so it reads what a reload would
         if (id === undefined || id > w.since) continue
@@ -3022,10 +3033,19 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
         if (waitsForSlot(w, d, live)) continue
         w.again.add(againOf(place, live.key))
         end(w, d, live)
+        endedAny = true
         did = true
       }
       if (key !== undefined) todo(w, place, key)
-      else if (hasUnbegun(d)) todo(w, place)
+      if (!endedAny) {
+        if (key !== undefined) {
+          const k = keyOf(key)
+          if (get(d.wanted, k) !== undefined && get(d.keys, k) === undefined)
+            w.deferredDirty = addTodo(w.deferredDirty ?? empty(), place, key)
+        } else if (hasUnbegun(d)) {
+          w.deferredDirty = addTodo(w.deferredDirty ?? empty(), place)
+        }
+      }
     }
   }
   // By place, since beginning a state adds what it declares after all there is, and it is asked in this same pass
@@ -3569,6 +3589,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     setupMoves: 0,
     setupMoving: undefined,
     reloads: [...cfg.reloads],
+    deferredDirty: undefined,
     since: cfg.ids,
     begun: cfg,
     finished: [],
@@ -3676,13 +3697,7 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     if (w.halted || w.refusing || w.handled.length === 0) break
     if (reconcile(w, 'begin') || reconcile(w, 'again') || reconcile(w, 'end')) continue
     // Every declaration that was looked at is as its data asks, unless a reload in `again` left an unbegun key
-    let left: typeof w.s.dirty = empty()
-    each(w.s.dirty, (which, place) => {
-      const id = Number(place)
-      const d = get(w.s.decls, id)
-      if (d !== undefined && hasUnbegun(d)) left = put(left, id, which)
-    })
-    w.s.dirty = left
+    w.s.dirty = w.deferredDirty ?? empty()
     break
   }
   // What a halted step did not get to reload is kept for the step after it
