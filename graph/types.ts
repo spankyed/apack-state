@@ -684,6 +684,12 @@ const peersFromNetType = (env: GraphEnv, netType: TS.Type | undefined): Readonly
  * it is optional, which the options list, each as `true`, as their type requires. A name a handler tells or asks by
  * is a peer's where it is one of these, and a state of its own system's where it is not. None where the definition is
  * made by `state`.
+ *
+ * Reads `N` from the library net-builder interface reference on the definer's static type and rejects direct inline
+ * call chains whose builder callee is an overloaded intersection (such as `Object.assign({}, net, { state }).state()`).
+ * As with `graph/declared.ts`, a value whose static type already erased an unsound `Object.assign` overwrite into a
+ * single-signature `NetDefiner<N>` (for instance after storing or returning the result of that call) is read by its
+ * declared static type.
  */
 export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): ReadonlySet<string> => {
   const { ts, checker } = env
@@ -702,33 +708,17 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
       net: type.getCallSignatures().length === 1 ? checker.getTypeArguments(refs[0]!)[0] : undefined,
     }
   }
-  const overwrittenCall = (expr: TS.Node | undefined, seen = new Set<TS.Node>()): boolean => {
-    const cur = unwrap(expr)
-    if (!cur || seen.has(cur)) return false
-    seen.add(cur)
-    if (ts.isCallExpression(cur)) {
-      const callee = unwrap(cur.expression)
-      if (!callee) return false
-      const step = checkStep(callee)
-      if (step.tagged && !step.net) return true
-      return overwrittenCall(callee, seen)
-    }
-    if (ts.isIdentifier(cur) || (ts.isPropertyAccessExpression(cur) && isNamespaceImportExpr(env, cur.expression))) {
-      const sym = resolveImmutableAlias(
-        env,
-        ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur),
-      )
-      const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
-      if (decl && ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
-        return overwrittenCall(decl.initializer, seen)
-      }
-    }
-    return false
-  }
   const definer = unwrap(node.expression)
   if (!definer) return new Set()
   const netType = checkStep(definer).net
-  if (!netType || overwrittenCall(definer)) return new Set()
+  if (!netType) return new Set()
+  let cur: TS.Node | undefined = definer
+  while (cur && ts.isCallExpression(cur)) {
+    cur = unwrap(cur.expression)
+    if (!cur) break
+    const step = checkStep(cur)
+    if (step.tagged && !step.net) return new Set()
+  }
   return peersFromNetType(env, netType)
 }
 
