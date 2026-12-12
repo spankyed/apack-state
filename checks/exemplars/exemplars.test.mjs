@@ -404,6 +404,32 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'Error reads name before cause matching host/index.ts read order',
+      () => {
+        let currentName = 'before-cause'
+        const err = new Error('msg')
+        Object.defineProperty(err, 'name', {
+          get() {
+            return currentName
+          },
+          configurable: true,
+        })
+        Object.defineProperty(err, 'cause', {
+          get() {
+            currentName = 'after-cause'
+            return 'c'
+          },
+          configurable: true,
+        })
+        throw err
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(f.error.name, 'before-cause')
+        equal(f.error.cause, 'c')
+      },
+    ],
+    [
       'Error with stateful TOCTOU getter on message flipping on fourth read never leaks a Map into the kernel',
       () => {
         let reads = 0

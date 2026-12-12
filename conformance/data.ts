@@ -1670,6 +1670,208 @@ export const data: readonly Case[] = [
       // 8. report on a root state (ignored trace line reads cached type without re-reading Proxy)
       const reportRootOut = b.event('s', 'DO_REPORT_ROOT')
       equal(of(reportRootOut, 'defect'), [], 'report with 2nd-read throwing Proxy on root state emits trace cleanly')
+
+      // 9. R1-2: progress Proxy spoofing .entries or a sparse hole to smuggle a Map is refused cleanly on both call and answer progress
+      const mapEntriesProxy = new Proxy([1], {
+        get(t, k, r) {
+          if (k === 'entries') {
+            return function* () {
+              yield [0, new Map([['a', 1]])]
+            }
+          }
+          return Reflect.get(t, k, r)
+        },
+      })
+      const sparseUpdates: unknown[] = []
+      sparseUpdates.length = 1
+      const mapHoleProxy = new Proxy(sparseUpdates, {
+        get(t, k, r) {
+          if (k === '0') return new Map([['b', 2]])
+          return Reflect.get(t, k, r)
+        },
+      })
+      for (const [label, spoof] of [
+        ['.entries spoof', mapEntriesProxy],
+        ['sparse hole spoof', mapHoleProxy],
+      ] as const) {
+        const spoofOut = b.step({ kind: 'progress', work: callWork, updates: spoof as never })
+        equal(of(spoofOut, 'defect').length, 1, `progress ${label} produces one defect`)
+        ok(
+          only(spoofOut, 'defect').message.includes('an input was not taken') &&
+            only(spoofOut, 'defect').message.includes('Map'),
+          `progress ${label} refuses Map naming input: ${only(spoofOut, 'defect').message}`,
+        )
+      }
+      equal(
+        seen.filter((s) => s.startsWith('prog:')),
+        [],
+        'spoofed progress updates invoke no progress handler',
+      )
+
+      // Also verify answer progress forwarding refuses .entries spoof
+      const ansState = define({
+        data: {},
+        answers: {
+          LONG: { work: () => 1 },
+        },
+      })
+      b.start('ans', ansState)
+      const ansWork = only(b.ask('ans', 'LONG', 'a-spoof'), 'launch').work
+      const ansSpoofOut = b.step({ kind: 'progress', work: ansWork, updates: mapEntriesProxy as never })
+      equal(of(ansSpoofOut, 'defect').length, 1, 'answer progress .entries spoof produces one defect')
+      equal(of(ansSpoofOut, 'progress'), [], 'answer progress .entries spoof forwards nothing')
+      b.stop('ans')
+
+      // 10. R1-3: starts child whose args Proxy throws on 5th getPrototypeOf matches core/reference parity without throwing
+      const childDef = define({
+        data: { x: 0 },
+      })
+      const makeProtoThrowAt = (target: object, atCall: number) => {
+        let calls = 0
+        return new Proxy(target, {
+          getPrototypeOf(t) {
+            calls += 1
+            if (calls >= atCall) throw new Error(`proto trap at call ${atCall}`)
+            return Reflect.getPrototypeOf(t)
+          },
+        })
+      }
+      const parentDef = define({
+        data: { go: false },
+        on: { GO: () => ({ data: { go: true } }) },
+        starts: {
+          kid: {
+            from: ['go'],
+            state: childDef,
+            args: (d) => (d['go'] ? (makeProtoThrowAt({ x: 7 }, 5) as never) : undefined),
+          },
+        },
+      })
+      b.start('parent', parentDef)
+      const childStartOut = b.event('parent', 'GO')
+      equal(of(childStartOut, 'defect'), [], 'starts child does not re-check table(give) outside try')
+      equal(b.read('parent/kid')?.data['x'], 7, 'starts child started cleanly on both kernels')
+      b.stop('parent')
+
+      // 11. R1-4: settled, acquired, and released with hostile failure Proxies (1st- and 2nd-read throwing message, or throwing descriptor) never throw out of step or leak work/holds
+      const makeLateMsgFailure = (throwAt: number) => {
+        let reads = 0
+        return new Proxy(
+          { kind: 'failed', message: 'boom' },
+          {
+            get(t, k, r) {
+              if (k === 'message') {
+                reads += 1
+                if (reads >= throwAt) throw new Error(`failure.message trap at ${throwAt}`)
+              }
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+      }
+      const makeLateDescFailure = () => {
+        let descReads = 0
+        return new Proxy(
+          { kind: 'failed', message: 'boom' },
+          {
+            getOwnPropertyDescriptor(t, k) {
+              if (k === 'message') {
+                descReads += 1
+                // Pass 1 + Pass 2 in freeze() read descriptor twice; 3rd is inside ended()
+                if (descReads >= 3) throw new Error('late failure descriptor trap')
+              }
+              return Reflect.getOwnPropertyDescriptor(t, k)
+            },
+          },
+        )
+      }
+
+      const workState = define({
+        data: {},
+        run: { work: () => 1 },
+        calls: { c: { kind: 'single', work: () => 1, done: () => {} } },
+        answers: { A: { work: () => 1 } },
+        holds: { h: { acquire: () => 1, release: () => {} } },
+        on: { C: (_e, { call }) => void call('c', 1) },
+      })
+      for (const [label, makeFail, expectWrong] of [
+        ['1st-read get(message)', () => makeLateMsgFailure(1), false],
+        ['2nd-read get(message)', () => makeLateMsgFailure(2), false],
+        ['late getOwnPropertyDescriptor(message)', () => makeLateDescFailure(), true],
+      ] as const) {
+        const wb = bench(kernel)
+        const wStart = wb.start('w', workState)
+        const runWork = only(wStart, 'launch').work
+        const holdAcquire = only(wStart, 'acquire').hold
+        const callW = only(wb.event('w', 'C'), 'launch').work
+        const askW = only(wb.ask('w', 'A', 'ask-id'), 'launch').work
+
+        // settled(run), settled(call), settled(answer)
+        for (const [wlabel, wid] of [
+          ['run', runWork],
+          ['call', callW],
+          ['answer', askW],
+        ] as const) {
+          const out = wb.step({ kind: 'settled', work: wid, outcome: { ok: false, failure: makeFail() as never } })
+          if (expectWrong) {
+            ok(
+              of(out, 'defect').some((d) => d.message.includes('an input did not say how something ended')),
+              `settled(${wlabel}) ${label} reports wrong-outcome defect`,
+            )
+          }
+          if (wlabel === 'answer') {
+            const [ans] = answersTo(out, 'ask-id')
+            ok(ans !== undefined && !ans.ok && ans.failure.kind === 'failed', `settled(answer) ${label} fails ask`)
+          }
+        }
+        // acquired failure
+        const acqOut = wb.step({
+          kind: 'acquired',
+          hold: holdAcquire,
+          outcome: { ok: false, failure: makeFail() as never },
+        })
+        if (expectWrong) {
+          ok(
+            of(acqOut, 'defect').some((d) => d.message.includes('an input did not say how something ended')),
+            `acquired ${label} reports wrong-outcome defect`,
+          )
+        }
+        wb.stop('w')
+        ok(kernel.idle(wb.config), `${label}: no work or hold leaked in flight after stop`)
+
+        // released failure
+        const rb = bench(kernel)
+        const rStart = rb.start('r', workState)
+        const rRun = only(rStart, 'launch').work
+        const rHold = only(rStart, 'acquire').hold
+        rb.step({ kind: 'acquired', hold: rHold, outcome: { ok: true } })
+        rb.settle(rRun, { ok: true, value: 1 })
+        rb.stop('r')
+        const relOut = rb.step({
+          kind: 'released',
+          hold: rHold,
+          outcome: { ok: false, failure: makeFail() as never },
+        })
+        ok(of(relOut, 'defect').length >= 1, `released ${label} emits release-failure defect without throwing`)
+        ok(kernel.idle(rb.config), `released ${label} does not leak hold`)
+      }
+
+      // 12. OOS-1: event Proxy over {} fabricating non-own 'type' via get trap is refused by eventOf
+      const fakeTypeEvent = new Proxy(
+        {},
+        {
+          get(t, k, r) {
+            if (k === 'type') return 'PING'
+            return Reflect.get(t, k, r)
+          },
+        },
+      )
+      const fakeTypeOut = b.step({ kind: 'event', to: 's', event: fakeTypeEvent as never })
+      equal(of(fakeTypeOut, 'defect').length, 1, 'event with non-own fabricated type is refused with defect')
+      ok(
+        only(fakeTypeOut, 'defect').message.includes('it is not an event'),
+        `non-own type refusal wording: ${only(fakeTypeOut, 'defect').message}`,
+      )
     },
   },
 ]

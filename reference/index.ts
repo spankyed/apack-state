@@ -833,7 +833,8 @@ const freeze = (value: unknown, root: string): void => {
  */
 const eventOf = (value: unknown): { readonly event: AnyEvent; readonly type: string } => {
   freeze(value, 'event')
-  if (!table(value)) throw new Refused('it is not an event, which is a table whose type is text')
+  if (!table(value) || !Object.hasOwn(value, 'type'))
+    throw new Refused('it is not an event, which is a table whose type is text')
   const type = value['type']
   if (typeof type !== 'string') throw new Refused('it is not an event, which is a table whose type is text')
   return { event: value as unknown as AnyEvent, type }
@@ -2535,7 +2536,7 @@ type Starter =
 const shares = (w: Working, ref: string): string | undefined =>
   Object.keys(w.cfg.running).find((other) => ref.startsWith(`${other}/`) || other.startsWith(`${ref}/`))
 
-const start = (w: Working, ref: string, state: Def, give: Data, by: Starter, givenIsTable = table(give)): void => {
+const start = (w: Working, ref: string, state: Def, give: Data, by: Starter, givenIsTable: boolean): void => {
   const draining = w.cfg.stopping.some((stopping) => stopping.owner !== undefined && stopping.owner === by.owner)
   const shared = 'starter' in by ? undefined : shares(w, ref)
   const problem =
@@ -2815,7 +2816,7 @@ const begin = (w: Working, d: Decl, item: Wanted[number]): void => {
   if (d.kind === 'starts') {
     const ref = childRef(d.ref, d.name, item.key)
     const there = w.cfg.running[ref]?.run
-    start(w, ref, (declared as Starts).state, item.args as Data, { starter: d.ref, line: r.line, owner: r.owner })
+    start(w, ref, (declared as Starts).state, item.args as Data, { starter: d.ref, line: r.line, owner: r.owner }, true)
     const child = w.cfg.running[ref]
     // One that could not be started is not asked for again until what it is asked from changes
     // One that ran there already is another's: what another declaration of this state started, or an input
@@ -3231,9 +3232,20 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   if (wrong !== undefined) return failed(wrong)
   if (ok === true) return { outcome: { ok: true, value: read('value') } }
   const failure = read('failure')
-  if (!table(failure) || !text(failure['kind']) || !text(failure['message']))
+  try {
+    if (!table(failure)) return failed('it failed, and does not say how')
+    const fields: Record<string, unknown> = {}
+    for (const key of Object.keys(failure)) {
+      const held = Object.getOwnPropertyDescriptor(failure, key)
+      if (held === undefined) continue
+      if (!('value' in held)) return failed('it failed, and does not say how')
+      fields[key] = held.value
+    }
+    if (!text(fields['kind']) || !text(fields['message'])) return failed('it failed, and does not say how')
+    return { outcome: { ok: false, failure: Object.freeze(fields) as unknown as WorkFailure } }
+  } catch {
     return failed('it failed, and does not say how')
-  return { outcome: { ok: false, failure: failure as unknown as WorkFailure } }
+  }
 }
 
 /**
@@ -3332,7 +3344,8 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
       freeze(input.updates, 'progress')
       const copy: unknown[] = []
       for (const [, update] of input.updates.entries()) copy.push(update)
-      progressUpdates = Object.freeze(copy)
+      freeze(copy, 'progress')
+      progressUpdates = copy
     }
     if (input.kind === 'view') freeze(input.rows, 'rows')
   } catch (error) {

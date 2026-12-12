@@ -180,16 +180,19 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
       }
       seen.add(thrown)
       try {
-        const readStr = (key: string, fallback: string): string => {
-          try {
-            const v: unknown = (thrown as unknown as Record<string, unknown>)[key]
-            return typeof v === 'string' ? v : fallback
-          } catch {
-            return fallback
-          }
-        }
+        let name = 'Error'
         let message = ''
         let hasStringMessage = false
+        let stack: string | undefined
+        let code: string | number | undefined
+        let hasCause = false
+        let rawCause: unknown
+        try {
+          const rawName: unknown = thrown.name
+          if (typeof rawName === 'string') name = rawName
+        } catch {
+          // ignore throwing name getter
+        }
         try {
           const raw: unknown = thrown.message
           if (typeof raw === 'string') {
@@ -199,37 +202,30 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}): Host => {
         } catch {
           // ignore throwing message getter
         }
-        let stack: string | undefined
         try {
           const s: unknown = thrown.stack
           if (typeof s === 'string') stack = s
         } catch {
           // ignore throwing stack getter
         }
-        let code: string | number | undefined
         try {
           const c: unknown = (thrown as { readonly code?: unknown }).code
           if (typeof c === 'string' || typeof c === 'number') code = c
         } catch {
           // ignore throwing code getter
         }
-        let hasCause = false
-        let cause: unknown
         try {
-          const rawCause: unknown = (thrown as { readonly cause?: unknown }).cause
-          if (rawCause !== undefined) {
-            hasCause = true
-            cause = normaliseError(rawCause, seen, depth + 1).plain
-          }
+          rawCause = (thrown as { readonly cause?: unknown }).cause
+          if (rawCause !== undefined) hasCause = true
         } catch {
           // ignore throwing cause getter
         }
         const plain = {
-          name: readStr('name', 'Error'),
+          name,
           message,
           ...(stack === undefined ? {} : { stack }),
           ...(code === undefined ? {} : { code }),
-          ...(hasCause ? { cause } : {}),
+          ...(hasCause ? { cause: normaliseError(rawCause, seen, depth + 1).plain } : {}),
         }
         return { plain, message: hasStringMessage ? message : safeText(thrown) }
       } finally {

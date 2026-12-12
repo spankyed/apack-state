@@ -1469,7 +1469,8 @@ const againOf = (place: number, key: string | undefined): string => `${place}${k
  */
 const eventOf = (value: unknown): { readonly event: AnyEvent; readonly type: string } => {
   freeze(value, 'event')
-  if (!table(value)) throw new Refused('it is not an event, which is a table whose type is text')
+  if (!table(value) || !Object.hasOwn(value, 'type'))
+    throw new Refused('it is not an event, which is a table whose type is text')
   const type = value['type']
   if (typeof type !== 'string') throw new Refused('it is not an event, which is a table whose type is text')
   return { event: value as unknown as AnyEvent, type }
@@ -3489,9 +3490,20 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   if (wrong !== undefined) return failed(wrong)
   if (ok === true) return { outcome: { ok: true, value: read('value') } }
   const failure = read('failure')
-  if (!table(failure) || !text(failure['kind']) || !text(failure['message']))
+  try {
+    if (!table(failure)) return failed('it failed, and does not say how')
+    const fields: Record<string, unknown> = {}
+    for (const key of Object.keys(failure)) {
+      const held = Object.getOwnPropertyDescriptor(failure, key)
+      if (held === undefined) continue
+      if (!('value' in held)) return failed('it failed, and does not say how')
+      fields[key] = held.value
+    }
+    if (!text(fields['kind']) || !text(fields['message'])) return failed('it failed, and does not say how')
+    return { outcome: { ok: false, failure: Object.freeze(fields) as unknown as WorkFailure } }
+  } catch {
     return failed('it failed, and does not say how')
-  return { outcome: { ok: false, failure: failure as unknown as WorkFailure } }
+  }
 }
 
 /**
@@ -3594,7 +3606,8 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
       freeze(input.updates, 'progress')
       const copy: unknown[] = []
       for (const [, update] of input.updates.entries()) copy.push(update)
-      progressUpdates = Object.freeze(copy)
+      freeze(copy, 'progress')
+      progressUpdates = copy
     }
     if (input.kind === 'view') freeze(input.rows, 'rows')
   } catch (error) {

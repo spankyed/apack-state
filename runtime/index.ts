@@ -388,9 +388,9 @@ type Table = Readonly<Record<string, unknown>>
 /** An event's type as a message names it, whatever was sent. */
 const typeOf = (event: unknown): string => {
   try {
-    return typeof event === 'object' && event !== null && typeof (event as { type?: unknown }).type === 'string'
-      ? (event as { type: string }).type
-      : 'an event'
+    if (typeof event !== 'object' || event === null) return 'an event'
+    const type: unknown = (event as { type?: unknown }).type
+    return typeof type === 'string' ? type : 'an event'
   } catch {
     return 'an event'
   }
@@ -503,13 +503,13 @@ export const runtime =
           // What a state tells as a peer under the name of a state of this system is told to neither
           if (running(name))
             return defect({
-              message: `${name} was told ${event.type} as a peer, and ${name} is a state of this system`,
+              message: `${name} was told ${typeOf(event)} as a peer, and ${name} is a state of this system`,
             })
           const peer = peers.get(name)
           if (typeof peer === 'function') return peer(event, tie)
           if (peer !== undefined) return peer.tell(name, event, { origin: tie })
           if (attached.size === 0)
-            return defect({ message: `${name} was told ${event.type}, and nothing has that name` })
+            return defect({ message: `${name} was told ${typeOf(event)}, and nothing has that name` })
           for (const port of attached.keys()) port.tell(name, event, { origin: tie })
         },
         ask: (name, ask, args, done, tie, progress) => {
