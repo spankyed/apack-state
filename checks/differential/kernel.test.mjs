@@ -306,13 +306,6 @@ const flightShown = (value) =>
         }),
     ),
   )
-const invariant = (value) => {
-  if (value.data.inv === 'throw') throw new Error('the invariant was asked to throw')
-  // An invariant reads what is in flight as it reads the data
-  if (value.data.inv === 'shown') return flightShown(value)
-  return value.data.inv
-}
-
 // holds: handler.innermost-first
 // holds: handler.internal-is-inside-only
 // holds: path.leaves-then-enters
@@ -327,7 +320,6 @@ const invariant = (value) => {
 // holds: postpone.is-not-a-step
 // holds: postpone.handled-in-order
 // holds: postpone.ends-with-the-parent
-// holds: host.invariants-only-observe
 // holds: step.withdraws-what-it-ends
 const tree = define({
   data: { n: 0, first: 'a', plan: null, inv: true, bad: false },
@@ -345,7 +337,6 @@ const tree = define({
   answers: { GET: answerer, SLOW: twoPhase },
   postpones: ['ROOTKEEP'],
   arms: { t1: { after: 5, expired }, t2: { whenArmed: 'ignore', expired } },
-  invariants: { inv: invariant },
   states: {
     a: {
       data: { ax: 1 },
@@ -365,7 +356,6 @@ const tree = define({
           answers: { GET: answerer, QUICK: noPrepare },
           arms: { t4: { after: 1, expired } },
           on: { KEEPME: on },
-          invariants: { low: (value) => (value.data.yy > 5 ? 'yy is over five' : true) },
         },
       },
     },
@@ -397,7 +387,6 @@ const flat = define({
   run: { args, work, progress },
   setup,
   exit,
-  invariants: { inv: invariant },
 })
 
 const writer = define({
@@ -574,7 +563,6 @@ const caller = define({
     },
     sub: { from: ['want'], args: argsOne('want', 'sub'), work, done, every: { ms: 3, first: 'after' } },
   },
-  invariants: { inv: invariant },
   states: {
     // Two states that share the name of a call and of a timer, each declared alike
     idle: {
@@ -655,8 +643,6 @@ const broken = [
     { arms: { t1: { expired, after: -1 } } },
     { arms: { t1: { expired, after: Number.POSITIVE_INFINITY } } },
     { arms: { t1: { expired, whenArmed: 'never' } } },
-    { invariants: { inv: 5 } },
-    { invariants: [] },
     { run: { work, progress: 1 } },
     { write: { work, done, progress: 'no' } },
     { initial: 'a', states: { a: { initial: 'b', states: { b: { internal: [] } } } } },

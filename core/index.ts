@@ -3180,32 +3180,6 @@ const ask = (w: Working, input: Input & { kind: 'ask' }): void => {
 
 // ---- The step ----
 
-/** What a step that ran committed is checked against: each changed state's invariants, which only observe. */
-const checkInvariants = (w: Working, refs: readonly string[]): void => {
-  for (const ref of refs) {
-    const r = get(w.s.running, ref)
-    if (r === undefined) continue
-    for (const { node } of r.levels) {
-      for (const [name, holds] of node.invariants) {
-        const where = whereOf(ref, node)
-        let got: boolean | string
-        try {
-          got = holds(r.value)
-        } catch (error) {
-          defect(w, `${where}: its invariant ${name} threw: ${textOf(error)}`, { ref, error, inStep: true })
-          continue
-        }
-        if (got === false || typeof got === 'string') {
-          defect(w, `${where}: its invariant ${name} does not hold${typeof got === 'string' ? `: ${got}` : ''}`, {
-            ref,
-            inStep: true,
-          })
-        }
-      }
-    }
-  }
-}
-
 const KEYS = Object.freeze([
   'limits',
   'now',
@@ -3384,7 +3358,6 @@ const finish = (w: Working, before: Config): Stepped => {
     changed[ref] ??= { fields: [], moved: false, at: get(w.s.running, ref)?.value.at, pending, armed }
   }
   const refs = Object.keys(changed)
-  checkInvariants(w, refs)
 
   const outputs: Output[] = refs.length === 0 ? [...w.out] : [{ kind: 'publish', changed: refs }, ...w.out]
   const left: Record<string, number> = Object.create(null)
