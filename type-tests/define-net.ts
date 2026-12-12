@@ -188,3 +188,32 @@ export const badNetSystem = system(handBadNet)
 
 // Generic wrapper over `DefinedNet<N, false>` still compiles cleanly with `system(net)`
 export const makeGenericSystem = <N extends Net>(net: DefinedNet<N, false>) => system(net)
+
+// `net.define` enforces `OnlyStarts`, `Unshadowed`, and `EnteredUndoesNothing`
+type KidShape = { data: { k: number } }
+const kid = appNet.state<KidShape>()({ data: { k: 1 } })
+export const defineExtraStart = appNet.define('log')<{ starts: { a: typeof kid } }>()({
+  // @ts-expect-error undeclared start `b` is refused by OnlyStarts in net.define
+  starts: (start) => {
+    const table = { a: start({ state: kid }), b: start({ state: kid }) }
+    return table
+  },
+})
+export const defineShadowed = appNet.define('log')<{
+  data: { n: number }
+  initial: 'a'
+  states: { a: { data: { n: number } } }
+}>()({
+  data: { n: 0 },
+  initial: 'a',
+  states: {
+    a: {
+      // @ts-expect-error field `n` shadowed in child state is refused by Unshadowed in net.define
+      data: { n: 1 },
+    },
+  },
+})
+export const defineEnteredCleanup = appNet.define('log')<{}>()({
+  // @ts-expect-error entered returning a cleanup function is refused by EnteredUndoesNothing in net.define
+  entered: () => () => {},
+})

@@ -1352,6 +1352,83 @@ for (const [name, kernel] of kernels) {
       equal(defects, [])
     }
 
+    // 17. Null returns from work/defer and throwing .then getters across cleanups.run, drainAsync, late add, and work
+    {
+      const { sys, defects } = on(t, kernel)
+      const throwingGetter = (msg) =>
+        // oxlint-disable-next-line unicorn/no-thenable -- testing throwing .then getter
+        Object.defineProperty({}, 'then', {
+          get() {
+            throw new Error(msg)
+          },
+        })
+      const s = sys.start(
+        's',
+        state()({
+          data: {
+            nullWork: 'pending',
+            runGetter: 'pending',
+            drainGetter: 'pending',
+            workGetter: 'pending',
+          },
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              loads: (load) => ({
+                nullRet: load({
+                  work: (_input, { defer }) => {
+                    defer(() => null)
+                    return null
+                  },
+                  done: (outcome) => ({ data: { nullWork: outcome.ok ? outcome.value : outcome.failure.message } }),
+                }),
+                runGetterOnly: load({
+                  work: (_input, { defer }) => {
+                    defer(() => throwingGetter('run-getter-boom'))
+                    return 'ok'
+                  },
+                  done: (outcome) => ({ data: { runGetter: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+                drainGetterSecond: load({
+                  work: (_input, { defer }) => {
+                    defer(() => throwingGetter('drain-getter-boom'))
+                    defer(async () => {
+                      await Promise.resolve()
+                    })
+                    return 'ok'
+                  },
+                  done: (outcome) => ({ data: { drainGetter: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+                workGetterRet: load({
+                  work: () => throwingGetter('work-getter-boom'),
+                  done: (outcome) => ({ data: { workGetter: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+              }),
+              run: (run) =>
+                run({
+                  work: async (_input, { signal, defer }) => {
+                    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                    defer(() => throwingGetter('late-getter-boom'))
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(20)
+      equal(sys.read(s)?.data.nullWork, null, 'null returned from work and defer is a plain value')
+      equal(sys.read(s)?.data.runGetter, 'run-getter-boom', 'throwing .then getter in cleanups.run fails work')
+      equal(sys.read(s)?.data.drainGetter, 'drain-getter-boom', 'throwing .then getter in drainAsync fails work')
+      equal(sys.read(s)?.data.workGetter, 'work-getter-boom', 'throwing .then getter from work fails with its error')
+      await sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal(defects.length, 1, 'throwing .then getter in late defer raises one defect')
+      ok(/late-getter-boom/.test(defects[0]), defects[0])
+    }
+
     await sleep(15)
     equal(unhandled, [], 'zero unhandled rejections across all async cleanup cases')
   })

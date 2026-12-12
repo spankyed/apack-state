@@ -362,6 +362,36 @@ export const a2 = state<Shape, { type: 'GO' }>()({ ...defC })`)
       deepStrictEqual(messages(spreadFromNs!), [])
       deepStrictEqual(messages(spreadFromNsDestr!), [])
       deepStrictEqual(messages(spreadFromConstAlias!), [])
+      // A user-declared `DEFINED_NET` symbol wrapper around bare `state` (member or destructured), and a spread of a
+      // real `DefinedNet` that replaces `.state` with bare `state`, are NOT library `DefinedNet` builders and must
+      // not misclassify system tells as peer tells.
+      const [spoofedSender, spoofedDestructured, spreadBare] = compiled(`
+declare const DEFINED_NET: unique symbol
+type FakeNet = { peers: { target: { events: { type: 'X' } } } }
+interface DefinedNet { readonly [DEFINED_NET]: FakeNet; readonly state: typeof state }
+const wrapper: DefinedNet = {
+  [DEFINED_NET]: {} as FakeNet,
+  state,
+}
+const { state: spoofedState } = wrapper
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const forged = { ...realNet, state }
+export const sender = wrapper.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const destr = spoofedState<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const bare = forged.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`)
+      deepStrictEqual(edges(spoofedSender!), ['tell system target X'])
+      deepStrictEqual(edges(spoofedDestructured!), ['tell system target X'])
+      deepStrictEqual(edges(spreadBare!), ['tell system target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [

@@ -116,3 +116,38 @@ const undefData = { id: givenOf<string>(), empty: undefined as undefined }
 type UndefShape = InferShape<{ data: typeof undefData }>
 export const undefState = state<UndefShape>()({ data: undefData })
 sys.start('u1', undefState, { id: 'ok' })
+
+// Explicit `given` is preserved alongside `givenOf<T>()` in `InferShape<T>`
+type MixedGiven = InferShape<{ data: { readonly id: GivenField<string> }; given: { readonly extra: number } }>
+export const mixedGiven = state<MixedGiven>()({ data: { id: givenOf<string>(), extra: given } })
+sys.start('m1', mixedGiven, { id: 'ok', extra: 7 })
+// @ts-expect-error missing explicit `given` field `extra` preserved by InferShape
+sys.start('m2', mixedGiven, { id: 'ok' })
+
+// `InferShape<T>` preserves `progress`, `reports`, `starts`, `calls`, `arms`, and `loads`
+type FullInferred = InferShape<{
+  data: { readonly n: number }
+  initial: 'a'
+  states: { a: {} }
+  progress: string
+  reports: { type: 'PING' }
+  starts: { kid: typeof undefState }
+  calls: { job: 'single' }
+  arms: { tick: 'single' }
+  loads: { fetch: 'single' }
+}>
+export const fullPreserved: {
+  readonly progress: FullInferred['progress']
+  readonly reports: FullInferred['reports']
+  readonly starts: FullInferred['starts']
+  readonly calls: FullInferred['calls']
+  readonly arms: FullInferred['arms']
+  readonly loads: FullInferred['loads']
+} = {
+  progress: 'halfway',
+  reports: { type: 'PING' },
+  starts: { kid: undefState },
+  calls: { job: 'single' },
+  arms: { tick: 'single' },
+  loads: { fetch: 'single' },
+}

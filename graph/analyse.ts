@@ -368,7 +368,7 @@ const analyseState = (
 ): StateGraph => {
   const { ts, checker } = env
   /** The names this definition's net says are peers: a tell or an ask by one of them reaches a peer. */
-  const peers = peersOf(env, callNode)
+  const peers = peersOf(env, callNode, library)
   type ScopeContext = {
     readonly syms: Set<TS.Symbol>
     readonly patterns: Set<TS.ObjectBindingPattern>

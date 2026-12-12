@@ -472,10 +472,22 @@ const BUILDERS: Readonly<Record<number, string>> = { 1: 'state' }
 /** The builders on `DefinedNet<N>`: `net.state<S>()` is called once before the definition, `net.define(name)<S>()` twice. */
 const NET_BUILDERS: Readonly<Record<number, string>> = { 1: 'state', 2: 'define' }
 
-/** Extracts the `N` from a `DefinedNet<N>` type via its branded `[DEFINED_NET]` symbol property. */
-const definedNetTypeOf = (env: GraphEnv, type: TS.Type): TS.Type | undefined => {
+/** Extracts the `N` from a library `DefinedNet<N>` type via its branded `[DEFINED_NET]` symbol property in `library`. */
+const definedNetTypeOf = (env: GraphEnv, type: TS.Type, library: TS.SourceFile | undefined): TS.Type | undefined => {
+  if (!library) return undefined
+  const { ts } = env
   for (const prop of type.getProperties()) {
-    if (prop.name.startsWith('__@DEFINED_NET@')) return typeOf(env, prop)
+    if (!prop.name.startsWith('__@DEFINED_NET@')) continue
+    const decl = prop.valueDeclaration ?? prop.declarations?.[0]
+    if (
+      decl &&
+      decl.getSourceFile() === library &&
+      ts.isPropertySignature(decl) &&
+      ts.isInterfaceDeclaration(decl.parent) &&
+      decl.parent.name.text === 'DefinedNet'
+    ) {
+      return typeOf(env, prop)
+    }
   }
   return undefined
 }
@@ -653,9 +665,20 @@ const peersFromNetType = (env: GraphEnv, netType: TS.Type | undefined): Readonly
  * is a peer's where it is one of these, and a state of its own system's where it is not. None where the definition is
  * made by `state`.
  */
-export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<string> => {
+export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): ReadonlySet<string> => {
   const { ts, checker } = env
   const seen = new Set<TS.Node>()
+  const isNetBuilderProp = (decl: TS.Declaration | undefined): boolean =>
+    Boolean(
+      library &&
+      decl &&
+      decl.getSourceFile() === library &&
+      ts.isPropertySignature(decl) &&
+      ts.isIdentifier(decl.name) &&
+      (decl.name.text === 'state' || decl.name.text === 'define') &&
+      ts.isInterfaceDeclaration(decl.parent) &&
+      decl.parent.name.text === 'DefinedNet',
+    )
   // Walk back through calls and const aliases to find `DefinedNet<N>` (`.state` / `.define`).
   const findNet = (expr: TS.Node): TS.Type | undefined => {
     let cur = expr
@@ -664,13 +687,15 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<str
     seen.add(cur)
     if (ts.isCallExpression(cur)) return findNet(cur.expression)
     if (ts.isPropertyAccessExpression(cur)) {
-      const fromNet = definedNetTypeOf(env, checker.getTypeAtLocation(cur.expression))
-      if (fromNet) return fromNet
       const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
       const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+      if (isNetBuilderProp(decl)) {
+        const fromNet = definedNetTypeOf(env, checker.getTypeAtLocation(cur.expression), library)
+        if (fromNet) return fromNet
+      }
       if (!decl) return undefined
       if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
-        return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent))
+        return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent), library)
       }
       if (ts.isVariableDeclaration(decl) && decl.initializer) return findNet(decl.initializer)
       if (ts.isPropertyAssignment(decl)) return findNet(decl.initializer)
@@ -681,7 +706,7 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression): ReadonlySet<str
     const decl = resolveAlias(env, symbolOfExpr(env, cur))?.valueDeclaration
     if (!decl) return undefined
     if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
-      return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent))
+      return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent), library)
     }
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) return undefined
     return findNet(decl.initializer)
