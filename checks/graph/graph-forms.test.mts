@@ -494,6 +494,7 @@ export default realNet.state
         computedDefine,
         nsDefaultProp,
         nsDefaultDestr,
+        nsSavedOwState,
       ] = compiled(
         `
 import * as extMod from './ext.ts'
@@ -546,11 +547,16 @@ export const s9 = extMod.default<{ data: { n: number } }, { type: 'GO' }>()({
 export const s10 = destrDefault<{ data: { n: number } }, { type: 'GO' }>()({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const s11 = extMod.savedOwState({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
 })`,
         {
-          'ext.ts': `import { defineNet } from '${door}'
+          'ext.ts': `import { defineNet, state } from '${door}'
 type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
 const realNet = defineNet<RealNet>({ peers: { target: true } })
+export const savedOwState = Object.assign({}, realNet, { state }).state<{ data: { n: number } }, { type: 'GO' }>()
 export default realNet.state
 `,
         },
@@ -565,6 +571,7 @@ export default realNet.state
       deepStrictEqual(edges(computedDefine!), ['tell peer target X'])
       deepStrictEqual(edges(nsDefaultProp!), ['tell peer target X'])
       deepStrictEqual(edges(nsDefaultDestr!), ['tell peer target X'])
+      deepStrictEqual(edges(nsSavedOwState!), ['tell system target X'])
       // Spread-merged and rest-omitted `Object.assign` nets resolve peers strictly from the builder's own net,
       // reassigned `let` / nested / array / parameter bindings follow control-flow narrowing without stale peers,
       // stored definers and inline factories preserve peer identity, and spreading a builder (`{ ...net.state }`)
@@ -585,6 +592,11 @@ export default realNet.state
         spreadAssignOtherDefine,
         spreadAssignOtherBuilder,
         spreadAssignBareDefiner,
+        savedOwStateDefiner,
+        savedOwDefineNamed,
+        nonNullOwState,
+        satisfiesOwState,
+        savedMergedDefineNamed,
       ] = compiled(`
 type RealNet = { here: { box: { events: { type: 'GO' } } }; peers: { target: { events: { type: 'X' } } }; views: {} }
 type OtherNet = {
@@ -594,6 +606,9 @@ type OtherNet = {
 }
 const realNet = defineNet<RealNet>({ peers: { target: true } })
 const otherNet = defineNet<OtherNet>({ peers: { other: true } })
+const owState = Object.assign({}, realNet, { state })
+const owDefine = Object.assign({}, realNet, { define: (_name: string) => state })
+const mergedNets = Object.assign({}, realNet, otherNet)
 const { state: _droppedS, ...restS } = realNet
 const mergedS = { ...otherNet, ...restS }
 const { define: _droppedD, ...restD } = realNet
@@ -617,6 +632,9 @@ const assignedOtherDefine = Object.assign(otherNet.define('target')<{ data: { n:
 })
 const assignedOtherBuilder = Object.assign(otherNet.state, { ...realNet.state })
 const assignedBareDefiner = Object.assign(state<{ data: { n: number } }, { type: 'GO' }>(), { ...realNet.state })
+const savedOwState = owState.state<{ data: { n: number } }, { type: 'GO' }>()
+const savedOwNamed = owDefine.define('box')
+const savedMergedNamed = mergedNets.define('box')
 export const s1 = mergedS.state<{ data: { n: number } }, { type: 'GO' }>()({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }); tell('other', { type: 'X' }) } },
@@ -679,6 +697,26 @@ export const r11 = assignedOtherBuilder<{ data: { n: number } }, { type: 'GO' }>
 export const r12 = assignedBareDefiner({
   data: { n: 0 },
   on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r13 = savedOwState({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r14 = savedOwNamed<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r15 = (owState.state<{ data: { n: number } }, { type: 'GO' }>()!)({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r16 = (owState.state<{ data: { n: number } }, { type: 'GO' }>() satisfies object)({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r17 = savedMergedNamed<{ data: { n: number } }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
 })`)
       deepStrictEqual(edges(spreadS!), ['tell system target X', 'tell peer other X'])
       deepStrictEqual(edges(spreadD!), ['tell system target X', 'tell peer other X'])
@@ -695,6 +733,11 @@ export const r12 = assignedBareDefiner({
       deepStrictEqual(edges(spreadAssignOtherDefine!), ['tell system target X', 'tell peer other X'])
       deepStrictEqual(edges(spreadAssignOtherBuilder!), ['tell system target X', 'tell peer other X'])
       deepStrictEqual(edges(spreadAssignBareDefiner!), ['tell system target X'])
+      deepStrictEqual(edges(savedOwStateDefiner!), ['tell system target X'])
+      deepStrictEqual(edges(savedOwDefineNamed!), ['tell system target X'])
+      deepStrictEqual(edges(nonNullOwState!), ['tell system target X'])
+      deepStrictEqual(edges(satisfiesOwState!), ['tell system target X'])
+      deepStrictEqual(edges(savedMergedDefineNamed!), ['tell system target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [

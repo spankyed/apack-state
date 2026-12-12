@@ -53,8 +53,11 @@ import {
   type Store,
 } from '@apackdev/state'
 import { checkStore, manualClock, waitFor, type StoreCaseResult } from '@apackdev/state/testing'
-type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
-const net = defineNet<Net>()
+export type Net = { here: { log: { events: { type: 'LINE'; line: string } } }; peers: {}; views: {} }
+export const net = defineNet<Net>()
+export const { state: netState, define: netDefine } = net
+export const logNamed = net.define('log')
+export const logDefiner = net.define('log')<{ data: { n: number } }>()
 const counter = state<{ data: { n: number } }, { type: 'ADD' }>()({
   data: { n: 0 },
   on: { ADD: (_event, { data }) => ({ data: { n: data.n + 1 } }) },
@@ -142,6 +145,8 @@ try {
     for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text)
     for (const file of Object.keys(files)) if (file.endsWith('.mjs')) node([file], dir)
     node([tsc, '-p', '.'], dir)
+    const emitted = fs.readFileSync(path.join(dir, 'declared', 'types.d.ts'), 'utf8')
+    if (emitted.includes('/dist/')) throw new Error(`non-portable internal path in emitted types.d.ts:\n${emitted}`)
     return dir
   }
   const bare = consumer('bare', ['--omit=peer', tarball], { 'runs.mjs': RUNS, 'types.ts': TYPES })

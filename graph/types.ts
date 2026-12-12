@@ -687,6 +687,12 @@ const peersFromNetType = (env: GraphEnv, netType: TS.Type | undefined): Readonly
  */
 export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.SourceFile): ReadonlySet<string> => {
   const { ts, checker } = env
+  const unwrap = (expr: TS.Node | undefined): TS.Node | undefined => {
+    let cur = expr
+    while (cur && (ts.isParenthesizedExpression(cur) || ts.isNonNullExpression(cur) || ts.isSatisfiesExpression(cur)))
+      cur = cur.expression
+    return cur
+  }
   const checkStep = (expr: TS.Node): { readonly tagged: boolean; readonly net: TS.Type | undefined } => {
     const type = checker.getTypeAtLocation(expr)
     const refs = netBuilderRefs(env, type, library)
@@ -696,24 +702,33 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
       net: type.getCallSignatures().length === 1 ? checker.getTypeArguments(refs[0]!)[0] : undefined,
     }
   }
-  const definer = unwrapParens(ts, node.expression)
-  if (!definer) return new Set()
-  const netType = checkStep(definer).net
-  if (!netType) return new Set()
-  if (ts.isCallExpression(definer)) {
-    const builder = unwrapParens(ts, definer.expression)
-    if (builder) {
-      const b = checkStep(builder)
-      if (b.tagged && !b.net) return new Set()
-      if (ts.isCallExpression(builder)) {
-        const outer = unwrapParens(ts, builder.expression)
-        if (outer) {
-          const o = checkStep(outer)
-          if (o.tagged && !o.net) return new Set()
-        }
+  const overwrittenCall = (expr: TS.Node | undefined, seen = new Set<TS.Node>()): boolean => {
+    const cur = unwrap(expr)
+    if (!cur || seen.has(cur)) return false
+    seen.add(cur)
+    if (ts.isCallExpression(cur)) {
+      const callee = unwrap(cur.expression)
+      if (!callee) return false
+      const step = checkStep(callee)
+      if (step.tagged && !step.net) return true
+      return overwrittenCall(callee, seen)
+    }
+    if (ts.isIdentifier(cur) || (ts.isPropertyAccessExpression(cur) && isNamespaceImportExpr(env, cur.expression))) {
+      const sym = resolveImmutableAlias(
+        env,
+        ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur),
+      )
+      const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+      if (decl && ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
+        return overwrittenCall(decl.initializer, seen)
       }
     }
+    return false
   }
+  const definer = unwrap(node.expression)
+  if (!definer) return new Set()
+  const netType = checkStep(definer).net
+  if (!netType || overwrittenCall(definer)) return new Set()
   return peersFromNetType(env, netType)
 }
 
