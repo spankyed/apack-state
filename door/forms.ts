@@ -340,6 +340,11 @@ const cleanups = (
   const run = (): RunResult => {
     if (ran) return { kind: 'sync', threw: undefined }
     ran = true
+    if (list.length === 0) return { kind: 'sync', threw: undefined }
+    // Reserve `pending` before running any cleanup so re-entrant work settlement during the initial sync pass
+    // (or during `drainAsync`'s synchronous `adopt`) waits until the entire drain finishes.
+    const gate = deferredBox<void>()
+    pending = gate.thenable
     let first: Threw | undefined
     draining = true
     for (let fn = list.pop(); fn !== undefined; fn = list.pop()) {
@@ -357,14 +362,16 @@ const cleanups = (
       }
       if (inspected.kind === 'then') {
         const p = drainAsync(inspected.target, inspected.fn, first)
-        pending = p.then(
-          () => {},
-          () => {},
+        p.then(
+          () => gate.resolve(undefined),
+          () => gate.resolve(undefined),
         )
         return { kind: 'async', thenable: p }
       }
     }
     draining = false
+    if (pending === gate.thenable) pending = undefined
+    gate.resolve(undefined)
     return { kind: 'sync', threw: first }
   }
 

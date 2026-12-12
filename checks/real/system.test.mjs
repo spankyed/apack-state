@@ -1096,6 +1096,10 @@ for (const [name, kernel] of kernels) {
                 defer(async () => {
                   order.push('c2-start')
                   await Promise.resolve()
+                  const undo = defer(() => {
+                    order.push('unregistered-during-drain')
+                  })
+                  undo()
                   defer(async () => {
                     order.push('c2-nested')
                     await Promise.resolve()
@@ -1212,6 +1216,119 @@ for (const [name, kernel] of kernels) {
       equal(fnReleased, true, 'function thenable in shortHold runs its cleanup on release')
       equal(defects.length, 1, 'throwing .then getter in shortHold raises one defect')
       ok(/shorthold-getter-boom/.test(defects[0]), defects[0])
+    }
+
+    // 15. Recursive thenable unwrapping in adopt (thenable resolving to a second pending promise)
+    {
+      const { sys, defects } = on(t, kernel)
+      let resolveInner
+      const inner = new Promise((res) => {
+        resolveInner = res
+      })
+      const s = sys.start(
+        's',
+        state()({
+          data: { outcome: 'pending' },
+          run: (run) =>
+            run({
+              work: (_input, { defer }) => {
+                // oxlint-disable-next-line unicorn/no-thenable -- testing recursive thenable unwrapping
+                defer(() => ({ then: (ok) => ok(inner) }))
+                return 'unwrapped'
+              },
+              done: (outcome) => ({ data: { outcome: outcome.ok ? outcome.value : outcome.failure.message } }),
+            }),
+        }),
+      )
+      await sleep(15)
+      equal(sys.read(s)?.data.outcome, 'pending', 'work waits for inner promise unwrapped from custom thenable')
+      equal(sys.idle(), false)
+      resolveInner()
+      await sys.settled()
+      equal(sys.read(s)?.data.outcome, 'unwrapped')
+      equal(sys.idle(), true)
+      equal(defects, [])
+    }
+
+    // 16. Re-entrant synchronous work-thenable settlement during cleanups.run() or drainAsync()'s initial pass
+    //     still holds drain, settled, and idle open until all async cleanups finish (Probes A1, A2, A3)
+    for (const variant of ['single', 'two-lifo', 'sync-thenable-first']) {
+      const { sys, defects } = on(t, kernel)
+      let releaseCleanup
+      const cleanupPromise = new Promise((res) => {
+        releaseCleanup = res
+      })
+      let cleanupDone = false
+      let triggerWork
+      sys.startFor(
+        `owner-reentrant-${variant}`,
+        's',
+        state()({
+          run: (run) =>
+            run({
+              work: (_input, { defer }) => {
+                if (variant === 'single') {
+                  defer(() => {
+                    triggerWork('work-ended')
+                    return cleanupPromise.then(() => {
+                      cleanupDone = true
+                    })
+                  })
+                } else if (variant === 'two-lifo') {
+                  defer(() =>
+                    cleanupPromise.then(() => {
+                      cleanupDone = true
+                    }),
+                  )
+                  defer(() => {
+                    triggerWork('work-ended')
+                  })
+                } else {
+                  defer(() =>
+                    cleanupPromise.then(() => {
+                      cleanupDone = true
+                    }),
+                  )
+                  defer(() => ({
+                    // oxlint-disable-next-line unicorn/no-thenable -- testing sync thenable triggering work settlement
+                    then: (ok) => {
+                      triggerWork('work-ended')
+                      ok(undefined)
+                    },
+                  }))
+                }
+                return {
+                  // oxlint-disable-next-line unicorn/no-thenable -- testing re-entrant synchronous work thenable
+                  then: (ok) => {
+                    triggerWork = ok
+                  },
+                }
+              },
+              done: () => {},
+            }),
+        }),
+      )
+      await sleep(10)
+      let drained = false
+      let settled = false
+      const drainP = sys.drain(`owner-reentrant-${variant}`).then(() => {
+        drained = true
+      })
+      const settledP = sys.settled().then(() => {
+        settled = true
+      })
+      await sleep(15)
+      equal(cleanupDone, false, `${variant}: cleanup still pending`)
+      equal(
+        [drained, settled, sys.idle()],
+        [false, false, false],
+        `${variant}: drain/settled/idle stay pending across re-entrant work settlement`,
+      )
+      releaseCleanup()
+      await Promise.all([drainP, settledP])
+      equal(cleanupDone, true, `${variant}: cleanup finished`)
+      equal([drained, settled, sys.idle()], [true, true, true])
+      equal(defects, [])
     }
 
     await sleep(15)

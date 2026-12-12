@@ -496,6 +496,42 @@ const isDefinedNetMember = (
   return Boolean(parent && ts.isInterfaceDeclaration(parent) && parent.name.text === 'DefinedNet')
 }
 
+/** Whether `expr` traces strictly through parens, `satisfies`, `const` aliases, and namespace imports to `defineNet` in `stateFile`. */
+const isDefineNetRef = (env: GraphEnv, expr: TS.Node, stateFile: TS.SourceFile, seen = new Set<TS.Node>()): boolean => {
+  const { ts, checker } = env
+  let cur = expr
+  while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
+  if (seen.has(cur)) return false
+  seen.add(cur)
+  const checkDecl = (decl: TS.Declaration | undefined): boolean => {
+    if (!decl) return false
+    if (decl.getSourceFile() === stateFile) {
+      return ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === 'defineNet'
+    }
+    if (
+      ts.isVariableDeclaration(decl) &&
+      Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
+      decl.initializer
+    ) {
+      return isDefineNetRef(env, decl.initializer, stateFile, seen)
+    }
+    return false
+  }
+  if (ts.isIdentifier(cur)) {
+    const sym = resolveAlias(env, symbolOfExpr(env, cur))
+    return checkDecl(sym?.valueDeclaration ?? sym?.declarations?.[0])
+  }
+  if (ts.isPropertyAccessExpression(cur) && ts.isIdentifier(cur.expression)) {
+    const baseSym = symbolOfExpr(env, cur.expression)
+    const baseDecl = baseSym?.valueDeclaration ?? baseSym?.declarations?.[0]
+    if (baseDecl && ts.isNamespaceImport(baseDecl)) {
+      const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
+      return checkDecl(sym?.valueDeclaration ?? sym?.declarations?.[0])
+    }
+  }
+  return false
+}
+
 /** Whether `expr` traces strictly through parens, `satisfies`, and `const` bindings to a direct `defineNet(...)` call in `stateFile`. */
 const isDirectDefineNet = (
   env: GraphEnv,
@@ -509,18 +545,7 @@ const isDirectDefineNet = (
   if (seen.has(cur)) return false
   seen.add(cur)
   if (ts.isCallExpression(cur)) {
-    let callee: TS.Node = cur.expression
-    while (ts.isParenthesizedExpression(callee) || ts.isSatisfiesExpression(callee)) callee = callee.expression
-    if (!ts.isIdentifier(callee)) return false
-    const sym = resolveAlias(env, symbolOfExpr(env, callee))
-    const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
-    return (
-      decl !== undefined &&
-      decl.getSourceFile() === stateFile &&
-      ts.isVariableDeclaration(decl) &&
-      ts.isIdentifier(decl.name) &&
-      decl.name.text === 'defineNet'
-    )
+    return isDefineNetRef(env, cur.expression, stateFile, new Set())
   }
   if (ts.isIdentifier(cur)) {
     const sym = resolveAlias(env, symbolOfExpr(env, cur))

@@ -338,6 +338,30 @@ export const a2 = state<S, { type: 'GO' }>()({ ...defC })`)
       deepStrictEqual(messages(spreadFromMember!), [])
       deepStrictEqual(messages(spreadFromDestructured!), [])
       deepStrictEqual(messages(spreadFromAliased!), [])
+      // Namespace-imported `S.defineNet` and `const`-aliased `defineNet` stay trusted as read-only kernel builders.
+      const [, spreadFromNs, , spreadFromNsDestr, , spreadFromConstAlias] = compiled(`
+import * as S from '${door}'
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { states: { a: {}; b: {} } }
+const nsNet = S.defineNet<Net>()
+const { define: nsDefine } = S.defineNet<Net>()
+const mk = defineNet
+const aliasNet = mk<Net>()
+const defA = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defB = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defC = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+export const n1 = nsNet.define('box')<Shape>()(defA)
+export const n2 = S.state<Shape, { type: 'GO' }>()({ ...defA })
+export const d1 = nsDefine('box')<Shape>()(defB)
+export const d2 = S.state<Shape, { type: 'GO' }>()({ ...defB })
+export const a1 = aliasNet.define('box')<Shape>()(defC)
+export const a2 = state<Shape, { type: 'GO' }>()({ ...defC })`)
+      strictEqual(spreadFromNs!.complete, true)
+      strictEqual(spreadFromNsDestr!.complete, true)
+      strictEqual(spreadFromConstAlias!.complete, true)
+      deepStrictEqual(messages(spreadFromNs!), [])
+      deepStrictEqual(messages(spreadFromNsDestr!), [])
+      deepStrictEqual(messages(spreadFromConstAlias!), [])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [

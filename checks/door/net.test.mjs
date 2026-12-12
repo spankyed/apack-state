@@ -761,13 +761,28 @@ for (const [name, kernel] of kernels) {
     const b = bench(kernel)
     b.start('editor', s1)
     equal(only(b.event('editor', 'GO'), 'send').peer, 'git')
-    const sys = system(net)
+    const sysDefects = []
+    const sys = system(net, { onDefect: (defect) => void sysDefects.push(defect.message) })
     const heard = []
     sys.peer('git', (ev) => void heard.push(ev.type))
     const h = sys.start('editor', s1)
     await sys.send(h, { type: 'GO' })
     await sys.settled()
     equal(heard, ['SYNC'])
+    const bad = sys.start(
+      'bad',
+      state()({
+        on: {
+          BOOM: () => {
+            throw new Error('forwarded-options-defect')
+          },
+        },
+      }),
+    )
+    await sys.send(bad, { type: 'BOOM' })
+    await sys.settled()
+    equal(sysDefects.length, 1, 'system(net, options) forwards its second options argument')
+    ok(/forwarded-options-defect/.test(sysDefects[0]), sysDefects[0])
     sys.close()
 
     const packNet = defineNet({ peers: { git: true }, resolve: (bare) => `pack/${bare}` })
