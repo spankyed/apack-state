@@ -392,6 +392,40 @@ export const bare = forged.state<{ data: { n: number } }, { type: 'GO' }>()({
       deepStrictEqual(edges(spoofedSender!), ['tell system target X'])
       deepStrictEqual(edges(spoofedDestructured!), ['tell system target X'])
       deepStrictEqual(edges(spreadBare!), ['tell system target X'])
+      // Destructuring a non-net property from an object intersecting `DefinedNet` must NOT treat it as a peer net,
+      // while destructuring a real `net.state` from a wrapper object MUST preserve peer resolution.
+      const [extLocal, extNamespace, wrappedDestr] = compiled(
+        `
+import * as extMod from './ext.ts'
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const ext = Object.assign({}, realNet, { plain: state })
+const { plain } = ext
+const box = { make: realNet.state }
+const { make } = box
+export const a = plain<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const b = extMod.plain<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const c = make<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`,
+        {
+          'ext.ts': `import { defineNet, state } from '${door}'
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+export const { plain } = Object.assign({}, realNet, { plain: state })
+`,
+        },
+      )
+      deepStrictEqual(edges(extLocal!), ['tell system target X'])
+      deepStrictEqual(edges(extNamespace!), ['tell system target X'])
+      deepStrictEqual(edges(wrappedDestr!), ['tell peer target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [

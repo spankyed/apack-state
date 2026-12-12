@@ -397,7 +397,12 @@ const cleanups = (
         const slot = deferredBox<void>()
         const prev = pending
         pending = slot.thenable
+        let cancelled = false
         const runOne = (): void => {
+          if (cancelled) {
+            slot.resolve(undefined)
+            return
+          }
           let result: unknown
           try {
             result = one()
@@ -428,7 +433,9 @@ const cleanups = (
         }
         if (prev !== undefined) prev.then(runOne)
         else runOne()
-        return () => {}
+        return () => {
+          cancelled = true
+        }
       }
       list.push(one)
       return () => {

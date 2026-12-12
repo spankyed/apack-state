@@ -1429,6 +1429,73 @@ for (const [name, kernel] of kernels) {
       ok(/late-getter-boom/.test(defects[0]), defects[0])
     }
 
+    // 18. Late defer queued behind a pending late cleanup can be unregistered; sync throw before async cleanup
+    //     is preserved as the work's failure; sync throw inside late defer raises one defect
+    {
+      const { sys, defects } = on(t, kernel)
+      let releaseLate1
+      const late1Gate = new Promise((res) => {
+        releaseLate1 = res
+      })
+      const log = []
+      const s = sys.start(
+        's',
+        state()({
+          data: { syncThenAsync: 'pending' },
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              loads: (load) => ({
+                syncBeforeAsync: load({
+                  work: (_input, { defer }) => {
+                    defer(async () => {
+                      await Promise.resolve()
+                      log.push('async-after-sync-throw')
+                    })
+                    defer(() => {
+                      throw new Error('sync-first-boom')
+                    })
+                    return 'ok'
+                  },
+                  done: (outcome) => ({ data: { syncThenAsync: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+              }),
+              run: (run) =>
+                run({
+                  work: async (_input, { signal, defer }) => {
+                    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                    defer(async () => {
+                      log.push('late1-start')
+                      await late1Gate
+                      log.push('late1-end')
+                    })
+                    const takeBack = defer(() => {
+                      log.push('late2-should-not-run')
+                    })
+                    takeBack()
+                    defer(() => {
+                      throw new Error('late-sync-boom')
+                    })
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(15)
+      equal(sys.read(s)?.data.syncThenAsync, 'sync-first-boom', 'sync throw before async cleanup is preserved')
+      await sys.send(s, { type: 'LEAVE' })
+      await sleep(10)
+      releaseLate1()
+      await sys.settled()
+      equal(log, ['async-after-sync-throw', 'late1-start', 'late1-end'], 'taken-back queued late defer never ran')
+      equal(defects.length, 1, 'synchronous throw in late defer raises one defect')
+      ok(/late-sync-boom/.test(defects[0]), defects[0])
+    }
+
     await sleep(15)
     equal(unhandled, [], 'zero unhandled rejections across all async cleanup cases')
   })

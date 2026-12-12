@@ -679,6 +679,25 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
       ts.isInterfaceDeclaration(decl.parent) &&
       decl.parent.name.text === 'DefinedNet',
     )
+  const fromBinding = (decl: TS.BindingElement): TS.Type | undefined => {
+    if (!ts.isObjectBindingPattern(decl.parent)) return undefined
+    const key = decl.propertyName
+      ? ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName)
+        ? decl.propertyName.text
+        : undefined
+      : ts.isIdentifier(decl.name)
+        ? decl.name.text
+        : undefined
+    if (!key) return undefined
+    const prop = checker.getTypeAtLocation(decl.parent).getProperty(key)
+    const propDecl = prop?.valueDeclaration ?? prop?.declarations?.[0]
+    if (isNetBuilderProp(propDecl)) return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent), library)
+    if (!propDecl) return undefined
+    if (ts.isPropertyAssignment(propDecl)) return findNet(propDecl.initializer)
+    if (ts.isShorthandPropertyAssignment(propDecl)) return findNet(propDecl.name)
+    if (ts.isVariableDeclaration(propDecl) && propDecl.initializer) return findNet(propDecl.initializer)
+    return undefined
+  }
   // Walk back through calls and const aliases to find `DefinedNet<N>` (`.state` / `.define`).
   const findNet = (expr: TS.Node): TS.Type | undefined => {
     let cur = expr
@@ -694,9 +713,7 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
         if (fromNet) return fromNet
       }
       if (!decl) return undefined
-      if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
-        return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent), library)
-      }
+      if (ts.isBindingElement(decl)) return fromBinding(decl)
       if (ts.isVariableDeclaration(decl) && decl.initializer) return findNet(decl.initializer)
       if (ts.isPropertyAssignment(decl)) return findNet(decl.initializer)
       if (ts.isShorthandPropertyAssignment(decl)) return findNet(decl.name)
@@ -705,9 +722,7 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
     if (!ts.isIdentifier(cur)) return undefined
     const decl = resolveAlias(env, symbolOfExpr(env, cur))?.valueDeclaration
     if (!decl) return undefined
-    if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
-      return definedNetTypeOf(env, checker.getTypeAtLocation(decl.parent), library)
-    }
+    if (ts.isBindingElement(decl)) return fromBinding(decl)
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) return undefined
     return findNet(decl.initializer)
   }
