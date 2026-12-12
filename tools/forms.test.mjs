@@ -297,6 +297,40 @@ test('adding a key to Typed via inline, helper, utility, mapped, string-literal,
       },
       'sneaky',
     ],
+    [
+      'shadowed type parameter in nested generic wrapper (no stack overflow, catches inner conditional)',
+      {
+        'door/index.ts': miniDoor
+          .replace(
+            'type CallsKey<S>',
+            [
+              'type Inner<T> = T',
+              'type Outer<T> = Inner<T & { readonly outerKey?: () => void }>',
+              'type Extra<S> = S extends { extra: unknown } ? { readonly sneaky?: () => void } : {}',
+              'type CallsKey<S>',
+            ].join('\n'),
+          )
+          .replace('& CallsKey<S>', '& CallsKey<S> & Outer<Extra<S>>'),
+      },
+      'sneaky',
+    ],
+    [
+      'nested generic wrapper preserving outer type parameter across Partial<X>',
+      {
+        'door/index.ts': miniDoor
+          .replace(
+            'type CallsKey<S>',
+            [
+              'type Apply<T> = T',
+              'type Outer<X> = Apply<Partial<X>>',
+              'type Extra<S> = S extends { extra: unknown } ? { readonly sneaky?: () => void } : {}',
+              'type CallsKey<S>',
+            ].join('\n'),
+          )
+          .replace('& CallsKey<S>', '& CallsKey<S> & Outer<Extra<S>>'),
+      },
+      'sneaky',
+    ],
   ]
 
   for (const [label, files, expectedKey] of cases) {
@@ -682,6 +716,94 @@ export const s = state()({
 export const run = async () => {}
 `
   deepStrictEqual(checkTree({ 'exemplars/one.ts': localPrepareFnDecl }), [])
+
+  // Two-phase answer calling forward in `done` counts
+  const doneForward = `
+export const s = state()({
+  on: { GO: () => {} },
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+  run: (r) => r({ work: () => 1 }),
+  answers: (answer) => ({
+    A: answer({
+      work: () => 1,
+      done: (_out, { forward }) => forward('peer'),
+    }),
+  }),
+})
+export const run = async () => {}
+`
+  deepStrictEqual(checkTree({ 'exemplars/one.ts': doneForward }), [])
+
+  // Lexical scope isolation: sibling-function bindings must not satisfy `forward` or falsely reject a parameter `on`
+  const siblingForwardDecoy = `
+const unusedHelper = () => {
+  const handleA = (_a: unknown, { forward }: { forward: (t: string) => unknown }) => forward('peer')
+  return handleA
+}
+export const make = (handleA: () => number) =>
+  state()({
+    on: { GO: () => {} },
+    calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+    run: (r) => r({ work: () => 1 }),
+    answers: { A: handleA },
+  })
+export const run = async () => void unusedHelper
+`
+  const siblingForwardProblems = checkTree({ 'exemplars/one.ts': siblingForwardDecoy })
+  ok(
+    siblingForwardProblems.some((p) => p.includes("form 'forward': no wired exemplar declares it")),
+    siblingForwardProblems.join('; '),
+  )
+
+  const siblingEmptyOn = `
+const unusedHelper = () => {
+  const on = {}
+  return on
+}
+export const make = (on: { GO: () => void }) =>
+  state()({
+    on,
+    calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+    run: (r) => r({ work: () => 1 }),
+    answers: { A: (_a, { forward }) => forward('peer') },
+  })
+export const run = async () => void unusedHelper
+`
+  deepStrictEqual(checkTree({ 'exemplars/one.ts': siblingEmptyOn }), [])
+
+  // Parameter shadowing a module-level empty `on = {}` must NOT be treated as empty
+  const paramShadowsModuleEmpty = `
+const on = {}
+export const make = (on: { GO: () => void }) =>
+  state()({
+    on,
+    calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+    run: (r) => r({ work: () => 1 }),
+    answers: { A: (_a, { forward }) => forward('peer') },
+  })
+export const run = async () => void on
+`
+  deepStrictEqual(checkTree({ 'exemplars/one.ts': paramShadowsModuleEmpty }), [])
+
+  // Sibling block-scoped binding must NOT leak into an adjacent declaration
+  const siblingBlockForwardDecoy = `
+{
+  const handleA = (_a: unknown, { forward }: { forward: (t: string) => unknown }) => forward('peer')
+  void handleA
+}
+export const s = state()({
+  on: { GO: () => {} },
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+  run: (r) => r({ work: () => 1 }),
+  answers: { A: handleA },
+})
+export const run = async () => {}
+`
+  const siblingBlockProblems = checkTree({ 'exemplars/one.ts': siblingBlockForwardDecoy })
+  ok(
+    siblingBlockProblems.some((p) => p.includes("form 'forward': no wired exemplar declares it")),
+    siblingBlockProblems.join('; '),
+  )
 })
 
 test('forbidden grid cell, undefined cell, shared cell without differs, duplicate meanings, and graph/tables.ts drift fail', () => {
