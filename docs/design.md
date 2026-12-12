@@ -197,7 +197,8 @@ What a system adds for a program, each held by a claim:
   declares, none where it declares none or says nothing of peers, each told that peer's events as `Read` types them.
   Passing a net made by `defineNet` infers `N` from it; a resolving net (`defineNet<N>({ resolve })`) is refused at
   compile time and at run time, since it does not name one flat system. One held to no net takes any name. A peer is a
-  or a port, so the port of a transport is a peer as it is. A system held to a net is a `System` for whatever takes one.
+  function or a port, so the port of a transport is a peer as it is. A system held to a net is a `System` for whatever
+  takes one.
 - **A net's `peers` may be written optional.** The names it declares are its peers all the same, for a system as for
   `defineNet` and every form that tells or asks a peer, as `legacy` took them.
 - **Every function a program gives the system is called unbound**, as every function a definition gives is: what a
@@ -1159,11 +1160,10 @@ What it reads:
   called where some move out of the state left stays in the one that declares it, and not where every move out of it
   leaves that one too; where some may and some may not, it is called and said as uncertain. What could not be read of
   a call there may be any around it, as in a handler.
-- **Nothing a declaration releases is listed**: a hold is listed without its `release`, and a
-  work without its `finally` or what it gives `defer`. A release moves nothing, and what it sends is read as a
-  handler's is: whom a work's `defer` and a hold's cleanup tell, and what they ask and report,
-  are in `reaches`. Listing one kind of release, a work's `defer`s, beside its work would make the graph say some
-  releases and not others.
+- **Nothing a declaration releases is listed**: a hold is listed without its `release`, and a work without its
+  `finally` or what it gives `defer`. A release moves nothing: what a work's `defer` asks is in `reaches`, and what a
+  hold's `acquire` or cleanup reports is in the state's own events. Listing one kind of release, a work's `defer`s,
+  beside its work would make the graph say some releases and not others.
 - **What a step takes back is not begun** (`step.withdraws-what-it-ends`): a timer or a call that a handler, an
   `entered` or an `exit` arms or calls, and that a state the same step then leaves declares, by
   a move out of it or into it again, is never set or launched, and what its `expired` or `done` does is not done from

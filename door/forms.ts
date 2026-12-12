@@ -248,7 +248,7 @@ type RunResult =
  * settled (never as an unhandled rejection).
  */
 const cleanups = (
-  onLateError?: (error: unknown) => void,
+  onLateError: (error: unknown) => void,
 ): {
   readonly add: (fn: unknown) => () => void
   readonly run: () => RunResult
@@ -368,27 +368,6 @@ const cleanups = (
     return { kind: 'sync', threw: first }
   }
 
-  const settleLate = (target: unknown, thenFn: Fn): Chainable<void> => {
-    const box = deferredBox<void>()
-    adopt(
-      target,
-      thenFn,
-      () => box.resolve(undefined),
-      (error) => {
-        onLateError?.(error)
-        box.resolve(undefined)
-      },
-    )
-    return box.thenable
-  }
-
-  const trackLate = (target: unknown, thenFn: Fn): void => {
-    // Attach the rejection handler eagerly before chaining onto any prior pending late cleanup.
-    const settled = settleLate(target, thenFn)
-    const prev = pending
-    pending = prev !== undefined ? prev.then(() => settled) : settled
-  }
-
   return {
     add: (fn) => {
       if (typeof fn !== 'function') throw new TypeError('what is deferred is a function, to run as it is let go')
@@ -401,47 +380,44 @@ const cleanups = (
           if (at >= 0) list.splice(at, 1)
         }
       }
-      // One added once all have run runs at once (chained after any pending late cleanup)
+      // One added once all have run runs at once, chained sequentially after any prior pending cleanup.
+      // Reserve `slot` and update `pending` BEFORE invoking `prev.then` / `runOne` so a nested `defer`
+      // registered synchronously inside `one` chains AFTER `slot` and can never be clobbered.
       if (ran) {
-        if (pending !== undefined) {
-          const prev = pending
-          pending = prev.then(() => {
-            let result: unknown
-            try {
-              result = one()
-            } catch (error) {
-              onLateError?.(error)
-              return undefined
-            }
-            const inspected = inspectThenable(result)
-            if (inspected.kind === 'threw') {
-              onLateError?.(inspected.error)
-              return undefined
-            }
-            if (inspected.kind === 'then') return settleLate(inspected.target, inspected.fn)
-            return undefined
-          })
-          return () => {}
-        }
-        let result: unknown
-        try {
-          result = one()
-        } catch (error) {
-          if (onLateError !== undefined) {
+        const slot = deferredBox<void>()
+        const prev = pending
+        pending = slot.thenable
+        const runOne = (): void => {
+          let result: unknown
+          try {
+            result = one()
+          } catch (error) {
             onLateError(error)
-            return () => {}
+            slot.resolve(undefined)
+            return
           }
-          throw error
-        }
-        const inspected = inspectThenable(result)
-        if (inspected.kind === 'threw') {
-          if (onLateError !== undefined) {
+          const inspected = inspectThenable(result)
+          if (inspected.kind === 'threw') {
             onLateError(inspected.error)
-            return () => {}
+            slot.resolve(undefined)
+            return
           }
-          throw inspected.error
+          if (inspected.kind === 'then') {
+            adopt(
+              inspected.target,
+              inspected.fn,
+              () => slot.resolve(undefined),
+              (error) => {
+                onLateError(error)
+                slot.resolve(undefined)
+              },
+            )
+            return
+          }
+          slot.resolve(undefined)
         }
-        if (inspected.kind === 'then') trackLate(inspected.target, inspected.fn)
+        if (prev !== undefined) prev.then(runOne)
+        else runOne()
         return () => {}
       }
       list.push(one)

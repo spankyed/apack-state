@@ -994,6 +994,226 @@ for (const [name, kernel] of kernels) {
       equal(defects, [])
     }
 
+    // 12. Late defer nesting another async defer (both when prior pending is fulfilled and while settleAll awaits it)
+    //     never clobbers pending: drain, settled, and idle all wait until the nested cleanup settles
+    {
+      const { sys, defects } = on(t, kernel)
+      const makeGate = () => {
+        let resolve
+        const promise = new Promise((res) => {
+          resolve = res
+        })
+        return { promise, resolve }
+      }
+      const firstGate = makeGate()
+      const nestedGate = makeGate()
+      let nestedDone = false
+      const order = []
+      sys.startFor(
+        'owner-nested-late',
+        's',
+        state()({
+          run: (run) =>
+            run({
+              work: async (_input, { signal, defer }) => {
+                // First async cleanup settles quickly, leaving `pending` fulfilled before late defer runs
+                defer(async () => {
+                  await Promise.resolve()
+                  order.push('initial')
+                })
+                await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                await sleep(5)
+                // Late defer synchronously registers a nested async defer (must not be clobbered by outer pending)
+                defer(() => {
+                  order.push('late-outer')
+                  defer(async () => {
+                    order.push('late-first-start')
+                    await firstGate.promise
+                    // While `settleAll` is awaiting `firstGate`, queue a second nested async defer
+                    defer(async () => {
+                      order.push('late-second-start')
+                      await nestedGate.promise
+                      nestedDone = true
+                      order.push('late-second-end')
+                    })
+                    order.push('late-first-end')
+                  })
+                })
+              },
+              done: () => {},
+            }),
+        }),
+      )
+      await sleep(10)
+      let drained = false
+      let settled = false
+      const drainP = sys.drain('owner-nested-late').then(() => {
+        drained = true
+      })
+      const settledP = sys.settled().then(() => {
+        settled = true
+      })
+      await sleep(20)
+      equal(nestedDone, false)
+      equal([drained, settled, sys.idle()], [false, false, false], 'drain/settled/idle wait on nested late defer')
+      firstGate.resolve()
+      await sleep(15)
+      equal(nestedDone, false)
+      equal(
+        [drained, settled, sys.idle()],
+        [false, false, false],
+        'settleAll keeps waiting on a second nested late defer queued while awaiting the first',
+      )
+      nestedGate.resolve()
+      await Promise.all([drainP, settledP])
+      equal(nestedDone, true)
+      equal([drained, settled, sys.idle()], [true, true, true])
+      equal(order, [
+        'initial',
+        'late-outer',
+        'late-first-start',
+        'late-first-end',
+        'late-second-start',
+        'late-second-end',
+      ])
+      equal(defects, [])
+    }
+
+    // 13. A defer registered while cleanups are actively draining joins the LIFO pass and fails the work (not a defect)
+    {
+      const { sys, defects } = on(t, kernel)
+      const order = []
+      const s = sys.start(
+        's',
+        state()({
+          data: { outcome: 'pending' },
+          run: (run) =>
+            run({
+              work: async (_input, { defer }) => {
+                defer(() => {
+                  order.push('c1')
+                })
+                defer(async () => {
+                  order.push('c2-start')
+                  await Promise.resolve()
+                  defer(async () => {
+                    order.push('c2-nested')
+                    await Promise.resolve()
+                    throw new Error('nested-draining-boom')
+                  })
+                  order.push('c2-end')
+                })
+                return 'ok'
+              },
+              done: (outcome) => ({ data: { outcome: outcome.ok ? 'ok' : outcome.failure.message } }),
+            }),
+        }),
+      )
+      await sys.settled()
+      equal(order, ['c2-start', 'c2-end', 'c2-nested', 'c1'], 'nested defer joins active LIFO drain before c1')
+      equal(sys.read(s)?.data.outcome, 'nested-draining-boom', 'nested draining rejection fails the work')
+      equal(defects, [], 'normal-end nested draining rejection is work failure, not a defect')
+    }
+
+    // 14. Function thenables, throwing .then getter in shortHold, self-cyclic thenable, and double-settling thenable
+    {
+      const { sys, defects } = on(t, kernel)
+      let fnReleased = false
+      let releaseFnDefer
+      const fnThenable = (fn) => {
+        const callable = () => {}
+        // oxlint-disable-next-line unicorn/no-thenable -- testing function thenables
+        callable.then = fn
+        return callable
+      }
+      const throwingGetter = () =>
+        // oxlint-disable-next-line unicorn/no-thenable -- testing throwing .then getter in shortHold
+        Object.defineProperty({}, 'then', {
+          get() {
+            throw new Error('shorthold-getter-boom')
+          },
+        })
+      const s = sys.start(
+        's',
+        state()({
+          data: { cycleOutcome: 'pending', doubleOutcome: 'pending', fnOutcome: 'pending' },
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              holds: (hold) => ({
+                fnHold: hold(() =>
+                  fnThenable((ok) => {
+                    setTimeout(
+                      () =>
+                        ok(() => {
+                          fnReleased = true
+                        }),
+                      5,
+                    )
+                  }),
+                ),
+                badHold: hold(() => throwingGetter()),
+              }),
+              loads: (load) => ({
+                fnDefer: load({
+                  work: (_input, { defer }) => {
+                    defer(() =>
+                      fnThenable((ok) => {
+                        releaseFnDefer = () => ok(undefined)
+                      }),
+                    )
+                    return 'fn-ok'
+                  },
+                  done: (outcome) => ({ data: { fnOutcome: outcome.ok ? outcome.value : outcome.failure.message } }),
+                }),
+                cyclicDefer: load({
+                  work: (_input, { defer }) => {
+                    defer(() => {
+                      const self = {}
+                      // oxlint-disable-next-line unicorn/no-thenable -- testing self-cyclic thenable
+                      self.then = (ok) => ok(self)
+                      return self
+                    })
+                    return 'never'
+                  },
+                  done: (outcome) => ({ data: { cycleOutcome: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
+                doubleSettle: load({
+                  work: (_input, { defer }) => {
+                    defer(() =>
+                      fnThenable((ok, err) => {
+                        ok(undefined)
+                        err(new Error('ignored-second-settle'))
+                      }),
+                    )
+                    return 'double-ok'
+                  },
+                  done: (outcome) => ({
+                    data: { doubleOutcome: outcome.ok ? outcome.value : outcome.failure.message },
+                  }),
+                }),
+              }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(25)
+      equal(sys.read(s)?.data.fnOutcome, 'pending', 'work waits on function thenable returned by defer')
+      equal(typeof releaseFnDefer, 'function', 'function thenable .then was invoked by defer')
+      releaseFnDefer()
+      await sleep(10)
+      equal(sys.read(s)?.data.fnOutcome, 'fn-ok', 'function thenable in defer settles cleanly')
+      ok(/cycle/i.test(sys.read(s)?.data.cycleOutcome ?? ''), sys.read(s)?.data.cycleOutcome)
+      equal(sys.read(s)?.data.doubleOutcome, 'double-ok', 'adopt enforces once-semantics on double-settling thenable')
+      await sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal(fnReleased, true, 'function thenable in shortHold runs its cleanup on release')
+      equal(defects.length, 1, 'throwing .then getter in shortHold raises one defect')
+      ok(/shorthold-getter-boom/.test(defects[0]), defects[0])
+    }
+
     await sleep(15)
     equal(unhandled, [], 'zero unhandled rejections across all async cleanup cases')
   })

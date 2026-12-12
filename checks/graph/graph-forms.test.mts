@@ -315,23 +315,29 @@ export const appDefine = appNet.define
       )
       deepStrictEqual(edges(viaNamespace!), ['tell peer audit LOG'])
       deepStrictEqual(edges(viaHolder!), ['tell peer audit LOG'])
-      // A shared definition passed to `net.define` or a destructured `define` stays read-only for spreads,
-      // because the analyser recognises both as library state builders.
-      const [, spreadFromMember, , spreadFromDestructured] = compiled(`
+      // A shared definition passed to `net.define`, a destructured `define`, or an aliased destructured `define` stays
+      // read-only for spreads, because the analyser recognises all three as library state builders.
+      const [, spreadFromMember, , spreadFromDestructured, , spreadFromAliased] = compiled(`
 type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
 type S = { states: { a: {}; b: {} } }
 const net = defineNet<Net>()
 const { define } = net
+const { define: aliasedDefine } = net
 const defA = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
 const defB = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defC = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
 export const m1 = net.define('box')<S>()(defA)
 export const m2 = state<S, { type: 'GO' }>()({ ...defA })
 export const d1 = define('box')<S>()(defB)
-export const d2 = state<S, { type: 'GO' }>()({ ...defB })`)
+export const d2 = state<S, { type: 'GO' }>()({ ...defB })
+export const a1 = aliasedDefine('box')<S>()(defC)
+export const a2 = state<S, { type: 'GO' }>()({ ...defC })`)
       strictEqual(spreadFromMember!.complete, true)
       strictEqual(spreadFromDestructured!.complete, true)
+      strictEqual(spreadFromAliased!.complete, true)
       deepStrictEqual(messages(spreadFromMember!), [])
       deepStrictEqual(messages(spreadFromDestructured!), [])
+      deepStrictEqual(messages(spreadFromAliased!), [])
     },
   ],
   // holds: graph.reaches
