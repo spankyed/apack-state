@@ -176,7 +176,7 @@ const made = runtime(core)
  * (`system<N>(options)`). A net that declares arguments of `undefined` or `void` alone is refused with the fix.
  */
 export const system: {
-  <N extends Net>(net: DefinedNet<N, false>, options?: Options): System<N>
+  <N extends Net>(net: DefinedNet<N, false> & NetArgsDeclared<N>, options?: Options): System<N>
   <N extends Net = never>(this: NetArgsDeclared<N>, options?: Options): System<N>
 } = <N extends Net = never>(first?: DefinedNet<N, false> | Options, second?: Options): System<N> => {
   let options: Options

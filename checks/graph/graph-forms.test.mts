@@ -338,6 +338,50 @@ export const a2 = state<S, { type: 'GO' }>()({ ...defC })`)
       deepStrictEqual(messages(spreadFromMember!), [])
       deepStrictEqual(messages(spreadFromDestructured!), [])
       deepStrictEqual(messages(spreadFromAliased!), [])
+      // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
+      // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
+      for (const untrusted of [
+        `
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+let { define } = defineNet<Net>()
+define = define
+export const mut = define('box')<Shape>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+        `
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+let net = defineNet<Net>()
+net = net
+export const mut = net.state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+        `
+import type { DefinedNet } from '${door}'
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+const mk = (): DefinedNet<Net> => defineNet<Net>()
+export const mut = mk().define('box')<Shape>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+        `
+import type { DefinedNet } from '${door}'
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type Shape = { arms: { u: 'single' }; states: { a: {} } }
+const sub: { on: { GO: (e: { type: 'GO' }, s: { arm: (k: 'u') => void }) => void } } = { on: { GO: () => {} } }
+const mk = (): DefinedNet<Net> => defineNet<Net>()
+const { state: s } = mk()
+export const mut = s<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: sub } })
+export const g = state<Shape, { type: 'GO' }>()({ initial: 'a', arms: ({ single }) => ({ u: single({ after: 5, expired: () => {} }) }), states: { a: { ...sub } } })`,
+      ]) {
+        const [, g] = compiled(untrusted)
+        strictEqual(
+          messages(g!).some((m) => m.includes('nothing arms u')),
+          false,
+          `untrusted builder must not emit false dead-timer finding: ${messages(g!).join('; ')}`,
+        )
+      }
     },
   ],
   // holds: graph.reaches

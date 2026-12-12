@@ -496,6 +496,63 @@ const isDefinedNetMember = (
   return Boolean(parent && ts.isInterfaceDeclaration(parent) && parent.name.text === 'DefinedNet')
 }
 
+/** Whether `expr` traces strictly through parens, `satisfies`, and `const` bindings to a direct `defineNet(...)` call in `stateFile`. */
+const isDirectDefineNet = (
+  env: GraphEnv,
+  expr: TS.Node,
+  stateFile: TS.SourceFile,
+  seen = new Set<TS.Node>(),
+): boolean => {
+  const { ts, checker } = env
+  let cur = expr
+  while (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression
+  if (seen.has(cur)) return false
+  seen.add(cur)
+  if (ts.isCallExpression(cur)) {
+    let callee: TS.Node = cur.expression
+    while (ts.isParenthesizedExpression(callee) || ts.isSatisfiesExpression(callee)) callee = callee.expression
+    if (!ts.isIdentifier(callee)) return false
+    const sym = resolveAlias(env, symbolOfExpr(env, callee))
+    const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+    return (
+      decl !== undefined &&
+      decl.getSourceFile() === stateFile &&
+      ts.isVariableDeclaration(decl) &&
+      ts.isIdentifier(decl.name) &&
+      decl.name.text === 'defineNet'
+    )
+  }
+  if (ts.isIdentifier(cur)) {
+    const sym = resolveAlias(env, symbolOfExpr(env, cur))
+    const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+    if (
+      decl &&
+      ts.isVariableDeclaration(decl) &&
+      Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
+      decl.initializer
+    ) {
+      return isDirectDefineNet(env, decl.initializer, stateFile, seen)
+    }
+  }
+  if (ts.isPropertyAccessExpression(cur) && ts.isIdentifier(cur.expression)) {
+    const baseSym = symbolOfExpr(env, cur.expression)
+    const baseDecl = baseSym?.valueDeclaration ?? baseSym?.declarations?.[0]
+    if (baseDecl && ts.isNamespaceImport(baseDecl)) {
+      const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
+      const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
+      if (
+        decl &&
+        ts.isVariableDeclaration(decl) &&
+        Boolean(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) &&
+        decl.initializer
+      ) {
+        return isDirectDefineNet(env, decl.initializer, stateFile, seen)
+      }
+    }
+  }
+  return false
+}
+
 const isLibraryStateBuilder = (
   env: GraphEnv,
   expr: TS.Node,
@@ -518,11 +575,22 @@ const isLibraryStateBuilder = (
   const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
   if (!decl) return false
   if (decl.getSourceFile() === stateFile) {
-    if (isDefinedNetMember(env, decl, stateFile, callCount)) return true
+    if (isDefinedNetMember(env, decl, stateFile, callCount)) {
+      return ts.isPropertyAccessExpression(cur) && isDirectDefineNet(env, cur.expression, stateFile, seen)
+    }
     const name = BUILDERS[callCount]
     return name !== undefined && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === name
   }
   if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
+    const varDecl = decl.parent.parent
+    if (
+      !ts.isVariableDeclaration(varDecl) ||
+      !(ts.getCombinedNodeFlags(varDecl) & ts.NodeFlags.Const) ||
+      !varDecl.initializer ||
+      !isDirectDefineNet(env, varDecl.initializer, stateFile, seen)
+    ) {
+      return false
+    }
     const key = decl.propertyName
       ? ts.isIdentifier(decl.propertyName) || ts.isStringLiteralLike(decl.propertyName)
         ? decl.propertyName.text

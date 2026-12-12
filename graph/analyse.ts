@@ -746,7 +746,7 @@ const analyseState = (
   const exitOf = new Set<TS.Node>()
   /** What each handler, `entered` and `exit` written raises, and whether every run of it that does not throw does. */
   const raisedBy = new Map<TS.Node, Array<{ readonly type: string; readonly always: boolean }>>()
-  /** What is raised as each state is entered or left: by its `entered`, its `exit` and what is given its `onExit`. */
+  /** What is raised as each state is entered or left: by its `entered` and its `exit`. */
   const raisedInMoves = new Map<string, Set<string>>()
   const raisesInMoves = (path: string): Set<string> => {
     let found = raisedInMoves.get(path)
@@ -808,7 +808,7 @@ const analyseState = (
     })
   }
   /**
-   * Makes what each handler, `entered`, `exit` and what is given `onExit` arms and calls, by whether the step it runs
+   * Makes what each handler, `entered` and `exit` arms and calls, by whether the step it runs
    * in leaves the state that declares the timer or the call. A step takes back what it began in a state it leaves, by
    * any route (`step.withdraws-what-it-ends`): the handler's own move; the move an `entered` gives, made once the move
    * that entered its state has entered everything; the moves out of the state an `exit` runs as it is left; and what
@@ -1044,9 +1044,9 @@ const analyseState = (
       const raised = (from: TS.Node | undefined): string[] =>
         !from || tellsOwn.has(from) ? ['*'] : (raisedBy.get(from) ?? []).map((each) => each.type)
       if (at.leaves !== undefined) {
-        // An exit, and what is given `onExit`, runs in each step that leaves its state, and in no other.
+        // An exit runs in each step that leaves its state, and in no other.
         const exit = by !== undefined && exitOf.has(by) ? by : undefined
-        const label = where(at.leaves, exit ? 'exit' : 'onExit')
+        const label = where(at.leaves, 'exit')
         const { to, unknown } = movesOutOf(at.leaves)
         const stay = to.filter((target) => inside(target, declaring)).length
         // The move that leaves the state runs its exits whole, and is not halted partway.

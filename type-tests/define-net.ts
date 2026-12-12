@@ -1,6 +1,6 @@
 // `defineNet`: declaring a net once and reusing `net.define(name)`, `net.state`, and `system(net, options)` without
 // repeating `<N>` or `{ peers }`. Nothing here runs.
-import { defineNet, system, type DefinedNet, type Handle, type State } from '../package/index.ts'
+import { defineNet, system, type DefinedNet, type Handle, type Net, type State } from '../package/index.ts'
 
 type AppNet = {
   here: {
@@ -180,3 +180,11 @@ export const packNet = defineNet<AppNet>({ peers: { git: true }, resolve: (name)
 packNet satisfies DefinedNet<AppNet, true>
 // @ts-expect-error resolving nets must not be passed to system(net)
 export const badResolvingSystem = system(packNet)
+
+// A hand-typed `DefinedNet<BadNet, false>` declaring `args: undefined` is still refused by `system(net)`
+declare const handBadNet: DefinedNet<BadNet, false>
+// @ts-expect-error net declaring args: undefined is refused by system(net)
+export const badNetSystem = system(handBadNet)
+
+// Generic wrapper over `DefinedNet<N, false>` still compiles cleanly with `system(net)`
+export const makeGenericSystem = <N extends Net>(net: DefinedNet<N, false>) => system(net)

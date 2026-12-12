@@ -1543,6 +1543,40 @@ for (const [name, kernel] of kernels) {
     ok(/could not close/.test(defects[0]), defects[0])
   })
 
+  test(`${name}: a short hold returning undefined (sync or async) enters and leaves cleanly with zero defects`, async (t) => {
+    const { sys, defects } = make(t, kernel)
+    const ran = []
+    const s = sys.start(
+      's',
+      state()({
+        initial: 'on',
+        on: { OFF: () => ({ at: 'off' }) },
+        states: {
+          on: {
+            holds: (hold) => ({
+              syncEmpty: hold(() => {
+                ran.push('sync')
+                return undefined
+              }),
+              asyncEmpty: hold(async () => {
+                await Promise.resolve()
+                ran.push('async')
+                return undefined
+              }),
+            }),
+          },
+          off: {},
+        },
+      }),
+    )
+    await sys.settled()
+    equal([...ran].sort(), ['async', 'sync'])
+    sys.send(s, { type: 'OFF' })
+    await sys.settled()
+    equal(sys.read(s).at, 'off')
+    equal(defects, [], 'short holds returning undefined raise no defects on acquire or release')
+  })
+
   test(`${name}: a short hold reports to an internal handler which tells by its state's names and reports to its starter`, async (t) => {
     const { sys, defects } = make(t, kernel)
     const heard = []
