@@ -1273,10 +1273,11 @@ export namespace NS {
     async () => {
       const helper = `import { state, defineNet } from '${door}'
 export const s = state
+export const dn = defineNet
 export const net = defineNet<{ here: {}; peers: {}; views: {} }>()
 export const { state: ds } = defineNet<{ here: {}; peers: {}; views: {} }>()
 `
-      // 1. Mutable `let` receiver holding a namespace import whose exports are const/BindingElement aliases
+      // 1. Mutable `let` receiver holding a namespace import whose exports are const/BindingElement aliases, DefinedNet, or defineNet
       for (const prop of ['s', 'ds'] as const) {
         const source = `import * as helper from './helper.ts'
 ${SUB}let m = helper
@@ -1288,6 +1289,32 @@ export const mut = m.${prop}<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} st
 ${stateWith('{ ...sub }')}`
         notDenied(await seen(source, { beside: { 'helper.ts': helper } }))
       }
+      notDenied(
+        await seen(
+          `import * as helper from './helper.ts'
+${SUB}let m = helper
+m = {
+  ...helper,
+  net: { state: () => (d: { states: { a: Tabled } }) => { d.states.a.on.GO = armsU; return d } },
+} as unknown as typeof helper
+export const mut = m.net.state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+${stateWith('{ ...sub }')}`,
+          { beside: { 'helper.ts': helper } },
+        ),
+      )
+      notDenied(
+        await seen(
+          `import * as helper from './helper.ts'
+${SUB}let m = helper
+m = {
+  ...helper,
+  dn: () => ({ state: () => (d: { states: { a: Tabled } }) => { d.states.a.on.GO = armsU; return d } }),
+} as unknown as typeof helper
+export const mut = m.dn<{ here: {}; peers: {}; views: {} }>().state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+${stateWith('{ ...sub }')}`,
+          { beside: { 'helper.ts': helper } },
+        ),
+      )
       // 2. Qualified `import x = NS.d.prop` through a mutable namespace `export import`
       for (const nsBody of [
         `import * as doorMod from '${door}'
