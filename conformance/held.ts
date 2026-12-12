@@ -296,4 +296,105 @@ export const held: readonly Case[] = [
       equal([kept, frozen], [['b.ts'], true], 'one kept while its state stays is handled when the path moves, frozen')
     },
   },
+
+  // holds: held.declared
+  {
+    name: 'a hold whose args throws or gives a non-plain value, cycle, or thenable is a defect and is not acquired',
+    run: (kernel) => {
+      class Connection {
+        readonly id = 1
+      }
+      const acquire = (): void => {}
+      const release = (): void => {}
+      const makeThenable = (): Record<string, unknown> => {
+        const box: Record<string, unknown> = {}
+        // oxlint-disable-next-line unicorn/no-thenable
+        box['then'] = () => {}
+        return box
+      }
+      const makeFnThenable = (): (() => void) & Record<string, unknown> => {
+        const fn = Object.assign(() => {}, {} as Record<string, unknown>)
+        // oxlint-disable-next-line unicorn/no-thenable
+        fn['then'] = () => {}
+        return fn
+      }
+      const makeCycle = (): Record<string, unknown> => {
+        const box: Record<string, unknown> = {}
+        box['self'] = box
+        return box
+      }
+      const bad = define({
+        data: { n: 1 },
+        holds: {
+          nonPlainMap: { args: () => new Map([['a', 1]]), acquire, release },
+          nonPlainClass: { args: () => new Connection(), acquire, release },
+          cyclic: { args: () => makeCycle(), acquire, release },
+          objThenable: { args: () => makeThenable(), acquire, release },
+          fnThenable: { args: () => makeFnThenable(), acquire, release },
+          throws: {
+            args: () => {
+              throw new Error('args boom')
+            },
+            acquire,
+            release,
+          },
+        },
+      })
+      const b = bench(kernel)
+      const started = b.start('s', bad)
+      equal(of(started, 'acquire'), [], 'none of the refused holds is acquired')
+      ok(kernel.idle(b.config), 'and nothing is left acquiring')
+      const defects = of(started, 'defect')
+      equal(defects.length, 6, 'each refused hold reports one defect')
+      ok(
+        defects.some((d) => d.message.includes('hold nonPlainMap') && d.message.includes('not plain data (Map)')),
+        'non-plain Map is named in the defect',
+      )
+      ok(
+        defects.some(
+          (d) => d.message.includes('hold nonPlainClass') && d.message.includes('not plain data (Connection)'),
+        ),
+        'non-plain class instance is named in the defect',
+      )
+      ok(
+        defects.some((d) => d.message.includes('hold cyclic') && d.message.includes('holds itself')),
+        'cycle is named in the defect',
+      )
+      ok(
+        defects.some(
+          (d) =>
+            d.message.includes('hold objThenable') &&
+            d.message.includes('is synchronous, and gives what could be awaited'),
+        ),
+        'object thenable is refused as synchronous',
+      )
+      ok(
+        defects.some(
+          (d) =>
+            d.message.includes('hold fnThenable') &&
+            d.message.includes('is synchronous, and gives what could be awaited'),
+        ),
+        'function thenable is refused as synchronous',
+      )
+      ok(
+        defects.some(
+          (d) => d.message.includes('hold throws') && d.message.includes('args boom') && d.error instanceof Error,
+        ),
+        'a thrown error attaches error to the defect',
+      )
+
+      // A refused hold does not prevent a valid sibling hold on the same state from acquiring
+      const mixed = define({
+        data: { dir: '/ok' },
+        holds: {
+          bad: { args: () => new Date(0), acquire, release },
+          good: { args: (data) => ({ dir: data['dir'] }), acquire, release },
+        },
+      })
+      const m = bench(kernel)
+      const mixedOut = m.start('m', mixed)
+      equal(of(mixedOut, 'defect').length, 1, 'only the bad hold reports a defect')
+      equal(only(mixedOut, 'acquire').input, { dir: '/ok' }, 'and the valid sibling hold still acquires')
+    },
+  },
 ]

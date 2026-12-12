@@ -777,3 +777,83 @@ export const doneInput = [
     },
   }),
 ]
+
+// Bare return refuse(...) from prepare (with or without done) compiles and excludes Refusal from work/done input
+// holds: answer.typed
+export const prepareBareRefusal = [
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: ({ after }, { refuse }) => (after === '' ? refuse('empty', 'need text') : after.length),
+            work: async (input) => {
+              const len: number = input
+              return len
+            },
+            done: (_outcome, { input }) => {
+              const len: number = input
+              void len
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            prepare: ({ after }, { refuse }) => (after === '' ? refuse('empty', 'need text') : after.length),
+            work: async (input) => {
+              const len: number = input
+              void len
+              return 'added' as const
+            },
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            // @ts-expect-error undeclared refusal kind in bare return from prepare (with done)
+            prepare: (_args, { refuse }) => refuse('other', 'not declared'),
+            work: async () => 1,
+            done: () => 'added' as const,
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+  inputCounter({
+    data: { count: 0 },
+    initial: 'open',
+    states: {
+      open: {
+        answers: (answer) => ({
+          PREP: answer({
+            // @ts-expect-error undeclared refusal kind in bare return from prepare (without done)
+            prepare: (_args, { refuse }) => refuse('other', 'not declared'),
+            work: async () => 'added' as const,
+          }),
+        }),
+      },
+      closed,
+    },
+  }),
+]
