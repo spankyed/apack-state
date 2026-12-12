@@ -1140,7 +1140,12 @@ for (const [name, kernel] of kernels) {
       const s = sys.start(
         's',
         state()({
-          data: { cycleOutcome: 'pending', doubleOutcome: 'pending', fnOutcome: 'pending' },
+          data: {
+            cycleOutcome: 'pending',
+            indirectCycleOutcome: 'pending',
+            doubleOutcome: 'pending',
+            fnOutcome: 'pending',
+          },
           initial: 'active',
           on: { LEAVE: () => ({ at: 'done' }) },
           states: {
@@ -1183,6 +1188,21 @@ for (const [name, kernel] of kernels) {
                   },
                   done: (outcome) => ({ data: { cycleOutcome: outcome.ok ? 'ok' : outcome.failure.message } }),
                 }),
+                indirectCyclicDefer: load({
+                  work: (_input, { defer }) => {
+                    defer(() => {
+                      const a = {}
+                      const b = {}
+                      // oxlint-disable-next-line unicorn/no-thenable -- testing multi-node thenable cycle
+                      a.then = (ok) => ok(b)
+                      // oxlint-disable-next-line unicorn/no-thenable -- testing multi-node thenable cycle
+                      b.then = (ok) => ok(a)
+                      return a
+                    })
+                    return 'never'
+                  },
+                  done: (outcome) => ({ data: { indirectCycleOutcome: outcome.ok ? 'ok' : outcome.failure.message } }),
+                }),
                 doubleSettle: load({
                   work: (_input, { defer }) => {
                     defer(() =>
@@ -1210,6 +1230,7 @@ for (const [name, kernel] of kernels) {
       await sleep(10)
       equal(sys.read(s)?.data.fnOutcome, 'fn-ok', 'function thenable in defer settles cleanly')
       ok(/cycle/i.test(sys.read(s)?.data.cycleOutcome ?? ''), sys.read(s)?.data.cycleOutcome)
+      ok(/cycle/i.test(sys.read(s)?.data.indirectCycleOutcome ?? ''), sys.read(s)?.data.indirectCycleOutcome)
       equal(sys.read(s)?.data.doubleOutcome, 'double-ok', 'adopt enforces once-semantics on double-settling thenable')
       await sys.send(s, { type: 'LEAVE' })
       await sys.settled()

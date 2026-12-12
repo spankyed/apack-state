@@ -110,3 +110,9 @@ export const anyState = state<AnyShape>()({ data: anyData })
 sys.start('a1', anyState, { id: 'ok', extra: 1 })
 // @ts-expect-error missing required `extra` (from `givenOf<any>()`)
 sys.start('a2', anyState, { id: 'ok' })
+
+// `undefined`-typed initialized fields stay in `data` (never misclassified as `given`)
+const undefData = { id: givenOf<string>(), empty: undefined as undefined }
+type UndefShape = InferShape<{ data: typeof undefData }>
+export const undefState = state<UndefShape>()({ data: undefData })
+sys.start('u1', undefState, { id: 'ok' })

@@ -42,18 +42,19 @@ const inspectThenable = (value: unknown): Inspected => {
   return typeof fn === 'function' ? { kind: 'then', target: value, fn: fn as Fn } : { kind: 'value', value }
 }
 
-/** Assimilates a Promises/A+ thenable (once-semantics, recursive unwrapping, catching throws from `.then`). */
+/** Assimilates a Promises/A+ thenable (once-semantics, cycle detection, recursive unwrapping, catching throws from `.then`). */
 const adopt = (
   target: unknown,
   thenFn: Fn,
   onFulfilled: (value: unknown) => void,
   onRejected: (error: unknown) => void,
+  seen: Set<unknown> = new Set([target]),
 ): void => {
   let done = false
   const resolve = (value: unknown): void => {
     if (done) return
     done = true
-    if (value === target) {
+    if (seen.has(value)) {
       onRejected(new TypeError('Chaining cycle detected'))
       return
     }
@@ -63,7 +64,8 @@ const adopt = (
       return
     }
     if (next.kind === 'then') {
-      adopt(next.target, next.fn, onFulfilled, onRejected)
+      seen.add(next.target)
+      adopt(next.target, next.fn, onFulfilled, onRejected, seen)
       return
     }
     onFulfilled(next.value)
@@ -132,6 +134,7 @@ const deferredBox = <T>(): DeferredBox<T> => {
         inspected.fn,
         (inner) => fulfill(inner as T),
         (error) => fail(error),
+        new Set<unknown>([thenable, inspected.target]),
       )
       return
     }

@@ -689,16 +689,16 @@ contract's definition back, having checked it. The shape says the fields of each
   `answered(...)` and `prepared(...)` are given: a promise in either does not compile.
   A promise is a value whose `then` is a function. A field named `then` that holds anything else is data, and
   compiles.
-- **A net is declared once with `defineNet<Net>({ resolve?, peers })`**: it returns `{ state, define }`, where
-  `net.state` builds a state in that net and `net.define(name, ...)` binds to a state named in `Net['here']` so its
-  events and asks come from the net. The net names the states of its system with the events and asks each takes, the
-  peers of its system, which a net with none need not name, and the views it may follow. What a handler tells, what its
-  work asks and what it follows are then held to it: a name the net does not have, an event that state does not take
-  and rows of another type do not compile. Neither does a name that may be one of several, nor work written for no net,
-  which could ask any name.
+- **A net is declared once with `defineNet<Net>({ resolve?, peers })`**: it returns `{ state, define, peers, resolve }`,
+  where `net.state` builds a state in that net and `net.define(name)<S, I>()(def)` binds to a state named in
+  `Net['here']` so its events and asks come from the net. The net names the states of its system with the events and
+  asks each takes, the peers of its system, which a net with none need not name, and the views it may follow. What a
+  handler tells, what its work asks and what it follows are then held to it: a name the net does not have, an event
+  that state does not take and rows of another type do not compile. Neither does a name that may be one of several, nor
+  work written for no net, which could ask any name.
 - **Typed `given` fields**: `givenOf<T>()` returns the contract's own `given` symbol typed as `GivenField<T>`, so a
-  data literal carries its `given` types directly and `InferShape<typeof data>` derives the shape's `data` and `given`
-  fields without repeating them.
+  data literal carries its `given` types directly and `InferShape<{ data: typeof data, ... }>` derives the shape's
+  `data` and `given` fields without repeating them.
 - **A peer is told and asked by its name, as a state of the system is**: `tell('backend', e)` and work's
   `ask('backend', ASK, args)`, as well as `{ peer: 'backend' }`. The door tells the two apart by the names given as
   `peers`, which a net with peers is given: a record of every peer's name and no other, `{ backend: true }`, since a
