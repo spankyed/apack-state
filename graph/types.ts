@@ -478,7 +478,8 @@ const definedNetTypeOf = (env: GraphEnv, type: TS.Type, library: TS.SourceFile |
   const { ts } = env
   for (const prop of type.getProperties()) {
     if (!prop.name.startsWith('__@DEFINED_NET@')) continue
-    const decl = prop.valueDeclaration ?? prop.declarations?.[0]
+    if ((prop.declarations?.length ?? 0) !== 1) return undefined
+    const decl = prop.declarations![0]
     if (
       decl &&
       decl.getSourceFile() === library &&
@@ -719,7 +720,7 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
     if (ts.isBindingElement(decl)) return fromBinding(decl)
     if (ts.isPropertyAssignment(decl)) return findNet(decl.initializer)
     if (ts.isShorthandPropertyAssignment(decl)) return findNet(decl.name)
-    if (ts.isVariableDeclaration(decl) && decl.initializer) return findNet(decl.initializer)
+    if (ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) return findNet(decl.initializer)
     if (ts.isExportAssignment(decl)) return findNet(decl.expression)
     return undefined
   }
@@ -733,6 +734,7 @@ export const peersOf = (env: GraphEnv, node: TS.CallExpression, library?: TS.Sou
     if (seen.has(decl)) return undefined
     seen.add(decl)
     if (!ts.isObjectBindingPattern(decl.parent)) return undefined
+    if (ts.isVariableDeclaration(decl.parent.parent) && !isLocalConst(env, decl.parent.parent)) return undefined
     const key = decl.propertyName
       ? propName(env, decl.propertyName)
       : ts.isIdentifier(decl.name)

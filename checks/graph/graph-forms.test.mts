@@ -565,6 +565,34 @@ export default realNet.state
       deepStrictEqual(edges(computedDefine!), ['tell peer target X'])
       deepStrictEqual(edges(nsDefaultProp!), ['tell peer target X'])
       deepStrictEqual(edges(nsDefaultDestr!), ['tell peer target X'])
+      // Rest-omitted `Object.assign` carrying two `[DEFINED_NET]` brands and reassigned `let` builder bindings
+      // must NOT misclassify plain system tells as peer tells.
+      const [restMerged, reassignedVar, reassignedDestr] = compiled(`
+type RealNet = { here: {}; peers: { target: { events: { type: 'X' } } }; views: {} }
+type OtherNet = { here: { target: { events: { type: 'X' } } }; peers: { other: { events: { type: 'X' } } }; views: {} }
+const realNet = defineNet<RealNet>({ peers: { target: true } })
+const otherNet = defineNet<OtherNet>({ peers: { other: true } })
+const { state: _dropped, ...rest } = realNet
+const mergedRest = Object.assign({}, rest, otherNet)
+let b: typeof state | typeof realNet.state = realNet.state
+b = state
+let { state: bd } = realNet
+bd = state as unknown as typeof bd
+export const r1 = mergedRest.state<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r2 = b<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})
+export const r3 = bd<{ data: { n: number } }, { type: 'GO' }>()({
+  data: { n: 0 },
+  on: { GO: (_e, { tell }) => { tell('target', { type: 'X' }) } },
+})`)
+      deepStrictEqual(edges(restMerged!), ['tell system target X'])
+      deepStrictEqual(edges(reassignedVar!), ['tell system target X'])
+      deepStrictEqual(edges(reassignedDestr!), ['tell system target X'])
       // Non-const or factory-wrapped `DefinedNet` builders must NOT be trusted as read-only kernel calls:
       // otherwise a wrapper that mutates a shared substate could hide a live arm behind a false dead-timer claim.
       for (const untrusted of [
