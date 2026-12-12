@@ -3230,7 +3230,15 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
   if (typeof ok !== 'boolean') wrong ??= 'it does not say whether it went well'
   if (kind !== 'settled' && ok !== false) return { outcome: { ok: true }, ...(wrong === undefined ? {} : { wrong }) }
   if (wrong !== undefined) return failed(wrong)
-  if (ok === true) return { outcome: { ok: true, value: read('value') } }
+  if (ok === true) {
+    try {
+      const held = table(outcome) ? Object.getOwnPropertyDescriptor(outcome, 'value') : undefined
+      if (held !== undefined && !('value' in held)) return failed('it ended with a getter on value')
+      return { outcome: { ok: true, value: held === undefined ? undefined : held.value } }
+    } catch (error) {
+      return failed(textOf(error))
+    }
+  }
   const failure = read('failure')
   try {
     if (!table(failure)) return failed('it failed, and does not say how')
@@ -3239,8 +3247,10 @@ const ended = (kind: string, outcome: unknown): { outcome: WorkOutcome | Settled
       const held = Object.getOwnPropertyDescriptor(failure, key)
       if (held === undefined) continue
       if (!('value' in held)) return failed('it failed, and does not say how')
-      fields[key] = held.value
+      Object.defineProperty(fields, key, { value: held.value, enumerable: true, writable: true, configurable: true })
     }
+    if (!Object.hasOwn(fields, 'kind') || !Object.hasOwn(fields, 'message'))
+      return failed('it failed, and does not say how')
     if (!text(fields['kind']) || !text(fields['message'])) return failed('it failed, and does not say how')
     return { outcome: { ok: false, failure: Object.freeze(fields) as unknown as WorkFailure } }
   } catch {

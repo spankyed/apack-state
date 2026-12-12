@@ -430,6 +430,25 @@ test('the host the exemplars run on normalises non-plain, cyclic, and hostile th
       },
     ],
     [
+      'thrown plain-object Proxy with spoofed toString trap formats cloned plain value without invoking Proxy trap',
+      () => {
+        throw new Proxy(
+          { a: 1 },
+          {
+            get(target, key, receiver) {
+              if (key === 'toString') return () => 'spoofed-text'
+              return Reflect.get(target, key, receiver)
+            },
+          },
+        )
+      },
+      (f) => {
+        equal(f.kind, 'failed')
+        equal(f.message, '[object Object]')
+        equal(f.error, { a: 1 })
+      },
+    ],
+    [
       'Error with stateful TOCTOU getter on message flipping on fourth read never leaks a Map into the kernel',
       () => {
         let reads = 0

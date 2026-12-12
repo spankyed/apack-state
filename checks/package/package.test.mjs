@@ -3830,6 +3830,25 @@ test('package refuses non-plain values and cycles naming the path (A.6, A.11, A.
       },
     ],
     [
+      'thrown plain-object Proxy with spoofed toString trap formats cloned plain value without invoking Proxy trap',
+      () => {
+        throw new Proxy(
+          { a: 1 },
+          {
+            get(target, key, receiver) {
+              if (key === 'toString') return () => 'spoofed-text'
+              return Reflect.get(target, key, receiver)
+            },
+          },
+        )
+      },
+      (failure) => {
+        equal(failure.kind, 'failed')
+        equal(failure.message, '[object Object]')
+        equal(failure.error, { a: 1 })
+      },
+    ],
+    [
       'thrown Proxy fabricating an unbounded prototype chain is normalised as Thrown without hanging',
       () => {
         const chain = () => new Proxy({}, { getPrototypeOf: () => chain() })

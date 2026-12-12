@@ -1769,7 +1769,7 @@ export const data: readonly Case[] = [
           },
         )
       }
-      const makeLateDescFailure = () => {
+      const makeLateDescFailure = (atCall: number) => {
         let descReads = 0
         return new Proxy(
           { kind: 'failed', message: 'boom' },
@@ -1777,8 +1777,9 @@ export const data: readonly Case[] = [
             getOwnPropertyDescriptor(t, k) {
               if (k === 'message') {
                 descReads += 1
-                // Pass 1 + Pass 2 in freeze() read descriptor twice; 3rd is inside ended()
-                if (descReads >= 3) throw new Error('late failure descriptor trap')
+                // Pass 1 (1) + Object.freeze (2) + Pass 2 (3) read descriptor 3 times;
+                // call 4 is Object.keys(failure) and call 5 is Object.getOwnPropertyDescriptor(failure, key) inside ended().
+                if (descReads >= atCall) throw new Error(`late failure descriptor trap at ${atCall}`)
               }
               return Reflect.getOwnPropertyDescriptor(t, k)
             },
@@ -1797,7 +1798,8 @@ export const data: readonly Case[] = [
       for (const [label, makeFail, expectWrong] of [
         ['1st-read get(message)', () => makeLateMsgFailure(1), false],
         ['2nd-read get(message)', () => makeLateMsgFailure(2), false],
-        ['late getOwnPropertyDescriptor(message)', () => makeLateDescFailure(), true],
+        ['late getOwnPropertyDescriptor(message) at 4 (Object.keys)', () => makeLateDescFailure(4), true],
+        ['late getOwnPropertyDescriptor(message) at 5 (descriptor read)', () => makeLateDescFailure(5), true],
       ] as const) {
         const wb = bench(kernel)
         const wStart = wb.start('w', workState)
@@ -1815,7 +1817,7 @@ export const data: readonly Case[] = [
           const out = wb.step({ kind: 'settled', work: wid, outcome: { ok: false, failure: makeFail() as never } })
           if (expectWrong) {
             ok(
-              of(out, 'defect').some((d) => d.message.includes('an input did not say how something ended')),
+              of(out, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
               `settled(${wlabel}) ${label} reports wrong-outcome defect`,
             )
           }
@@ -1832,7 +1834,7 @@ export const data: readonly Case[] = [
         })
         if (expectWrong) {
           ok(
-            of(acqOut, 'defect').some((d) => d.message.includes('an input did not say how something ended')),
+            of(acqOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
             `acquired ${label} reports wrong-outcome defect`,
           )
         }
@@ -1853,7 +1855,135 @@ export const data: readonly Case[] = [
           outcome: { ok: false, failure: makeFail() as never },
         })
         ok(of(relOut, 'defect').length >= 1, `released ${label} emits release-failure defect without throwing`)
+        if (expectWrong) {
+          ok(
+            of(relOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+            `released ${label} reports wrong-outcome defect`,
+          )
+        }
         ok(kernel.idle(rb.config), `released ${label} does not leak hold`)
+      }
+
+      // 11b. R2-1: failure with own '__proto__' key does not mutate prototype or allow spoofed/throwing inherited kind/message
+      {
+        let protoMsgReads = 0
+        const evilProto = new Proxy(
+          { kind: 'failed', message: 'boom' },
+          {
+            get(t, k, r) {
+              if (k === 'message') {
+                protoMsgReads += 1
+                if (protoMsgReads >= 2) throw new Error('raw escape on proto message')
+              }
+              return Reflect.get(t, k, r)
+            },
+          },
+        )
+        const protoOnlyFailure = Object.defineProperty({}, '__proto__', {
+          value: evilProto,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+        const pb = bench(kernel)
+        const pStart = pb.start('p', workState)
+        const pRun = only(pStart, 'launch').work
+        const pHold = only(pStart, 'acquire').hold
+        const pAsk = only(pb.ask('p', 'A', 'p-ask'), 'launch').work
+        const pRunOut = pb.step({
+          kind: 'settled',
+          work: pRun,
+          outcome: { ok: false, failure: protoOnlyFailure as never },
+        })
+        ok(
+          of(pRunOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+          'settled rejects __proto__-spoofed failure without mutating prototype',
+        )
+        const pAskOut = pb.step({
+          kind: 'settled',
+          work: pAsk,
+          outcome: { ok: false, failure: JSON.parse('{"__proto__":{"kind":"failed","message":"spoofed"}}') as never },
+        })
+        ok(
+          of(pAskOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+          'settled rejects JSON __proto__-only failure',
+        )
+        const pAcqOut = pb.step({
+          kind: 'acquired',
+          hold: pHold,
+          outcome: { ok: false, failure: JSON.parse('{"__proto__":{"kind":"failed","message":"spoofed"}}') as never },
+        })
+        ok(
+          of(pAcqOut, 'defect').some((d) => d.message.includes('it failed, and does not say how')),
+          'acquired rejects JSON __proto__-only failure',
+        )
+        pb.stop('p')
+        ok(kernel.idle(pb.config), '__proto__ failure cases leave nothing in flight')
+
+        // Valid plain failure with an extra own '__proto__' property stays a plain object (Object.prototype)
+        const keepFailState = define({
+          data: { last: null as unknown },
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              done: (outcome) => ({ data: { last: outcome.ok ? outcome.value : outcome.failure } }),
+            },
+          },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        const kb = bench(kernel)
+        kb.start('k', keepFailState)
+        const kw = only(kb.event('k', 'C'), 'launch').work
+        const kOut = kb.step({
+          kind: 'settled',
+          work: kw,
+          outcome: { ok: false, failure: JSON.parse('{"kind":"failed","message":"ok","__proto__":{"x":1}}') as never },
+        })
+        equal(of(kOut, 'defect'), [], 'valid failure with own __proto__ key stays plain and can be stored in data')
+        equal(
+          Object.getPrototypeOf(kb.read('k')?.data['last']),
+          Object.prototype,
+          'stored failure preserves Object.prototype',
+        )
+      }
+
+      // 11c. R2-2: late getOwnPropertyDescriptor('value') throw on { ok: true, value } refuses with defect instead of silently turning value into undefined
+      {
+        let valueDescReads = 0
+        const lateValueOutcome = new Proxy(
+          { ok: true, value: 42 },
+          {
+            getOwnPropertyDescriptor(t, k) {
+              if (k === 'value') {
+                valueDescReads += 1
+                if (valueDescReads >= 4) throw new Error('late value descriptor trap at 4')
+              }
+              return Reflect.getOwnPropertyDescriptor(t, k)
+            },
+          },
+        )
+        const vb = bench(kernel)
+        const vState = define({
+          data: { got: 'unset' as unknown },
+          calls: {
+            c: {
+              kind: 'single',
+              work: () => 1,
+              done: (outcome) => ({ data: { got: outcome.ok ? outcome.value : outcome.failure.kind } }),
+            },
+          },
+          on: { C: (_e, { call }) => void call('c', 1) },
+        })
+        vb.start('v', vState)
+        const vw = only(vb.event('v', 'C'), 'launch').work
+        const vOut = vb.step({ kind: 'settled', work: vw, outcome: lateValueOutcome as never })
+        ok(
+          of(vOut, 'defect').some((d) => d.message.includes('late value descriptor trap at 4')),
+          `settled late value descriptor throw emits defect: ${JSON.stringify(of(vOut, 'defect'))}`,
+        )
+        equal(vb.read('v')?.data['got'], 'failed', 'late value descriptor throw settles as failed, not ok:undefined')
+        ok(kernel.idle(vb.config), 'late value descriptor throw leaves no work in flight')
       }
 
       // 12. OOS-1: event Proxy over {} fabricating non-own 'type' via get trap is refused by eventOf
