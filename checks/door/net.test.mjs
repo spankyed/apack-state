@@ -5,7 +5,8 @@
 import { deepStrictEqual as equal, ok, throws } from 'node:assert'
 import { test } from 'node:test'
 import { bench, logOf, of, only } from '../../conformance/bench.ts'
-import { answered, state, stateIn } from '../../door/index.ts'
+import { answered, state, defineNet, peersOf } from '../../door/index.ts'
+import { system } from '../../package/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 
@@ -18,7 +19,7 @@ const OK = { ok: true }
 for (const [name, kernel] of kernels) {
   test(`${name}: a handler of every kind tells, asks and follows by the name it was resolved to`, () => {
     const resolved = []
-    const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) })()
+    const define = defineNet({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) }).state()
     /** What every handler does: tells a state by its bare name where it is, and a peer the same. */
     const says = (where) => (scope) => {
       scope.tell('log', { type: 'FROM', where })
@@ -134,7 +135,7 @@ for (const [name, kernel] of kernels) {
   })
 
   test(`${name}: a scope handed on by a spread has every member, in a handler and in work`, async () => {
-    const define = stateIn({ resolve: (bare) => `pack/${bare}` })()
+    const define = defineNet({ resolve: (bare) => `pack/${bare}` }).state()
     const helper = (scope) => scope.tell({ peer: 'window' }, { type: 'FROM', n: scope.data.n })
     const seen = []
     const spread = define({
@@ -167,7 +168,7 @@ for (const [name, kernel] of kernels) {
       if (bare === 'nobody' || bare === 'nothing') throw new Error(`no feature ${bare}`)
       return `pack/${bare}`
     }
-    const state = stateIn({ resolve: refusing })()({
+    const state = defineNet({ resolve: refusing }).state()({
       data: { n: 0 },
       on: {
         GO: (event, { tell, data }) => {
@@ -222,7 +223,7 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: an address child gave is told as it is by whoever holds it, and text is a name wherever it points`, () => {
     const resolved = []
-    const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) })()
+    const define = defineNet({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) }).state()
     const counts = { data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } }
     const kid = state()(counts)
     // A sibling that is handed an address in an event, and tells it
@@ -281,13 +282,13 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: work asks a peer by its name resolved, and a state its own started by the address it was handed`, async () => {
     const resolved = []
-    const define = stateIn({
+    const define = defineNet({
       resolve: (bare) => {
         if (bare === 'nobody') throw new Error('no feature nobody')
         resolved.push(bare)
         return `pack/${bare}`
       },
-    })()
+    }).state()
     const asked = []
     const scope = {
       signal: {},
@@ -332,7 +333,7 @@ for (const [name, kernel] of kernels) {
       if (bare === 'Bad Name' || bare === 'worse') throw new Error(`"${bare}" is not a ref`)
       return `pack/${bare}`
     }
-    const define = stateIn({ resolve: refusing })()
+    const define = defineNet({ resolve: refusing }).state()
     const went = []
     /** Work that asks each name in turn, catches what an ask throws, and goes on. */
     const asking = (names, how) =>
@@ -457,7 +458,7 @@ for (const [name, kernel] of kernels) {
     }
     const plain = ends(telling(state()))
     equal(
-      ends(telling(stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) })())),
+      ends(telling(defineNet({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`) }).state())),
       plain,
       'each ends as it does there',
     )
@@ -480,7 +481,7 @@ for (const [name, kernel] of kernels) {
       plain = error.message
     }
     try {
-      named = started(follows(stateIn({ resolve: (bare) => `pack/${bare}` })()))
+      named = started(follows(defineNet({ resolve: (bare) => `pack/${bare}` }).state()))
     } catch (error) {
       named = error.message
     }
@@ -490,7 +491,7 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: two-phase answers, what an answer forwards to and what runs at exit resolve names as a handler does`, async () => {
     const resolved = []
-    const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`), peers: { far: true } })()
+    const define = defineNet({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`), peers: { far: true } }).state()
     const asked = []
     const scope = { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), { ok: true, value: 3 }) }
     const kid = state()({ data: { n: 7 } })
@@ -604,7 +605,10 @@ for (const [name, kernel] of kernels) {
     }
     for (const [declared, more] of Object.entries(declares)) {
       const resolved = []
-      const define = stateIn({ resolve: (bare) => (resolved.push(bare), `pack/${bare}`), peers: { svc: true } })()
+      const define = defineNet({
+        resolve: (bare) => (resolved.push(bare), `pack/${bare}`),
+        peers: { svc: true },
+      }).state()
       const asked = []
       const scope = { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), { ok: true, value: 3 }) }
       const asks = async ({ ask }) => [await ask('svc', 'GET'), await ask({ peer: 'svc' }, 'GET')]
@@ -681,7 +685,7 @@ for (const [name, kernel] of kernels) {
   test(`${name}: a definition given no resolve tells the names it wrote`, () => {
     const kid = state()({ data: { told: 0 }, on: { ANY: (_e, { data }) => ({ data: { told: data.told + 1 } }) } })
     const gave = []
-    const plain = stateIn()()({
+    const plain = defineNet().state()({
       starts: (start) => ({ kid: start({ state: kid }) }),
       on: {
         GO: (_event, { tell }) => tell({ peer: 'window' }, { type: 'HI' }),
@@ -738,5 +742,37 @@ for (const [name, kernel] of kernels) {
     const forward = only(b.ask('s', 'FORWARD', 'me'), 'launch')
     await forward.fn(forward.input, { signal: {}, progress: () => {}, ask: async (to) => (asked.push(to), OK) })
     equal(asked, ['s/kid', 's/kid'], 'and work asks it, and a forward to it asks it, by its address')
+  })
+
+  test(`${name}: defineNet shares peers and resolve across net.define and net.state, and system(net) refuses a resolving net`, async () => {
+    const net = defineNet({ peers: { git: true } })
+    equal(net.peers, ['git'])
+    equal(net.resolve('editor'), 'editor')
+    const s1 = net.define('editor')()({
+      data: { n: 0 },
+      on: { GO: (_e, { tell }) => void tell('git', { type: 'SYNC' }) },
+    })
+    const s2 = net.state()({
+      data: { n: 0 },
+      on: { GO: (_e, { tell }) => void tell('editor', { type: 'PING' }) },
+    })
+    equal(peersOf(s1), ['git'])
+    equal(peersOf(s2), ['git'])
+    const b = bench(kernel)
+    b.start('editor', s1)
+    equal(only(b.event('editor', 'GO'), 'send').peer, 'git')
+    const sys = system(net)
+    const heard = []
+    sys.peer('git', (ev) => void heard.push(ev.type))
+    const h = sys.start('editor', s1)
+    await sys.send(h, { type: 'GO' })
+    await sys.settled()
+    equal(heard, ['SYNC'])
+    sys.close()
+
+    const packNet = defineNet({ peers: { git: true }, resolve: (bare) => `pack/${bare}` })
+    equal(packNet.peers, ['pack/git'])
+    equal(packNet.resolve('editor'), 'pack/editor')
+    throws(() => system(packNet), /cannot take a net with a custom resolve/)
   })
 }

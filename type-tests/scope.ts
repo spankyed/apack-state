@@ -1,7 +1,7 @@
 // What a step's scope gives beside what it says, and how an answer forwards: each refusal under the
 // `@ts-expect-error` that fails the build if it compiles, beside what must compile. Nothing here runs.
 import { forwarding as untyped } from '../contract/index.ts'
-import { type Forwarding, answered, type Each, type Started, type State, state, stateIn } from '../door/index.ts'
+import { type Forwarding, answered, type Each, type Started, type State, state, defineNet } from '../door/index.ts'
 
 type S = { data: { n: number }; states: { a: {}; b: {} } }
 type E = { type: 'GO' }
@@ -76,7 +76,7 @@ export const reading = [
       },
     },
   }),
-  stateIn<{ here: {}; peers: {}; views: {} }>()<S, E, A>()({
+  defineNet<{ here: {}; peers: {}; views: {} }>().state<S, E, A>()({
     ...base,
     on: {
       GO: (_event, { read, child }) => {
@@ -89,7 +89,7 @@ export const reading = [
     },
   }),
   // What a shape says it starts is read as that state's value: where it is, and what each place holds
-  stateIn<{ here: {}; peers: {}; views: {} }>()<Starting, E, A>()({
+  defineNet<{ here: {}; peers: {}; views: {} }>().state<Starting, E, A>()({
     ...starting,
     starts: (start) => ({
       kid: start({ state: kidState }),
@@ -342,8 +342,8 @@ type Pack = {
   }
   views: {}
 }
-const inNet = stateIn<Pack>({ peers: { far: true, backend: true, wrong: true } })<S, E, A>()
-const startingInNet = stateIn<Pack>({ peers: { far: true, backend: true, wrong: true } })<Starting, E, A>()
+const inNet = defineNet<Pack>({ peers: { far: true, backend: true, wrong: true } }).state<S, E, A>()
+const startingInNet = defineNet<Pack>({ peers: { far: true, backend: true, wrong: true } }).state<Starting, E, A>()
 
 // holds: answer.forward
 export const forwarding = [
@@ -592,7 +592,7 @@ export const childByAny = [
       },
     },
   }),
-  stateIn<{ here: {}; peers: {}; views: {} }>()<Starting, E, A>()({
+  defineNet<{ here: {}; peers: {}; views: {} }>().state<Starting, E, A>()({
     ...starting,
     starts: (start) => ({
       kid: start({ state: kidState }),
@@ -747,7 +747,7 @@ declare const kidStarted: Started<KidShape, { type: 'POKE' }, KidAsks, 'kid'>
 /** A shape that calls one thing, written as an ask. */
 type Calling = { data: { n: number }; calls: { save: 'single' } }
 const calling = state<Calling, E, A>()
-const callingInNet = stateIn<Pack>({ peers: { far: true, backend: true, wrong: true } })<Calling, E, A>()
+const callingInNet = defineNet<Pack>({ peers: { far: true, backend: true, wrong: true } }).state<Calling, E, A>()
 
 // A call or a load whose `to` is written as a value names whom it asks as it is built, where there is no `child`:
 // neither asks a state another started that way. What `child` gave is no text, so it is refused there, as by every

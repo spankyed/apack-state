@@ -1316,7 +1316,7 @@ const makeSetupMoves = (w: Working, ref: string, moved: SetupMove[]): void => {
       w.count++
       // Logged as an exit is, by the state whose setup gave it, before what making it enters gives: a move that fails
       // fails the handler that made it, which takes this back with the rest
-      w.handled.push({ ref, kind: 'setup', name: path, outcome: 'ok' })
+      w.handled.push({ ref, kind: 'entered', name: path, outcome: 'ok' })
       make(w, ref, change)
     }
   } finally {

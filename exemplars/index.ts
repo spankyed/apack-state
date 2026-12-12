@@ -29,7 +29,7 @@ export const exemplars: readonly Exemplar[] = [
   { name: 'a surface loading what it shows by asking the state that holds it', run: surfaceData },
   // holds: door.entered-steps
   // holds: door.draft-edits
-  // holds: door.effect-held
+  // holds: door.short-hold
   // holds: door.work-defers
   { name: 'flows run one at a time from a queue, each followed and locked while it runs', run: flowRuns },
   { name: 'a call for each file, one at a time, and a call that a newer one replaces', run: staging },

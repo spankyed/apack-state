@@ -1,6 +1,6 @@
-// What a state does as it is left, and where forwarded and two-phase answers go: an `exit`, and what an effect gives
-// `onExit`, reach whom they tell, and an exit arms nothing, since setting a timer there is refused; a `forward` moves
-// nowhere unless paired with a change via `answered`, and reaches whom it forwards to.
+// What a state does as it is left, and where forwarded and two-phase answers go: an `exit` reaches whom it tells, and
+// arms nothing, since setting a timer there is refused; a `forward` moves nowhere unless paired with a change via
+// `answered`, and reaches whom it forwards to.
 //
 //   node --test checks/graph/graph-leaving-awaiting.test.mts
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
@@ -15,18 +15,16 @@ type Net = {
   views: {}
 }
 type Shape = { arms: { late: 'single'; later: 'single' }; states: { a: {}; b: {} } }
-export const left = stateIn<Net>({ peers: { audit: true } })<Shape, { type: 'GO' }>()({
+export const left = defineNet<Net>({ peers: { audit: true } }).state<Shape, { type: 'GO' }>()({
   initial: 'a',
   arms: ({ single }) => ({ late: single({ after: 5, expired: () => {} }), later: single({ after: 5, expired: () => {} }) }),
   states: {
     a: {
       exit: ({ tell, arm }) => {
         tell({ peer: 'audit' }, { type: 'LOG' })
+        tell('svc', { type: 'PING' })
         arm('late')
         return undefined
-      },
-      effect: ({ tell, onExit }) => {
-        onExit(() => tell('svc', { type: 'PING' }))
       },
       on: { GO: () => ({ at: 'b' }) },
     },
@@ -39,7 +37,7 @@ const answeringOf = (answers: string): string => `
 type Asks = { X: { args: {}; answer: string }; L: { args: {}; answer: string } }
 type Net = { here: { svc: { events: never; asks: Asks } }; peers: {}; views: {} }
 type Shape = { states: { idle: {}; x: {}; y: {}; z: {} } }
-export const asked = stateIn<Net>()<Shape, never, Asks>()({
+export const asked = defineNet<Net>().state<Shape, never, Asks>()({
   initial: 'idle',
   ${answers},
   states: { idle: {}, x: {}, y: {}, z: {} },
@@ -59,7 +57,7 @@ run([
   // holds: graph.reaches
   // holds: graph.dead-is-said
   [
-    'an exit, and what an effect gives onExit, reach whom they tell, and an exit arms nothing',
+    'an exit reaches whom it tells, and arms nothing',
     () => {
       const graph = only(leaving)
       strictEqual(graph.complete, true, messages(graph).join('; '))
@@ -134,7 +132,7 @@ type Net = {
   peers: { far: { events: never; asks: { Y: Ask; W: Ask } } }
   views: {}
 }
-const inNet = stateIn<Net>({ peers: { far: true } })
+const inNet = defineNet<Net>({ peers: { far: true } }).state
 const kid = inNet<{}, never, { Z: Ask }>()({ answers: { Z: () => 'kid' } })
 export const asked = inNet<{}, never, { X: Ask; Y: Ask; Z: Ask; W: Ask }>()({
   starts: (start) => ({ kid: start({ state: kid }) }),

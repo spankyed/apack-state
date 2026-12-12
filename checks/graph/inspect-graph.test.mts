@@ -36,7 +36,7 @@ const named = (graph: StateGraph, entry: StepLog['handled'][number], input: Inpu
   switch (entry.kind) {
     case 'event':
       return entry.name
-    case 'setup':
+    case 'entered':
       return 'entered'
     case 'ask':
       return `${entry.name} (answering)`
@@ -96,14 +96,14 @@ const movesOf = (
         let inside: StepLog['handled'][number][] = []
         for (const entry of output.step.handled) {
           if (entry.ref !== ref) continue
-          if (entry.kind === 'setup') inside.push(entry)
+          if (entry.kind === 'entered') inside.push(entry)
           else {
             inOrder.push(...(entry.kind === 'start' ? [] : [entry]), ...inside)
             inside = []
           }
         }
         for (const entry of inOrder) {
-          if (entry.kind === 'setup') {
+          if (entry.kind === 'entered') {
             const to = entry.name
             if (from !== undefined) for (const on of since) made[ref]!.push({ from, on, to })
             from = to

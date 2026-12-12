@@ -1,5 +1,5 @@
 // The forms the door writes as the contract's (`door/forms.ts`), as the graph reads them: `entered`, a step on entry
-// whose moves are the state's; an `effect`, which runs outside any step and moves nothing; a change that is an edit of
+// whose moves are the state's; a short hold, which runs outside any step and moves nothing; a change that is an edit of
 // a draft; a load that asks; what `child` gives, as an address; a name a net says is a peer; and a call that works
 // out whom it asks.
 //
@@ -59,7 +59,7 @@ export const g = state<S, { type: 'EDIT' } | { type: 'BUMP' }>()({
   ],
   // holds: graph.reaches
   [
-    "an `effect` runs outside any step and moves nothing: what it raises is the state's own, and what it raises the state handles, wherever its handler moves",
+    "a short hold runs outside any step and moves nothing: what it reports is the state's own, and what it reports the state handles, wherever its handler moves",
     () => {
       const [g] = compiled(`
 type S = { states: { watching: {}; seen: {} } }
@@ -68,15 +68,17 @@ export const g = state<S, never, {}, { type: 'TICK' }>()({
   internal: { TICK: () => ({ at: 'seen' }) },
   states: {
     watching: {
-      effect: ({ raise, onExit, defer }) => {
-        raise({ type: 'TICK' })
-        onExit(() => void 0)
-        defer(() => void 0)
-        return () => void 0
-      },
+      holds: (hold) => ({
+        watch: hold((_data, { report }) => {
+          report({ type: 'TICK' })
+          return () => void 0
+        }),
+      }),
     },
     seen: {
-      effect: ({ data: _data }) => () => void 0,
+      holds: (hold) => ({
+        quiet: hold((_data) => () => void 0),
+      }),
     },
   },
 })`)
@@ -88,22 +90,30 @@ export const g = state<S, never, {}, { type: 'TICK' }>()({
   ],
   // holds: graph.reaches
   [
-    'whom an `effect` tells is reached, and what it reports is reported, as a handler of its state does',
+    'a short hold reporting to an internal handler that tells a target and reports to its starter reaches both',
     () => {
       const [g] = compiled(`
 type S = { reports: { type: 'DONE' }; states: { watching: {} } }
-export const g = state<S>()({
+export const g = state<S, never, {}, { type: 'FORWARD' }>()({
   initial: 'watching',
+  internal: {
+    FORWARD: (_e, { tell, report }) => {
+      tell('svc', { type: 'PING' })
+      report({ type: 'DONE' })
+    },
+  },
   states: {
     watching: {
-      effect: ({ tell, report }) => {
-        tell('svc', { type: 'PING' })
-        report({ type: 'DONE' })
-      },
+      holds: (hold) => ({
+        watch: hold((_data, { report }) => {
+          report({ type: 'FORWARD' })
+        }),
+      }),
     },
   },
 })`)
       strictEqual(g!.complete, true)
+      deepStrictEqual(g!.selfEvents, ['FORWARD'])
       deepStrictEqual(g!.reaches, ["tell 'svc'"])
       deepStrictEqual(g!.reportedEvents, ['DONE'])
       deepStrictEqual(messages(g!), [])
@@ -150,7 +160,7 @@ type Net = {
   peers: { shell: { events: never; asks: { PEEK: { answer: number } } } }
   views: {}
 }
-export const files = stateIn<Net>({ peers: { shell: true } })<{}, never, Net['here']['files']['asks']>()({
+export const files = defineNet<Net>({ peers: { shell: true } }).state<{}, never, Net['here']['files']['asks']>()({
   answers: { READ: () => '' },
 })
 type S = {
@@ -158,7 +168,7 @@ type S = {
   loads: { text: 'single'; many: 'each'; peeked: 'single' }
   states: { idle: {}; read: {}; all: {}; peeked: {} }
 }
-export const g = stateIn<Net>({ peers: { shell: true } })<S>()({
+export const g = defineNet<Net>({ peers: { shell: true } }).state<S>()({
   data: { path: '', ids: [] },
   initial: 'idle',
   loads: (load) => ({
@@ -242,7 +252,7 @@ type BackendNet = {
   views: {}
 }
 type WindowNet = { here: {}; peers: { notes: { events: { type: 'SAVE' } } }; views: {} }
-export const backend = stateIn<BackendNet>({ peers: { notes: true, other: true } })<{}, { type: 'SAVE' } | { type: 'GO' }>()({
+export const backend = defineNet<BackendNet>({ peers: { notes: true, other: true } }).state<{}, { type: 'SAVE' } | { type: 'GO' }>()({
   on: {
     SAVE: () => {},
     GO: (_, { tell }) => {
@@ -252,7 +262,7 @@ export const backend = stateIn<BackendNet>({ peers: { notes: true, other: true }
     },
   },
 })
-export const window = stateIn<WindowNet>({ peers: { notes: true } })<{}, { type: 'NOTIFIED' } | { type: 'CLICK' }>()({
+export const window = defineNet<WindowNet>({ peers: { notes: true } }).state<{}, { type: 'NOTIFIED' } | { type: 'CLICK' }>()({
   on: { NOTIFIED: () => {}, CLICK: (_, { tell }) => void tell('notes', { type: 'SAVE' }) },
 })`)
       deepStrictEqual(edges(graphs[0]!), ['tell peer notes NOTIFIED', 'tell peer other X', 'tell system store PUT'])
@@ -265,13 +275,42 @@ export const window = stateIn<WindowNet>({ peers: { notes: true } })<{}, { type:
           ['surface:notes', 'notes', 'SAVE'],
         ],
       )
-      // A net whose `peers` may be left out names its peers all the same.
-      const [optional] = compiled(`
-type Net = { here: {}; peers?: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
-export const g = stateIn<Net>({ peers: { audit: true } })<{}, { type: 'GO' }>()({
+      // A net whose `peers` may be left out names its peers all the same, whether built through `net.state`,
+      // `net.define`, or a destructured `{ state, define }`.
+      const [optional, viaDefine, viaDestructured] = compiled(`
+type Net = { here: { box: { events: { type: 'PING' } } }; peers?: { audit: { events: { type: 'LOG' }; asks: {} } }; views: {} }
+const net = defineNet<Net>({ peers: { audit: true } })
+const { state: s, define } = net
+export const g = net.state<{}, { type: 'GO' }>()({
   on: { GO: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
-})`)
+})
+export const d = net.define('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})
+export const k = define('box')()({
+  on: { PING: (_e, { tell }) => { tell('audit', { type: 'LOG' }) } },
+})
+void s`)
       deepStrictEqual(edges(optional!), ['tell peer audit LOG'])
+      deepStrictEqual(edges(viaDefine!), ['tell peer audit LOG'])
+      deepStrictEqual(edges(viaDestructured!), ['tell peer audit LOG'])
+      // A shared definition passed to `net.define` or a destructured `define` stays read-only for spreads,
+      // because the analyser recognises both as library state builders.
+      const [, spreadFromMember, , spreadFromDestructured] = compiled(`
+type Net = { here: { box: { events: { type: 'GO' } } }; peers: {}; views: {} }
+type S = { states: { a: {}; b: {} } }
+const net = defineNet<Net>()
+const { define } = net
+const defA = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+const defB = { initial: 'a' as const, on: { GO: () => ({ at: 'b' as const }) }, states: { a: {}, b: {} } }
+export const m1 = net.define('box')<S>()(defA)
+export const m2 = state<S, { type: 'GO' }>()({ ...defA })
+export const d1 = define('box')<S>()(defB)
+export const d2 = state<S, { type: 'GO' }>()({ ...defB })`)
+      strictEqual(spreadFromMember!.complete, true)
+      strictEqual(spreadFromDestructured!.complete, true)
+      deepStrictEqual(messages(spreadFromMember!), [])
+      deepStrictEqual(messages(spreadFromDestructured!), [])
     },
   ],
   // holds: graph.reaches
@@ -290,7 +329,7 @@ type S = {
   starts: { tab: Each<typeof tab>; pane: typeof pane }
   calls: { save: 'each' }
 }
-export const g = stateIn<Net>({ peers: { github: true, gitlab: true } })<S, { type: 'SAVE'; key: string }>()({
+export const g = defineNet<Net>({ peers: { github: true, gitlab: true } }).state<S, { type: 'SAVE'; key: string }>()({
   data: { open: [], remote: 'github', which: 'store', name: '', pane: false },
   starts: (start) => ({ tab: start({ each: 'open', state: tab }), pane: start({ state: pane }) }),
   calls: ({ each }) => ({ save: each(${to}, 'SAVE', { done: () => {} }) }),

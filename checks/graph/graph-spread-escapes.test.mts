@@ -18,7 +18,7 @@ import { analyseGraphs } from './analyser.mts'
 import { run } from './cases.mts'
 import { door, messages, root, tsconfig } from './graph-helpers.mts'
 
-const HEAD = `import { state, stateIn } from '${door}'
+const HEAD = `import { state, defineNet } from '${door}'
 import type { Scope } from '${door}'
 type Shape = { states: { a: {} } }
 type Sc = Scope<Shape, 'a', { type: 'GO' }, never>
@@ -934,7 +934,7 @@ export namespace N {
   [
     'a follows updated cannot replace itself through this, its entry being frozen',
     async () => {
-      const source = `${OPTIONS_NET}export const g = stateIn<Heard>()<Shape>()({
+      const source = `${OPTIONS_NET}export const g = defineNet<Heard>().state<Shape>()({
   initial: 'a',
   ${ARMS}
   follows: (follow) => ({

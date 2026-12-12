@@ -10,7 +10,7 @@ import {
   define,
   type Def,
   type Forwarded,
-  type given,
+  given as contractGiven,
   noArgs,
   type Peer,
   type Root,
@@ -343,17 +343,18 @@ export type NetArgsDeclared<N extends Net> = NamedForFix<UndeclaredInNet<N>>
  * that no definition has, holding each ask or view that does. They are refused wherever they are declared: the asks
  * the state answers (`A`), those of each state its shape says it starts (`S`) or its definition starts (`D`), where its
  * shape says nothing of it, and those they start in turn however deep, and those of each state and peer of its net,
- * with its views (`N`), and those a state `state` or `stateIn` made carries (`R`), which a state whose `R` is `unknown`
- * or `any` does not say (`Untold`). `unknown` where none does, and where they are not yet known (`HeldToFix`).
+ * with its views (`N`), and those a state `state` or `defineNet` made carries (`R`), which a state whose `R` is
+ * `unknown` or `any` does not say (`Untold`). `unknown` where none does, and where they are not yet known
+ * (`HeldToFix`).
  */
 export type ArgsDeclared<S, A, N extends Net = never, D = {}, R = never> = NamedForFix<
   UndeclaredNames<S, A, N, D> | NamesIn<R>
 > &
   Untold<R>
 /**
- * What a state is held to where its `R` is neither of the two forms `state` and `stateIn` give it, `never` or a record
- * of the names it is refused for, which one check reads, `never` being assignable to a record, and `undefined` beside
- * them, which is how an `R` is read where an optional property takes it (without `exactOptionalPropertyTypes`):
+ * What a state is held to where its `R` is neither of the two forms `state` and `defineNet` give it, `never` or a
+ * record of the names it is refused for, which one check reads, `never` being assignable to a record, and `undefined`
+ * beside them, which is how an `R` is read where an optional property takes it (without `exactOptionalPropertyTypes`):
  * `unknown`, `any`, `{}`, `object` or any other type a made `R` is assignable to says nothing of what it is refused
  * for, so it is held to a field named for the fix, which no state has. Read apart from the names, so that a state whose
  * asks are not yet known is held to it.
@@ -367,12 +368,12 @@ export type Untold<R> = unknown extends R
 export type UntoldFix = 'a state typed to say nothing of what it is refused for: start it as `state` made it'
 /** The names an `R` a state carries holds. */
 type NamesIn<R> = unknown extends R ? never : R extends { readonly names: infer X extends string } ? X : never
-/** The names `ArgsDeclared` refuses a definition for, which what `state` and `stateIn` make carries (`State`'s `R`). */
+/** The names `ArgsDeclared` refuses a definition for, which what `state` and `defineNet` make carries (`State`'s `R`). */
 export type UndeclaredNames<S, A, N extends Net = never, D = {}> = UndeclaredWith<S, A, N, DefinedStarts<D>>
 /**
- * What `state` and `stateIn` make carries as `State`'s `R`: nothing where a definition of shape `S`, asks `A` and net
- * `N`, that built the tables of starts `B`, is refused for no name, and otherwise the names, as a record. A record and
- * not the names alone, so that where they hang on a type parameter it is still not nothing: a state made generic is
+ * What `state` and `defineNet` make carries as `State`'s `R`: nothing where a definition of shape `S`, asks `A` and
+ * net `N`, that built the tables of starts `B`, is refused for no name, and otherwise the names, as a record. A record
+ * and not the names alone, so that where they hang on a type parameter it is still not nothing: a state made generic is
  * refused where it is taken as a state refused for nothing until they are known.
  */
 export type ArgsRefused<S, A, N extends Net, B> = [UndeclaredWith<S, A, N, B>] extends [never]
@@ -1255,24 +1256,6 @@ type Step<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (
   scope: Scope<R, H, E, I>,
 ) => Next<R, H> | void
 
-/** What an `effect` is given. It is no step: what it raises is handled in a step of its own, as a report is. */
-export interface EffectScope<R, H extends string, E extends AnyEvent, I extends AnyEvent> {
-  /** The fields of the state and of the states above it, as the state was entered. */
-  readonly data: Read<DataAt<R, H>>
-  /** Aborted as the state is left. */
-  readonly signal: Dropped
-  /** Hands the state an event, handled in a step of its own, for as long as the state is active. */
-  readonly raise: (event: Read<E | I>) => void
-  /** Tells as a handler of the state tells, in a step of its own, for as long as the state is active. */
-  readonly tell: Tell<NetOf<R>>
-  /** Reports to the state that started this one, in a step of its own, for as long as the state is active. */
-  readonly report: (event: Read<Reported<R>>) => void
-  /** What to undo as the state is left. */
-  readonly onExit: (cleanup: () => unknown) => void
-  /** What to undo as the state is left, with a way to take it back. */
-  readonly defer: (cleanup: () => unknown) => () => void
-}
-
 interface HoldOptions<R, H extends string, E extends AnyEvent, I extends AnyEvent, In, Held> {
   /** Work, given also a way for what it holds to report an event to its state. */
   readonly acquire: (
@@ -1285,8 +1268,17 @@ interface HoldOptions<R, H extends string, E extends AnyEvent, I extends AnyEven
   readonly failed?: (this: void, failure: WorkFailure, scope: Scope<R, H, E, I>) => Next<R, H> | void
 }
 
+/** Short hold: acquires with the state's data and `{ signal, report }`, returning a cleanup (or nothing) run on release. */
+type ShortHold<R, H extends string, E extends AnyEvent, I extends AnyEvent> = (
+  this: void,
+  data: Read<DataAt<R, H>>,
+  scope: { readonly signal: Dropped; readonly report: (event: Read<E | I>) => void },
+) => ((this: void) => unknown) | void | PromiseLike<((this: void) => unknown) | void>
+
 type HoldBuilder<R, H extends string, E extends AnyEvent, I extends AnyEvent> = {
-  <Held = unknown>(hold: HoldOptions<R, H, E, I, undefined, Held> & { readonly args?: undefined }): Built<'hold'>
+  <Held = unknown>(
+    hold: ShortHold<R, H, E, I> | (HoldOptions<R, H, E, I, undefined, Held> & { readonly args?: undefined }),
+  ): Built<'hold'>
   <In = undefined, Held = unknown>(
     hold: HoldOptions<R, H, E, I, In, Held> & {
       /** A part of a step: what it makes of the data is what acquiring is given. */
@@ -1398,10 +1390,9 @@ type StartsKey<R, H extends string, S, I extends AnyEvent> = [keyof StartsOf<S>]
     }
 
 /** Why a state has no `setup`. */
-type NoSetup =
-  'a state has no setup: what it does as it is entered is its entered, and what it holds outside its effect'
+type NoSetup = 'a state has no setup: what it does as it is entered is its entered, and what it holds outside its holds'
 /** Why an `entered` gives no function. */
-type NoEnteredCleanup = 'an entered gives no function: what is undone as the state is left is given by its effect'
+type NoEnteredCleanup = 'an entered gives no function: what is undone as the state is left is given by its holds'
 /** A function, which an `entered` may be written to give, so that what refuses it can say why. */
 type Undone = (this: void, ...given: never[]) => unknown
 /** Refuses, on `D` and each state under it, an `entered` that gives a function, where what it gives is known. */
@@ -2167,11 +2158,66 @@ type LoadsKey<R, H extends string, S, E extends AnyEvent, I extends AnyEvent> = 
 
 // ---- A definition ----
 
+declare const GIVEN_FIELD: unique symbol
+
+/** A typed `givenOf<T>()` field marker: carries `T` (invariantly) at compile time and the contract `given` symbol at runtime. */
+export type GivenField<T> = typeof contractGiven & { readonly [GIVEN_FIELD]: (value: T) => T }
+
+/**
+ * Marks a field as supplied on entry while carrying its type `T` inline (for `InferShape` and explicit shapes alike).
+ * Returns the contract `given` symbol directly at runtime (`givenOf<T>() === given`).
+ */
+export const givenOf = <T>(): GivenField<T> => contractGiven as GivenField<T>
+
+/** Keys of `D` whose value is a `GivenField<T>` produced by `givenOf<T>()` (including optional keys). */
+type GivenKeysOf<D> = {
+  [K in keyof D]-?: [Exclude<D[K], undefined>] extends [
+    typeof contractGiven & { readonly [GIVEN_FIELD]: (...args: never) => unknown },
+  ]
+    ? [Exclude<D[K], undefined>] extends [never]
+      ? never
+      : K
+    : never
+}[keyof D]
+
+/** Keys of `D` that are regular initialized data fields (not `GivenField`). */
+type DataKeysOf<D> = Exclude<keyof D, GivenKeysOf<D>>
+
+/** Unwraps `GivenField<T>` (including optional `GivenField<T> | undefined`) to its supplied value type. */
+type UnwrapGiven<V> =
+  Exclude<V, undefined> extends GivenField<infer T> ? (undefined extends V ? T | undefined : T) : never
+
+/** Extracts `given` fields from a runtime `data` object using `givenOf<T>()`. */
+type InferGivenFields<D> = [GivenKeysOf<D>] extends [never]
+  ? {}
+  : { readonly given: { readonly [K in GivenKeysOf<D>]: UnwrapGiven<D[K]> } }
+
+/** Extracts regular `data` fields from a runtime `data` object (excluding `givenOf<T>()` fields). */
+type InferDataFields<D> = [DataKeysOf<D>] extends [never] ? {} : { readonly data: Readonly<Pick<D, DataKeysOf<D>>> }
+
+/**
+ * Infers a `Shape` from a data/states specification where required entry fields use `givenOf<T>()`: splits
+ * `givenOf<T>()` fields into `Shape['given']`, keeps initialized fields in `Shape['data']`, and recursively infers
+ * nested `states`, while preserving `initial`, `progress`, `reports`, `starts`, `calls`, `arms`, and `loads`.
+ */
+export type InferShape<T> = (T extends { readonly data: infer D extends object }
+  ? InferDataFields<D> & InferGivenFields<D>
+  : {}) &
+  (T extends { readonly given: infer G extends object } ? { readonly given: G } : {}) &
+  (T extends { readonly states: infer S extends Readonly<Record<string, unknown>> }
+    ? { readonly states: { readonly [K in keyof S]: InferShape<S[K]> } }
+    : {}) &
+  Pick<T, Extract<keyof T, 'initial' | 'progress' | 'reports' | 'starts' | 'calls' | 'arms' | 'loads'>>
+
 type DataKey<S> = keyof Own<S> extends never
   ? { readonly data?: undefined }
   : {
-      /** Each field's value on entry, or `given` for one that whoever enters must give. */
-      readonly data: { readonly [K in keyof Own<S>]: K extends keyof Given<S> ? typeof given : Own<S>[K] }
+      /** Each field's value on entry, or `givenOf<T>()` / `given` for one that whoever enters must give. */
+      readonly data: {
+        readonly [K in keyof Own<S>]: K extends keyof Given<S>
+          ? (typeof contractGiven & { readonly [GIVEN_FIELD]?: never }) | GivenField<Given<S>[K]>
+          : Own<S>[K]
+      }
     }
 
 type StatesKey<R, H extends string, S, E extends AnyEvent, A extends Asks, I extends AnyEvent> = S extends {
@@ -2242,23 +2288,16 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
       this: void,
       follow: [NetOf<R>] extends [never] ? FollowBuilder<R, H, E, I> : NetFollowBuilder<R, H, E, I, NetOf<R>['views']>,
     ) => NamedTable<Readonly<Record<string, Built<'follow'>>>, Names>
-    /** A state has no `setup`: what it does as it is entered is its `entered`, and what it holds outside its `effect`. */
+    /** A state has no `setup`: what it does as it is entered is its `entered`, and what it holds outside its `holds`. */
     readonly setup?: Refused<NoSetup>
     /**
      * Run as the state is entered, inside the move that enters it, before the states inside it are entered. It may
      * raise, tell, arm and call, and give a change: one of the fields alone is made at once, and a move once the move
      * that entered the state has entered everything, the outermost state's first, and not where a move made so before
      * it has left the state. A move it gives counts against the step's budget. What it gives is no function: what is
-     * undone as the state is left is given by its `effect`.
+     * undone as the state is left is given by its `holds`.
      */
     readonly entered?: (this: void, scope: Scope<R, H, E, I>) => Next<R, H> | void | Undone
-    /**
-     * What the state does outside while it is active: run once the step that entered it has left, with the data it
-     * was entered with, ways to raise an event of its own and to tell and report as a handler does, each handled in
-     * a step of its own, a signal, and ways to say what to undo as it is left, which is done last first, the function
-     * the effect gives first of all.
-     */
-    readonly effect?: (this: void, scope: EffectScope<R, H, E, I>) => (() => unknown) | undefined
     /** A step run as the state is left, in the step that leaves it: it gives nothing back and waits for nothing. */
     readonly exit?: (this: void, scope: Scope<R, H, E, I>) => undefined
     /**
@@ -2280,7 +2319,7 @@ export type Typed<R, H extends string, S, E extends AnyEvent, A extends Asks, I 
 export type State<S extends Shape, E extends AnyEvent, A extends Asks, R = never> = Def & {
   readonly [TYPED]: readonly [S, E, A]
 } & { readonly [W in NoArgs]?: R }
-/** The names a state is refused for, as what `state` or `stateIn` made it carries them. */
+/** The names a state is refused for, as what `state` or `defineNet` made it carries them. */
 type RefusedOf<T> = T extends { readonly [W in NoArgs]?: infer R } ? NamesIn<R> : never
 /** A state an entry `starts` built, as it carries `R`. */
 type Refusing<C, R> = C extends State<infer S, infer E, infer A> ? State<S, E, A, R> : C
@@ -2758,18 +2797,65 @@ export type NetOptions<N extends Net> = {
       }
     })
 
+/** Builds the runtime state for a net (`peers`, `resolve`, and the state compiler). */
+const buildInNet = <N extends Net>(
+  options: NetOptions<N> | undefined,
+): {
+  readonly peers: readonly string[]
+  readonly resolve: (name: string) => string
+  readonly build: (def: Table) => Def
+} => {
+  // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
+  const listed = Object.entries((options?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
+  const resolve = options?.resolve ?? ((name: string) => name)
+  const peerSet = new Set(listed)
+  const resolvedPeers = Object.freeze(listed.map(resolve))
+  return {
+    peers: resolvedPeers,
+    resolve,
+    build: (def: Table) => {
+      const made = forms(plain(def))
+      const built = define(handedOn(made, resolve, peerSet))
+      peersListed.set(built, resolvedPeers)
+      return built
+    },
+  }
+}
+
+declare const DEFINED_NET: unique symbol
+declare const DEFINED_NET_RESOLVED: unique symbol
+const DEFINED_NET_TAG = Symbol('apack.definedNet')
+const DEFINED_NET_RESOLVES = Symbol('apack.definedNet.resolves')
+
+/** The asks declared by a state `K` in `N['here']`: none where none are declared. */
+type HereAsks<N extends Net, K extends keyof N['here']> = 'asks' extends keyof N['here'][K]
+  ? [NonNullable<N['here'][K]['asks']>] extends [never]
+    ? None
+    : NonNullable<N['here'][K]['asks']> extends infer A extends Asks
+      ? A
+      : None
+  : None
+
 /**
- * Defines states against what they can reach: `N` names the states of their system, its peers and the views they
- * may follow, and what a handler tells, what its work asks and what it follows are held to it. A handler tells a
- * state of its system and a peer alike by name, and `peers` says which names are peers. `resolve` makes the name a
- * definition writes the name its system knows, as where a pack writes its own features bare.
+ * A net declared once and reused across its states and its `system(net, options)`: holds its runtime peer list and
+ * name resolver so states in the net do not repeat `<N>` or `{ peers }` at every call site. A net created with a
+ * custom `resolve` has `Resolved = true` and is meant for pack-scoped definitions started on a host system rather
+ * than passed directly to `system(net)`.
  */
-export const stateIn =
-  <N extends Net>(
-    ...options: [keyof PeersOf<N>] extends [never] ? [options?: NetOptions<N>] : [options: NetOptions<N>]
-  ) =>
-  <S extends Shape, E extends AnyEvent = never, A extends Asks = None, I extends AnyEvent = never>() =>
-  <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
+export interface DefinedNet<N extends Net, Resolved extends boolean = false> {
+  readonly [DEFINED_NET]: N
+  readonly [DEFINED_NET_RESOLVED]: Resolved
+  /** The peer names of this net, after `resolve`. */
+  readonly peers: readonly string[]
+  /** Resolves a bare name written in this net to the name its system knows. */
+  readonly resolve: (name: string) => string
+  /** Defines any state inside this net (same shape as `state<S, E, A, I>()(def)`). */
+  readonly state: <
+    S extends Shape,
+    E extends AnyEvent = never,
+    A extends Asks = None,
+    I extends AnyEvent = never,
+  >() => <D extends Typed<In<S, N>, '', In<S, N>, E, A, I>>(
     def: D &
       OnlyStarts<D, S> &
       OnlyAnswers<D, A> &
@@ -2777,18 +2863,77 @@ export const stateIn =
       PlainDeclared<S, E, A, I> &
       ArgsDeclared<S, A, N, D> &
       EnteredUndoesNothing<D>,
-  ): State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>> => {
-    const [given] = options
-    const made = forms(plain(def as Table))
-    // A peer is a name listed as `true`: what else a record holds, as a field a wider value carried, names none
-    const listed = Object.entries((given?.peers ?? {}) as Table).flatMap(([name, is]) => (is === true ? [name] : []))
-    const resolve = given?.resolve ?? ((name: string) => name)
-    const state = define(handedOn(made, resolve, new Set(listed)))
-    peersListed.set(state, Object.freeze(listed.map(resolve)))
-    return state as State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
-  }
+  ) => State<S, E, A, ArgsRefused<S, A, N, DefinedStarts<D>>>
+  /**
+   * Defines a state named `K` in `N['here']`, inheriting its `events` and `asks` from the net so they are not
+   * repeated at the definition site.
+   */
+  readonly define: <K extends keyof N['here'] & string>(
+    name: Single<K>,
+  ) => <S extends Shape = {}, I extends AnyEvent = never>() => <
+    D extends Typed<In<S, N>, '', In<S, N>, N['here'][K]['events'], HereAsks<N, K>, I>,
+  >(
+    def: D &
+      OnlyStarts<D, S> &
+      OnlyAnswers<D, HereAsks<N, K>> &
+      Unshadowed<S> &
+      PlainDeclared<S, N['here'][K]['events'], HereAsks<N, K>, I> &
+      ArgsDeclared<S, HereAsks<N, K>, N, D> &
+      EnteredUndoesNothing<D>,
+  ) => State<S, N['here'][K]['events'], HereAsks<N, K>, ArgsRefused<S, HereAsks<N, K>, N, DefinedStarts<D>>>
+}
 
-/** The peers each definition `stateIn` made names, as its system knows them. */
+type UnresolvedNetOptions<N extends Net> = NetOptions<N> & { readonly resolve?: undefined }
+
+type DefineNetArgs<N extends Net> = [NoneOf<UndeclaredInNet<N>>] extends [never]
+  ? [options: UnresolvedNetOptions<N> & NetArgsDeclared<N>]
+  : [keyof PeersOf<N>] extends [never]
+    ? [options?: UnresolvedNetOptions<N>]
+    : [options: UnresolvedNetOptions<N>]
+
+/**
+ * Declares a net once with its runtime `peers` and optional pure, total `resolve` (evaluated once per declared peer
+ * name when `defineNet` is called). Pass a non-resolving net directly to `system(net, options)` and define states
+ * through `net.define('name')<Shape>()(...)` or `net.state<Shape, E, A, I>()(...)` without repeating `<N>` or
+ * `{ peers }` at every state.
+ */
+export const defineNet: {
+  <N extends Net>(
+    options: NetOptions<N> & { readonly resolve: (name: string) => string } & NetArgsDeclared<N>,
+  ): DefinedNet<N, true>
+  <N extends Net>(...options: DefineNetArgs<N>): DefinedNet<N, false>
+} = (<N extends Net>(...options: readonly unknown[]): DefinedNet<N, never> => {
+  const [given] = options as [NetOptions<N> | undefined]
+  const built = buildInNet(given)
+  const makeState =
+    () =>
+    (def: Table): unknown =>
+      built.build(def)
+  const net = {
+    [DEFINED_NET_TAG]: true,
+    [DEFINED_NET_RESOLVES]: given?.resolve !== undefined,
+    peers: built.peers,
+    resolve: built.resolve,
+    state: makeState,
+    define: (_name: string) => makeState,
+  }
+  return Object.freeze(net) as unknown as DefinedNet<N, never>
+}) as {
+  <N extends Net>(
+    options: NetOptions<N> & { readonly resolve: (name: string) => string } & NetArgsDeclared<N>,
+  ): DefinedNet<N, true>
+  <N extends Net>(...options: DefineNetArgs<N>): DefinedNet<N, false>
+}
+
+/** Whether `value` is a net returned by `defineNet`. */
+export const isDefinedNet = (value: unknown): value is DefinedNet<Net, boolean> =>
+  typeof value === 'object' && value !== null && DEFINED_NET_TAG in value
+
+/** Whether a `DefinedNet` was created with a custom `resolve` function. */
+export const isResolvingNet = (net: DefinedNet<Net, boolean>): boolean =>
+  Boolean((net as unknown as Record<symbol, unknown>)[DEFINED_NET_RESOLVES])
+
+/** The peers each definition `defineNet` made names, as its system knows them. */
 const peersListed = new WeakMap<object, readonly string[]>()
 
 /**

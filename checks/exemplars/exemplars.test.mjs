@@ -5,7 +5,7 @@ import { deepStrictEqual as equal, ok } from 'node:assert'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import { define } from '../../contract/index.ts'
-import { state, stateIn } from '../../door/index.ts'
+import { defineNet, state } from '../../door/index.ts'
 import { host } from '../../exemplars/host.ts'
 import { exemplars } from '../../exemplars/index.ts'
 import { reference } from '../../reference/index.ts'
@@ -24,7 +24,7 @@ test('the host the exemplars run on asks a name of a net as a root, which a stat
   h.start('p', state()({ data: {}, starts: (start) => ({ kid: start({ state: kid }) }) }))
   h.start('r', state()({ data: {}, answers: { GET: () => 'root' } }))
   const asking = (to) =>
-    stateIn({ resolve: (bare) => bare })()({
+    defineNet({ resolve: (bare) => bare }).state()({
       data: { got: null },
       loads: (load) => ({
         got: load({

@@ -13,7 +13,7 @@
 // holds that the kernel reports those of `refused`, `unseen`, `raised` and `byValue` as a circle and takes those of
 // `accepted` and `same` with no defect.
 import { given } from '../contract/index.ts'
-import { type Circle, type Refused, state, stateIn } from '../door/index.ts'
+import { type Circle, type Refused, state, defineNet } from '../door/index.ts'
 
 type Rows = readonly string[]
 type GetAsk = { args: { page: number }; answer: Rows; progress: number }
@@ -44,7 +44,7 @@ export interface CircleCase {
 const data: Data = { page: 1, note: '', rows: [], keys: ['k'], hash: 'h', flow: 'f' }
 const plain = state<S, Raised, {}, Raised>()
 const calling = state<S & { calls: { bump: 'single' } }, Raised, {}, Raised>()
-const net = stateIn<Net>({ peers: { far: true } })<S, Raised, {}, Raised>()
+const net = defineNet<Net>({ peers: { far: true } }).state<S, Raised, {}, Raised>()
 const kid = state<Child, never, {}, Raised>()({
   data: { id: given },
   entered: ({ report }) => void report({ type: 'NEXT', page: 2 }),

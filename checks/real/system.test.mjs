@@ -6,7 +6,7 @@
 import { deepStrictEqual as equal, ok, rejects } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { state, stateIn } from '../../door/index.ts'
+import { state, defineNet } from '../../door/index.ts'
 import { core } from '../../core/index.ts'
 import { reference } from '../../reference/index.ts'
 import { CommitFailed, runtime } from '../../runtime/index.ts'
@@ -268,7 +268,7 @@ for (const [name, kernel] of kernels) {
   })
 
   // holds: step.withdraws-what-it-ends
-  // holds: door.effect-held
+  // holds: door.short-hold
   test(`${name}: a state entered and left in one step runs none of the forms it is written with`, async (t) => {
     const timers = []
     const seen = {
@@ -283,11 +283,11 @@ for (const [name, kernel] of kernels) {
     const ran = []
     const did = (what) => () => void ran.push(what)
     const slow = state()({ answers: (answer) => ({ WAIT: answer({ work: did('asked'), done: () => 1 }) }) })
-    /** A state with an effect, a load that asks, and a call and a timer for its `entered` to begin. */
+    /** A state with a short hold, a load that asks, and a call and a timer for its `entered` to begin. */
     const passing = {
       calls: ({ single }) => ({ w: single({ work: did('work') }) }),
       arms: ({ single }) => ({ t: single({ after: 1, expired: did('expired') }) }),
-      effect: () => (ran.push('effect'), did('cleanup')),
+      holds: (hold) => ({ watch: hold(() => (ran.push('hold'), did('cleanup'))) }),
       loads: (load) => ({ asking: load('slow', 'WAIT', { done: did('load done') }) }),
     }
     const s = sys.start(
@@ -317,28 +317,36 @@ for (const [name, kernel] of kernels) {
     equal(
       [ran, timers],
       [[], []],
-      'and no effect ran or was undone, no work ran, nothing was asked and no timer was set',
+      'and no hold ran or was released, no work ran, nothing was asked and no timer was set',
     )
     equal(defects, [], 'with no defect')
   })
 
-  // holds: door.effect-sends
-  test(`${name}: an effect tells a peer and reports to its starter, and nothing it sends once its state is left`, async (t) => {
+  // holds: door.short-hold
+  test(`${name}: a short hold reports to an internal handler which tells a peer and reports to its starter, and nothing after leaving`, async (t) => {
     const { sys, defects } = on(t, kernel)
     const heard = []
     sys.peer('pack/shell', (event) => void heard.push(`${event.type} ${event.path}`))
-    let send
-    const kid = stateIn({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } })()({
+    let push
+    const kid = defineNet({ resolve: (bare) => `pack/${bare}`, peers: { shell: true } }).state()({
       data: { path: 'p' },
       initial: 'open',
       on: { CLOSE: () => ({ at: 'closed' }) },
       states: {
         open: {
-          effect: ({ data, tell, report }) => {
-            send = { tell, report }
-            tell('shell', { type: 'OPENED', path: data.path })
-            report({ type: 'READY', path: data.path })
+          internal: {
+            FORWARD: ({ path }, { tell, report }) => {
+              tell('shell', { type: 'OPENED', path })
+              report({ type: 'READY', path })
+            },
           },
+          holds: (hold) => ({
+            watch: hold((data, { report }) => {
+              push = (path) => report({ type: 'FORWARD', path })
+              report({ type: 'FORWARD', path: data.path })
+              return () => {}
+            }),
+          }),
         },
         closed: {},
       },
@@ -354,18 +362,353 @@ for (const [name, kernel] of kernels) {
     await shownOnce(sys, parent, (read) => read?.data.ready.length === 1)
     await sys.settled()
     equal([heard, sys.read(parent).data.ready], [['OPENED p'], ['p']], 'the peer is told, and the starter reported to')
-    sys.send(sys.child(parent, 'kid'), { type: 'CLOSE' })
+    await sys.send(sys.child(parent, 'kid'), { type: 'CLOSE' })
     await sys.settled()
-    send.tell('shell', { type: 'OPENED', path: 'late' })
-    send.report({ type: 'READY', path: 'late' })
+    push('late')
     await sys.settled()
     await sleep(20)
     equal(
       [heard, sys.read(parent).data.ready],
       [['OPENED p'], ['p']],
-      'what it sends once its state is left reaches nobody',
+      'what it reports once its state is left reaches nobody',
     )
     equal(defects, [], 'with no defect')
+  })
+
+  // holds: door.cleanup-waited
+  test(`${name}: async cleanups of a short hold and of work defer hold drain, settled, and idle open until settled`, async (t) => {
+    const unhandled = []
+    const onUnhandled = (reason) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    t.after(() => process.off('unhandledRejection', onUnhandled))
+
+    const deferPromise = () => {
+      let resolve
+      let reject
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    // 1. Short hold's async cleanup held open as its state is left
+    {
+      const { sys, defects } = on(t, kernel)
+      const releaseGate = deferPromise()
+      let releaseStarted = false
+      const s = sys.startFor(
+        'owner-hold',
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                resource: hold(() => () => {
+                  releaseStarted = true
+                  return releaseGate.promise
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      await sys.settled()
+      await sys.send(s, { type: 'LEAVE' })
+      let drained = false
+      let settledDone = false
+      const drainP = sys.drain('owner-hold').then(() => {
+        drained = true
+      })
+      const settledP = sys.settled().then(() => {
+        settledDone = true
+      })
+      await sleep(15)
+      equal(releaseStarted, true, 'short hold cleanup started when state was left')
+      equal(
+        [drained, settledDone, sys.idle()],
+        [false, false, false],
+        'drain, settled, and idle wait on short hold cleanup',
+      )
+      releaseGate.resolve()
+      await Promise.all([drainP, settledP])
+      equal(
+        [drained, settledDone, sys.idle()],
+        [true, true, true],
+        'drain, settled, and idle settle once cleanup finishes',
+      )
+      equal(defects, [])
+    }
+
+    // 2. Work's async defer held open as work ends (two cleanups, awaited sequentially last-first; result waits; drain/settled/idle wait)
+    {
+      const { sys, defects } = on(t, kernel)
+      const workGate = deferPromise()
+      const c2Gate = deferPromise()
+      const c1Gate = deferPromise()
+      const order = []
+      const s = sys.startFor(
+        'owner-end',
+        's',
+        state()({
+          data: { result: null },
+          run: (run) =>
+            run({
+              work: async (_input, { defer }) => {
+                defer(async () => {
+                  order.push('c1-start')
+                  await c1Gate.promise
+                  order.push('c1-end')
+                })
+                defer(async () => {
+                  order.push('c2-start')
+                  await c2Gate.promise
+                  order.push('c2-end')
+                })
+                await workGate.promise
+                return 'finished'
+              },
+              done: (outcome) => ({ data: { result: outcome.ok ? outcome.value : outcome.failure.message } }),
+            }),
+        }),
+      )
+      await sleep(10)
+      workGate.resolve()
+      let settledDone = false
+      const settledP = sys.settled().then(() => {
+        settledDone = true
+      })
+      await sleep(15)
+      equal(order, ['c2-start'], 'LIFO: second cleanup runs first and first waits for it')
+      equal(sys.read(s)?.data.result, null, 'work result is not passed on before cleanups settle')
+      equal([settledDone, sys.idle()], [false, false], 'settled and idle wait on defer cleanup as work ends')
+      c2Gate.resolve()
+      await sleep(15)
+      equal(order, ['c2-start', 'c2-end', 'c1-start'], 'first cleanup starts only after second settles')
+      equal(sys.read(s)?.data.result, null, 'work result still waits while first cleanup is open')
+      equal([settledDone, sys.idle()], [false, false], 'still pending while first cleanup is open')
+      c1Gate.resolve()
+      await settledP
+      equal(order, ['c2-start', 'c2-end', 'c1-start', 'c1-end'])
+      equal(sys.read(s)?.data.result, 'finished', 'work result arrives once the last cleanup settles')
+      equal([settledDone, sys.idle()], [true, true])
+      equal(defects, [])
+    }
+
+    // 2b. drain() also stays pending while ending work's async defer is still open
+    {
+      const { sys, defects } = on(t, kernel)
+      const workGate = deferPromise()
+      const cleanupGate = deferPromise()
+      let cleanupStarted = false
+      sys.startFor(
+        'owner-end-drain',
+        's',
+        state()({
+          run: (run) =>
+            run({
+              work: async (_input, { defer }) => {
+                defer(async () => {
+                  cleanupStarted = true
+                  await cleanupGate.promise
+                })
+                await workGate.promise
+                return 'done'
+              },
+              done: () => {},
+            }),
+        }),
+      )
+      await sleep(10)
+      workGate.resolve()
+      await sleep(10)
+      equal(cleanupStarted, true, 'work ended and entered its async defer cleanup')
+      let drained = false
+      let settledDone = false
+      const drainP = sys.drain('owner-end-drain').then(() => {
+        drained = true
+      })
+      const settledP = sys.settled().then(() => {
+        settledDone = true
+      })
+      await sleep(15)
+      equal(
+        [drained, settledDone, sys.idle()],
+        [false, false, false],
+        'drain, settled, and idle wait on ending work cleanup',
+      )
+      cleanupGate.resolve()
+      await Promise.all([drainP, settledP])
+      equal([drained, settledDone, sys.idle()], [true, true, true])
+      equal(defects, [])
+    }
+
+    // 3. Work's async defer held open as work is dropped (work returns immediately on abort while cleanup stays open)
+    {
+      const { sys, defects } = on(t, kernel)
+      const cleanupGate = deferPromise()
+      let cleanupStarted = false
+      const s = sys.startFor(
+        'owner-drop',
+        's',
+        state()({
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              run: (run) =>
+                run({
+                  work: async (_input, { signal, defer }) => {
+                    defer(async () => {
+                      cleanupStarted = true
+                      await cleanupGate.promise
+                    })
+                    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(10)
+      await sys.send(s, { type: 'LEAVE' })
+      let drained = false
+      let settledDone = false
+      const drainP = sys.drain('owner-drop').then(() => {
+        drained = true
+      })
+      const settledP = sys.settled().then(() => {
+        settledDone = true
+      })
+      await sleep(15)
+      equal(cleanupStarted, true, 'dropped work defer cleanup started on abort')
+      equal(
+        [drained, settledDone, sys.idle()],
+        [false, false, false],
+        'drain, settled, and idle stay pending until dropped work cleanup settles',
+      )
+      cleanupGate.resolve()
+      await Promise.all([drainP, settledP])
+      equal([drained, settledDone, sys.idle()], [true, true, true])
+      equal(defects, [])
+    }
+
+    await sleep(10)
+    equal(unhandled, [], 'no unhandled rejections across pending async cleanups')
+  })
+
+  // holds: door.cleanup-waited
+  test(`${name}: rejecting async cleanups raise one defect or fail the work with no unhandled rejection`, async (t) => {
+    const unhandled = []
+    const onUnhandled = (reason) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    t.after(() => process.off('unhandledRejection', onUnhandled))
+
+    // 4. Short hold's async cleanup rejects -> one defect, no unhandled rejection
+    {
+      const { sys, defects } = on(t, kernel)
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'open',
+          on: { LEAVE: () => ({ at: 'closed' }) },
+          states: {
+            open: {
+              holds: (hold) => ({
+                resource: hold(() => async () => {
+                  await Promise.resolve()
+                  throw new Error('hold release rejected')
+                }),
+              }),
+            },
+            closed: {},
+          },
+        }),
+      )
+      await sys.settled()
+      await sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal(defects.length, 1, 'rejecting short hold cleanup raises one defect')
+      ok(/hold release rejected/.test(defects[0]), defects[0])
+    }
+
+    // 5. Work's async defer rejects as work ends -> fails the work, no defect, no unhandled rejection
+    {
+      const { sys, defects } = on(t, kernel)
+      const ran = []
+      const s = sys.start(
+        's',
+        state()({
+          data: { outcome: null },
+          run: (run) =>
+            run({
+              work: async (_input, { defer }) => {
+                defer(async () => {
+                  await Promise.resolve()
+                  ran.push('earlier')
+                })
+                defer(async () => {
+                  await Promise.resolve()
+                  throw new Error('defer end rejected')
+                })
+                return 'ok'
+              },
+              done: (outcome) => ({ data: { outcome: outcome.ok ? outcome.value : outcome.failure.message } }),
+            }),
+        }),
+      )
+      await sys.settled()
+      equal(sys.read(s)?.data.outcome, 'defer end rejected', 'rejecting defer on normal end fails the work')
+      equal(ran, ['earlier'], 'earlier cleanup still ran and settled after later cleanup rejected')
+      equal(defects, [], 'failing work from defer rejection is no defect')
+    }
+
+    // 6. Work's async defer rejects as work is dropped -> one defect, no unhandled rejection
+    {
+      const { sys, defects } = on(t, kernel)
+      const ran = []
+      const s = sys.start(
+        's',
+        state()({
+          initial: 'active',
+          on: { LEAVE: () => ({ at: 'done' }) },
+          states: {
+            active: {
+              run: (run) =>
+                run({
+                  work: async (_input, { signal, defer }) => {
+                    defer(async () => {
+                      await Promise.resolve()
+                      ran.push('earlier')
+                    })
+                    defer(async () => {
+                      await Promise.resolve()
+                      throw new Error('defer drop rejected')
+                    })
+                    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+                  },
+                  done: () => {},
+                }),
+            },
+            done: {},
+          },
+        }),
+      )
+      await sleep(10)
+      await sys.send(s, { type: 'LEAVE' })
+      await sys.settled()
+      equal(ran, ['earlier'], 'earlier cleanup still ran after later dropped cleanup rejected')
+      equal(defects.length, 1, 'rejecting dropped work defer raises one defect')
+      ok(/defer drop rejected/.test(defects[0]), defects[0])
+    }
+
+    await sleep(15)
+    equal(unhandled, [], 'zero unhandled rejections across all three rejecting async cleanups')
   })
 
   // holds: work.signal-aborts-on-close

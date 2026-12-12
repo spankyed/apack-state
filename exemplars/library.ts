@@ -11,7 +11,7 @@
 // `CommitSettlement`, `afterCommit`, `onExit`, and all four internal events disappear. Disk error codes (`ENOENT`,
 // `ENOTDIR`, `EACCES`, `EPERM`) are mapped in `done` from the normalised work failure's `error.code`.
 import type { Kernel, Refusal, WorkFailure } from '../contract/index.ts'
-import { answered, stateIn } from '../door/index.ts'
+import { answered, defineNet } from '../door/index.ts'
 import { equal } from '../conformance/expect.ts'
 import { host } from './host.ts'
 
@@ -201,7 +201,7 @@ type Asks = {
 }
 
 export const librarySystem = (outside: LibraryOutside) =>
-  stateIn<Net>({ peers: { library: true } })<{}, Events, Asks>()({
+  defineNet<Net>({ peers: { library: true } }).state<{}, Events, Asks>()({
     on: {
       FEATURE_SETTINGS_UPDATED: ({ renames, removed }) => {
         const drop = new Set(removed)

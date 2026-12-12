@@ -894,7 +894,7 @@ export interface Handled {
     | 'acquired'
     | 'updated'
     | 'exit'
-    | 'setup'
+    | 'entered'
   /**
    * The event's type, the ask's name, or what was declared; an exit's state by its path, and for a move a `setup` gave,
    * made once the states were entered, that state by its path: never a payload.

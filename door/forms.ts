@@ -1,16 +1,14 @@
 // The forms the door takes that the contract does not have, each written out as the forms it does have. What a
 // kernel is handed is a definition of the contract and nothing else: a kernel never learns that a change was a
-// draft, that a hold was an `effect` or that a read was an ask.
+// draft, that a hold was written as a short function or that a read was an ask.
 //
 //   `{ data: (draft) => ... }`   the fields the edit changed, on every handler's change
-//   `effect: (scope) => ...`     a hold, acquired once the entering step has left and released as the state is left,
-//                                and the handler of what it tells and reports through its state
+//   `hold((data, scope) => ...)` a contract hold whose release runs the cleanup returned by acquire
 //   `entered: (scope) => ...`    a `setup`, whose change may be a draft's edit
-//   `defer(fn)` in work          what runs when the work ends or is dropped
+//   `defer(fn)` in work          what runs sequentially, last first, when the work ends or is dropped
 //   `load(to, NAME, options)`    a load whose work asks, and whose `done` is handed how the ask ended
 import {
   answered,
-  type AnyEvent,
   type Data,
   type Def,
   isAnswered,
@@ -25,14 +23,6 @@ import { edited } from './draft.ts'
 
 type Table = Readonly<Record<string, unknown>>
 type Fn = (...given: unknown[]) => unknown
-
-/** The name of the hold an `effect` is. A hold of that name is the door's to declare. */
-export const EFFECT = '@apackdev/state/effect'
-/**
- * The type of the event an effect of the state at `path` tells or reports with, handled by its state. An event of that
- * type is the door's to handle.
- */
-export const effectSends = (path: string): string => `@apackdev/state/effect ${path}`
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (typeof value === 'object' || typeof value === 'function') &&
@@ -87,36 +77,144 @@ const step = (fn: unknown, at: number, root: Def, settle = settleNext): unknown 
   }
 }
 
+interface Threw {
+  readonly threw: true
+  readonly error: unknown
+}
+
 /**
- * A list of cleanups, run last first, once. One that throws does not keep the rest from running, and the first that
- * threw is thrown once all have run.
+ * A list of cleanups, run one after another, last first, once. Each cleanup is awaited before the next begins.
+ * One that throws or rejects does not keep the rest from running, and the first failure is returned once all have
+ * settled (never as an unhandled rejection).
  */
-const cleanups = (): {
+const cleanups = (
+  onLateError?: (error: unknown) => void,
+): {
   readonly add: (fn: unknown) => () => void
-  readonly run: () => { readonly threw: true; readonly error: unknown } | undefined
+  readonly run: () => Threw | undefined | PromiseLike<Threw | undefined>
+  readonly wait: () => PromiseLike<void> | undefined
 } => {
   const list: (() => unknown)[] = []
   let ran = false
-  const run = (): { readonly threw: true; readonly error: unknown } | undefined => {
+  let draining = false
+  let pending: PromiseLike<void> | undefined
+
+  const drainAsync = (
+    firstPending: PromiseLike<unknown>,
+    initial: Threw | undefined,
+  ): PromiseLike<Threw | undefined> => {
+    let first = initial
+    draining = true
+    const step = (): Threw | undefined | PromiseLike<Threw | undefined> => {
+      for (let fn = list.pop(); fn !== undefined; fn = list.pop()) {
+        let result: unknown
+        try {
+          result = fn()
+        } catch (error) {
+          first ??= { threw: true, error }
+          continue
+        }
+        if (isThenable(result)) {
+          return result.then(
+            () => step(),
+            (error: unknown) => {
+              first ??= { threw: true, error }
+              return step()
+            },
+          )
+        }
+      }
+      draining = false
+      return first
+    }
+    return firstPending.then(
+      () => step(),
+      (error: unknown) => {
+        first ??= { threw: true, error }
+        return step()
+      },
+    )
+  }
+
+  const run = (): Threw | undefined | PromiseLike<Threw | undefined> => {
     if (ran) return undefined
     ran = true
-    let first: { readonly threw: true; readonly error: unknown } | undefined
+    let first: Threw | undefined
+    draining = true
     for (let fn = list.pop(); fn !== undefined; fn = list.pop()) {
+      let result: unknown
       try {
-        fn()
+        result = fn()
       } catch (error) {
         first ??= { threw: true, error }
+        continue
+      }
+      if (isThenable(result)) {
+        const p = drainAsync(result, first)
+        pending = p.then(
+          () => {},
+          () => {},
+        )
+        return p
       }
     }
+    draining = false
     return first
   }
+
+  const settleLate = (p: PromiseLike<unknown>): PromiseLike<void> =>
+    p.then(
+      () => {},
+      (error: unknown) => {
+        onLateError?.(error)
+      },
+    )
+
+  const trackLate = (p: PromiseLike<unknown>): void => {
+    const prev = pending
+    pending = prev !== undefined ? prev.then(() => settleLate(p)) : settleLate(p)
+  }
+
   return {
     add: (fn) => {
       if (typeof fn !== 'function') throw new TypeError('what is deferred is a function, to run as it is let go')
       const one = (): unknown => (fn as () => unknown)()
-      // One added once all have run runs at once, as it would have had it been added before
+      // One added while cleanups are draining joins the active LIFO pass
+      if (draining) {
+        list.push(one)
+        return () => {
+          const at = list.indexOf(one)
+          if (at >= 0) list.splice(at, 1)
+        }
+      }
+      // One added once all have run runs at once (chained after any pending late cleanup)
       if (ran) {
-        one()
+        if (pending !== undefined) {
+          const prev = pending
+          pending = prev.then(() => {
+            let result: unknown
+            try {
+              result = one()
+            } catch (error) {
+              onLateError?.(error)
+              return
+            }
+            if (isThenable(result)) return settleLate(result)
+            return undefined
+          })
+          return () => {}
+        }
+        let result: unknown
+        try {
+          result = one()
+        } catch (error) {
+          if (onLateError !== undefined) {
+            onLateError(error)
+            return () => {}
+          }
+          throw error
+        }
+        if (isThenable(result)) trackLate(result)
         return () => {}
       }
       list.push(one)
@@ -126,6 +224,7 @@ const cleanups = (): {
       }
     },
     run,
+    wait: () => pending,
   }
 }
 
@@ -136,106 +235,98 @@ const onAbort = (signal: Signal, then: () => void): void => {
 }
 
 /**
- * Work, given `defer`: what it defers runs, last first, when the work ends or is dropped, whichever is first. A
- * cleanup that throws fails the work, once all have run. Nothing hears how dropped work ends, so one that throws as
- * the work is dropped is reported as a defect instead.
+ * Work, given `defer`: what it defers runs one after another, last first, each awaited before the next, when the
+ * work ends or is dropped, whichever is first. A cleanup that throws or rejects fails the work once every other has
+ * settled; one that throws or rejects as the work is dropped is reported as a defect instead, with no unhandled
+ * rejection, and the work settles only once every registered cleanup has settled.
  */
 const deferring = (fn: unknown): unknown => {
   if (typeof fn !== 'function') return fn
   return (input: unknown, scope: WorkScope): unknown => {
-    const deferred = cleanups()
-    onAbort(scope.signal, () => {
-      const threw = deferred.run()
-      if (threw !== undefined) scope.defect(threw.error)
+    const deferred = cleanups((error) => {
+      scope.defect(error)
     })
-    const end = <T>(value: T): T => {
-      const threw = deferred.run()
-      if (threw !== undefined) throw threw.error
+    onAbort(scope.signal, () => {
+      const done = deferred.run()
+      if (isThenable(done)) {
+        void done.then((threw) => {
+          if (threw !== undefined) scope.defect(threw.error)
+        })
+      } else if (done !== undefined) {
+        scope.defect(done.error)
+      }
+    })
+    const settleAll = (then: () => unknown): unknown => {
+      const p = deferred.wait()
+      if (p === undefined) return then()
+      return p.then(() => (deferred.wait() === p ? then() : settleAll(then)))
+    }
+    const finishOk = <T>(value: T): T | PromiseLike<T> => {
+      const done = deferred.run()
+      if (isThenable(done)) {
+        return done.then((threw) =>
+          settleAll(() => {
+            if (threw !== undefined) throw threw.error
+            return value
+          }),
+        ) as PromiseLike<T>
+      }
+      if (deferred.wait() !== undefined) {
+        return settleAll(() => {
+          if (done !== undefined) throw done.error
+          return value
+        }) as PromiseLike<T>
+      }
+      if (done !== undefined) throw done.error
       return value
+    }
+    const finishErr = (error: unknown): never | PromiseLike<never> => {
+      const done = deferred.run()
+      if (isThenable(done)) {
+        return done.then(() =>
+          settleAll(() => {
+            throw error
+          }),
+        ) as PromiseLike<never>
+      }
+      if (deferred.wait() !== undefined) {
+        return settleAll(() => {
+          throw error
+        }) as PromiseLike<never>
+      }
+      throw error
     }
     let gave: unknown
     try {
       gave = (fn as Fn)(input, { ...scope, defer: deferred.add })
     } catch (error) {
-      deferred.run()
-      throw error
+      return finishErr(error)
     }
-    if (!isThenable(gave)) return end(gave)
-    return gave.then(end, (error: unknown) => {
-      deferred.run()
-      throw error
-    })
+    if (!isThenable(gave)) return finishOk(gave)
+    return gave.then(finishOk, finishErr)
   }
-}
-
-/** A signal aborted once, by what holds it: an `AbortSignal` wherever there is one. */
-const leaving = (): { readonly signal: Signal; readonly abort: () => void } => {
-  const Controller = (globalThis as { readonly AbortController?: new () => { signal: Signal; abort: () => void } })
-    .AbortController
-  if (Controller !== undefined) {
-    const controller = new Controller()
-    return { signal: controller.signal, abort: () => controller.abort() }
-  }
-  const signal = { aborted: false }
-  return { signal, abort: () => void (signal.aborted = true) }
-}
-
-/** What an effect holds while its state is: the signal it was given, and what undoes what it set up. */
-interface Effecting {
-  readonly left: ReturnType<typeof leaving>
-  readonly held: ReturnType<typeof cleanups>
-}
-
-/** Lets go of an effect: its signal is aborted, then what it set up is undone, last first. */
-const letGo = ({ left, held }: Effecting): { readonly threw: true; readonly error: unknown } | undefined => {
-  left.abort()
-  return held.run()
 }
 
 /**
- * An `effect` as the hold it is: acquiring it runs the effect, after the step that enters its state, with the data
- * the state was entered with, ways to raise an event of the state's own and to tell and report through the state, a
- * signal, and two ways to say what to do as it is let go. Releasing it, as the state is left, aborts the signal and runs those, last first, the cleanup the
- * effect gave first of all. An effect that throws is let go at once, and has failed to be acquired.
+ * A short hold written as a function, turned into the contract `Hold` it is: `args` hands the state's data, `acquire`
+ * runs the function with `(data, { signal, report })` and checks that it gives a cleanup function or nothing, and
+ * `release` calls that cleanup and returns its result so the host waits on an asynchronous cleanup.
  */
-const effectHold = (effect: Fn, sends: string): Table => ({
+const shortHold = (acquire: Fn): Table => ({
   args: (data: Data) => data,
-  acquire: (data: Data, { report }: { readonly report: (e: AnyEvent) => void }): Effecting => {
-    const effecting: Effecting = { left: leaving(), held: cleanups() }
-    const { held } = effecting
-    try {
-      const gave = effect({
-        data,
-        signal: effecting.left.signal,
-        raise: report,
-        tell: (to: unknown, event: AnyEvent) => report({ type: sends, to, event } as AnyEvent),
-        report: (event: AnyEvent) => report({ type: sends, event } as AnyEvent),
-        onExit: (fn: unknown) => void held.add(fn),
-        defer: held.add,
-      })
-      if (gave !== undefined) {
-        if (typeof gave !== 'function') {
-          throw new TypeError('an effect gives what lets go of it, a function, or nothing')
-        }
-        held.add(gave)
+  acquire: (input: unknown, scope: unknown): unknown => {
+    const check = (value: unknown): (() => unknown) | undefined => {
+      if (value === undefined) return undefined
+      if (typeof value !== 'function') {
+        throw new TypeError('a hold gives what lets go of it, a function, or nothing')
       }
-    } catch (error) {
-      letGo(effecting)
-      throw error
+      return value as () => unknown
     }
-    return effecting
+    const gave = acquire(input, scope)
+    return isThenable(gave) ? gave.then(check) : check(gave)
   },
-  release: (effecting: Effecting) => {
-    const threw = letGo(effecting)
-    if (threw !== undefined) throw threw.error
-  },
+  release: (cleanup: unknown) => (typeof cleanup === 'function' ? (cleanup as () => unknown)() : undefined),
 })
-
-/** What the step that handles what an effect sends is given to send it with. */
-interface EffectSending {
-  readonly tell: (to: unknown, event: AnyEvent) => void
-  readonly report: (event: AnyEvent) => void
-}
 
 /** What the door adds to a state at `path` and the states inside it, under the root `root`. */
 const formsOf = (typed: Table, path: string, root: Def): Table => {
@@ -250,7 +341,7 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
 
   if ('setup' in typed) {
     throw new TypeError(
-      `the state at '${path}' has a setup: what it does as it is entered is its entered, and what it holds outside its effect`,
+      `the state at '${path}' has a setup: what it does as it is entered is its entered, and what it holds outside its holds`,
     )
   }
   const entered = typed['entered']
@@ -261,7 +352,7 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
       const gave = (entered as Fn)(scope)
       if (typeof gave === 'function') {
         throw new TypeError(
-          `the entered of the state at '${path}' gives a function: what is undone as the state is left is given by its effect`,
+          `the entered of the state at '${path}' gives a function: what is undone as the state is left is given by its holds`,
         )
       }
       return gave
@@ -293,7 +384,12 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
   const entries = (key: string, steps: Readonly<Record<string, number>>): void => {
     const table = typed[key]
     if (table === null || typeof table !== 'object') return
-    made[key] = Object.fromEntries(Object.entries(table as Table).map(([name, entry]) => [name, one(entry, steps)]))
+    made[key] = Object.fromEntries(
+      Object.entries(table as Table).map(([name, entry]) => [
+        name,
+        key === 'holds' && typeof entry === 'function' ? shortHold(entry as Fn) : one(entry, steps),
+      ]),
+    )
   }
   const one = (entry: unknown, steps: Readonly<Record<string, number>>): unknown => {
     if (entry === null || typeof entry !== 'object') return entry
@@ -308,31 +404,6 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
   entries('follows', { updated: 1 })
   entries('loads', { progress: 1, done: 1 })
   for (const key of ['write', 'run']) if (key in typed) made[key] = one(typed[key], { progress: 1, done: 1 })
-
-  const effect = typed['effect']
-  if (effect !== undefined) {
-    delete made['effect']
-    if (typeof effect !== 'function') throw new TypeError(`the state at '${path}' has an effect that is no function`)
-    const sends = effectSends(path)
-    const holds = made['holds'] ?? {}
-    const internal = made['internal'] ?? {}
-    // A table of holds or of internal handlers that is no table is handed on as it is, for the kernel to refuse
-    if (holds !== null && typeof holds === 'object' && internal !== null && typeof internal === 'object') {
-      if (Object.hasOwn(holds, EFFECT)) {
-        throw new TypeError(`the state at '${path}' holds ${EFFECT}, which is the name of its effect`)
-      }
-      if (Object.hasOwn(internal, sends)) {
-        throw new TypeError(`the state at '${path}' handles ${sends}, which is what its effect sends with`)
-      }
-      made['holds'] = { ...holds, [EFFECT]: effectHold(effect as Fn, sends) }
-      // What the effect tells or reports, handled in a step of its own: told as a handler tells, or reported to its starter
-      const sent = (event: { readonly to?: unknown; readonly event: AnyEvent }, scope: EffectSending): void => {
-        if ('to' in event) scope.tell(event.to, event.event)
-        else scope.report(event.event)
-      }
-      made['internal'] = { ...internal, [sends]: sent }
-    }
-  }
 
   const states = typed['states']
   if (states !== null && typeof states === 'object') {

@@ -1,11 +1,11 @@
 // States that move for each reason a state can: an event, a timer, a view, what a read reports on the way and how it
 // ended, how its own work and its own write ended, what it holds being acquired or not, an event it raised, and an ask
 // it answered, at once, once its work ended and once what it awaited settled, with its value or its failure, and again
-// after it awaited more; as it is entered, with a change that is an edit of a draft, on an event its effect raised, and
-// once what a read asks of another state is answered. Their builders are written in each way one can be read: an arrow
+// after it awaited more; as it is entered, with a change that is an edit of a draft, on an event its short hold
+// reported, and once what a read asks of another state is answered. Their builders are written in each way one can be
 // that is its table or its call, an arrow with a body, a method and a function, and one with a table for each way it
 // returns.
-import { answered, stateIn } from '../../../package/index.ts'
+import { answered, defineNet } from '../../../package/index.ts'
 
 type Asks = {
   SHIFT: { args: {}; answer: string }
@@ -17,7 +17,7 @@ type Net = {
   peers: {}
   views: { docs: { count: { rows: number } } }
 }
-const state = stateIn<Net>()
+const state = defineNet<Net>().state
 const early: boolean = new Date(0).getTime() === 0
 
 /** Moves when it is sent something, and when the timer that arms expires. */
@@ -208,7 +208,7 @@ export const entering = state<{ data: { n: number }; states: { idle: {}; next: {
     last: {},
   },
 })
-/** Moves when it is sent something, with an edit of a draft, and when an event its effect raises is handled. */
+/** Moves when it is sent something, with an edit of a draft, and when an event its short hold reports is handled. */
 export const drafting = state<
   { data: { n: number }; states: { idle: {}; edited: {}; raised: {} } },
   { type: 'EDIT' },
@@ -229,7 +229,7 @@ export const drafting = state<
         }),
       },
     },
-    edited: { effect: ({ raise }) => void raise({ type: 'RAISED' }) },
+    edited: { holds: (hold) => ({ raiseIt: hold((_, { report }) => void report({ type: 'RAISED' })) }) },
     raised: {},
   },
 })
