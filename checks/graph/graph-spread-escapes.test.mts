@@ -1215,4 +1215,57 @@ export namespace NS {
       }
     },
   ],
+  [
+    'a namespace export import holding defineNet, a DefinedNet, state, or the door module is mutable and not trusted as read-only',
+    async () => {
+      for (const nsBody of [
+        `import * as doorMod from '${door}'
+export namespace NS {
+  export import dn = doorMod.defineNet
+}
+;(NS as unknown as { dn: () => { state: () => (d: { states: { a: Tabled } }) => unknown } }).dn = () => ({
+  state: () => (d) => { d.states.a.on.GO = armsU; return d },
+})
+export namespace NS {
+  export const mut = dn<{ here: {}; peers: {}; views: {} }>().state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+        `namespace Inner {
+  export const net = defineNet<{ here: {}; peers: {}; views: {} }>()
+}
+export namespace NS {
+  export import n = Inner.net
+}
+;(NS as unknown as { n: { state: () => (d: { states: { a: Tabled } }) => unknown } }).n = {
+  state: () => (d) => { d.states.a.on.GO = armsU; return d },
+}
+export namespace NS {
+  export const mut = n.state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+        `import * as doorMod from '${door}'
+export namespace NS {
+  export import s = doorMod.state
+}
+;(NS as unknown as { s: () => (d: { states: { a: Tabled } }) => unknown }).s = () => (d) => {
+  d.states.a.on.GO = armsU
+  return d
+}
+export namespace NS {
+  export const mut = s<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+        `import * as doorMod from '${door}'
+export namespace NS {
+  export import d = doorMod
+}
+;(NS as unknown as { d: { state: () => (d: { states: { a: Tabled } }) => unknown } }).d = {
+  state: () => (d) => { d.states.a.on.GO = armsU; return d },
+}
+export namespace NS {
+  export const mut = d.state<Shape, { type: 'GO' }>()({ initial: 'a', ${ARMS} states: { a: sub } } as never)
+}`,
+      ]) {
+        const source = `${SUB}${nsBody}\n${stateWith('{ ...sub }')}`
+        notDenied(await seen(source, { transpile: true }))
+      }
+    },
+  ],
 ])

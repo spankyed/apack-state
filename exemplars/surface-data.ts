@@ -73,6 +73,8 @@ export const notes = net.define('notes')<NotesShape>()({
 })
 
 export const run = async (kernel: Kernel): Promise<void> => {
+  ok(Object.isFrozen(net), 'defineNet returns a frozen net')
+  ok(Object.isFrozen(net.peers), 'defineNet returns a frozen peer list')
   const stored = new Map<string, Rows>([
     ['notes', [{ id: 'n1', title: 'first' }]],
     [

@@ -745,6 +745,8 @@ for (const [name, kernel] of kernels) {
 
   test(`${name}: defineNet shares peers and resolve across net.define and net.state`, () => {
     const net = defineNet({ peers: { git: true } })
+    ok(Object.isFrozen(net), 'defineNet returns a frozen net')
+    ok(Object.isFrozen(net.peers), 'defineNet freezes its peer list')
     equal(net.peers, ['git'])
     equal(net.resolve('editor'), 'editor')
     const s1 = net.define('editor')()({

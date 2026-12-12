@@ -518,6 +518,31 @@ const isLocalConst = (env: GraphEnv, decl: TS.VariableDeclaration): boolean => {
   return !(exported && ts.isModuleBlock(statement.parent))
 }
 
+/** Whether `decl` is an exported `export import x = ...` inside a TypeScript `namespace` (compiles to a mutable property). */
+const isExportedNamespaceImport = (env: GraphEnv, decl: TS.Declaration): boolean => {
+  const { ts } = env
+  if (!ts.isImportEqualsDeclaration(decl) || !ts.isModuleBlock(decl.parent)) return false
+  return Boolean(
+    ts.canHaveModifiers(decl) && ts.getModifiers(decl)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+  )
+}
+
+/** Resolves an alias symbol only if no step in the alias chain crosses a mutable namespace `export import`. */
+const resolveImmutableAlias = (env: GraphEnv, symbol: TS.Symbol | undefined): TS.Symbol | undefined => {
+  const { ts, checker } = env
+  let cur = symbol
+  const seen = new Set<TS.Symbol>()
+  while (cur && cur.flags & ts.SymbolFlags.Alias) {
+    if (seen.has(cur)) return undefined
+    seen.add(cur)
+    if (cur.declarations?.some((d) => isExportedNamespaceImport(env, d))) return undefined
+    const next = checker.getImmediateAliasedSymbol(cur)
+    if (!next) return checker.getAliasedSymbol(cur)
+    cur = next
+  }
+  return cur
+}
+
 /** Whether `expr` traces strictly through parens, `satisfies`, `const` aliases, and namespace imports to `defineNet` in `stateFile`. */
 const isDefineNetRef = (env: GraphEnv, expr: TS.Node, stateFile: TS.SourceFile, seen = new Set<TS.Node>()): boolean => {
   const { ts, checker } = env
@@ -536,14 +561,14 @@ const isDefineNetRef = (env: GraphEnv, expr: TS.Node, stateFile: TS.SourceFile, 
     return false
   }
   if (ts.isIdentifier(cur)) {
-    const sym = resolveAlias(env, symbolOfExpr(env, cur))
+    const sym = resolveImmutableAlias(env, symbolOfExpr(env, cur))
     return checkDecl(sym?.valueDeclaration ?? sym?.declarations?.[0])
   }
   if (ts.isPropertyAccessExpression(cur) && ts.isIdentifier(cur.expression)) {
     const baseSym = symbolOfExpr(env, cur.expression)
     const baseDecl = baseSym?.valueDeclaration ?? baseSym?.declarations?.[0]
     if (baseDecl && ts.isNamespaceImport(baseDecl)) {
-      const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
+      const sym = resolveImmutableAlias(env, checker.getSymbolAtLocation(cur))
       return checkDecl(sym?.valueDeclaration ?? sym?.declarations?.[0])
     }
   }
@@ -566,7 +591,7 @@ const isDirectDefineNet = (
     return isDefineNetRef(env, cur.expression, stateFile, new Set())
   }
   if (ts.isIdentifier(cur)) {
-    const sym = resolveAlias(env, symbolOfExpr(env, cur))
+    const sym = resolveImmutableAlias(env, symbolOfExpr(env, cur))
     const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
     if (decl && ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
       return isDirectDefineNet(env, decl.initializer, stateFile, seen)
@@ -576,7 +601,7 @@ const isDirectDefineNet = (
     const baseSym = symbolOfExpr(env, cur.expression)
     const baseDecl = baseSym?.valueDeclaration ?? baseSym?.declarations?.[0]
     if (baseDecl && ts.isNamespaceImport(baseDecl)) {
-      const sym = resolveAlias(env, checker.getSymbolAtLocation(cur))
+      const sym = resolveImmutableAlias(env, checker.getSymbolAtLocation(cur))
       const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
       if (decl && ts.isVariableDeclaration(decl) && isLocalConst(env, decl) && decl.initializer) {
         return isDirectDefineNet(env, decl.initializer, stateFile, seen)
@@ -604,7 +629,10 @@ const isLibraryStateBuilder = (
     return isLibraryStateBuilder(env, cur.expression, stateFile, callCount + 1, seen)
   }
   if (!ts.isIdentifier(cur) && !ts.isPropertyAccessExpression(cur)) return false
-  const sym = resolveAlias(env, ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur))
+  const sym = resolveImmutableAlias(
+    env,
+    ts.isIdentifier(cur) ? symbolOfExpr(env, cur) : checker.getSymbolAtLocation(cur),
+  )
   const decl = sym?.valueDeclaration ?? sym?.declarations?.[0]
   if (!decl) return false
   if (decl.getSourceFile() === stateFile) {
@@ -612,7 +640,21 @@ const isLibraryStateBuilder = (
       return ts.isPropertyAccessExpression(cur) && isDirectDefineNet(env, cur.expression, stateFile, seen)
     }
     const name = BUILDERS[callCount]
-    return name !== undefined && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.name.text === name
+    if (
+      name === undefined ||
+      !ts.isVariableDeclaration(decl) ||
+      !ts.isIdentifier(decl.name) ||
+      decl.name.text !== name
+    ) {
+      return false
+    }
+    if (ts.isPropertyAccessExpression(cur)) {
+      if (!ts.isIdentifier(cur.expression)) return false
+      const baseSym = symbolOfExpr(env, cur.expression)
+      const baseDecl = baseSym?.valueDeclaration ?? baseSym?.declarations?.[0]
+      return Boolean(baseDecl && ts.isNamespaceImport(baseDecl))
+    }
+    return true
   }
   if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
     const varDecl = decl.parent.parent
