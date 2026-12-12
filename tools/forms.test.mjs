@@ -10,7 +10,8 @@ import { FORMS, doorForms, exemplarDeclarations, formsProblems } from './forms.m
 import { ROOT } from './tree.mjs'
 
 const miniDoor = `
-type Refused<T extends string> = { readonly __refused: T }
+declare const REFUSED: unique symbol
+export interface Refused<T extends string> { readonly [REFUSED]: T }
 type CallsKey<S> = S extends { calls: unknown } ? { readonly calls: unknown } : { readonly calls?: undefined }
 export type Typed<S> = {
   readonly data?: unknown
@@ -20,7 +21,10 @@ export type Typed<S> = {
   readonly run?: unknown
   readonly setup?: Refused<'no setup'>
 } & CallsKey<S>
-export interface AnswerScope {
+export interface Scope {
+  readonly raise: () => void
+}
+export interface AnswerScope extends Scope {
   readonly refuse: () => unknown
   readonly forward: (to: string) => unknown
 }
@@ -45,7 +49,7 @@ export const exemplars = [{ name: 'one', run: one }]
 const miniExemplar = `
 export const s = state()({
   on: { GO: () => {} },
-  calls: () => ({}),
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
   answers: { A: (_a, { forward }) => forward('peer') },
   states: {
     active: {
@@ -127,38 +131,107 @@ test('minimal synthetic tree passes', () => {
   deepStrictEqual(checkTree(), [])
 })
 
-test('adding a key inline or via intersected helper to Typed, or un-refusing setup, fails naming the key', () => {
-  const inlineAdded = checkTree({
-    'door/index.ts': miniDoor.replace('readonly run?: unknown', 'readonly run?: unknown\n  readonly bogus?: unknown'),
-  })
-  ok(
-    inlineAdded.some((p) => p.includes("door form 'bogus' (on Typed in door/index.ts) has no row")),
-    inlineAdded.join('; '),
-  )
+test('adding a key to Typed via inline, helper, utility, mapped, string-literal, generic, or imported type fails naming it', () => {
+  const cases = [
+    [
+      'inline key',
+      {
+        'door/index.ts': miniDoor.replace(
+          'readonly run?: unknown',
+          'readonly run?: unknown\n  readonly bogus?: unknown',
+        ),
+      },
+      'bogus',
+    ],
+    [
+      'conditional helper not matching FullShape',
+      {
+        'door/index.ts': miniDoor
+          .replace(
+            'type CallsKey<S>',
+            'type ExtraKey<S> = S extends { extra: unknown } ? { readonly extra: unknown } : {}\ntype CallsKey<S>',
+          )
+          .replace('& CallsKey<S>', '& CallsKey<S> & ExtraKey<S>'),
+      },
+      'extra',
+    ],
+    [
+      'un-refused setup',
+      {
+        'door/index.ts': miniDoor.replace("readonly setup?: Refused<'no setup'>", 'readonly setup?: () => void'),
+      },
+      'setup',
+    ],
+    [
+      'Partial utility wrapper',
+      {
+        'door/index.ts': miniDoor.replace('& CallsKey<S>', '& CallsKey<S> & Partial<{ readonly sneaky: () => void }>'),
+      },
+      'sneaky',
+    ],
+    [
+      'Readonly utility wrapper',
+      {
+        'door/index.ts': miniDoor.replace(
+          '& CallsKey<S>',
+          '& CallsKey<S> & Readonly<{ readonly sneaky?: () => void }>',
+        ),
+      },
+      'sneaky',
+    ],
+    [
+      'Record utility wrapper',
+      {
+        'door/index.ts': miniDoor.replace('& CallsKey<S>', "& CallsKey<S> & Partial<Record<'sneaky', () => void>>"),
+      },
+      'sneaky',
+    ],
+    [
+      'mapped type',
+      {
+        'door/index.ts': miniDoor.replace('& CallsKey<S>', "& CallsKey<S> & { readonly [K in 'sneaky']?: () => void }"),
+      },
+      'sneaky',
+    ],
+    [
+      'string-literal property signature',
+      {
+        'door/index.ts': miniDoor.replace(
+          'readonly run?: unknown',
+          "readonly run?: unknown\n  readonly 'sneaky'?: () => void",
+        ),
+      },
+      'sneaky',
+    ],
+    [
+      'generic local alias',
+      {
+        'door/index.ts': miniDoor
+          .replace('type CallsKey<S>', 'type Wrap<T> = T\ntype CallsKey<S>')
+          .replace('& CallsKey<S>', '& CallsKey<S> & Wrap<{ readonly sneaky?: () => void }>'),
+      },
+      'sneaky',
+    ],
+    [
+      'imported type',
+      {
+        'door/extra.ts': 'export type Extra = { readonly sneaky?: () => void }\n',
+        'door/index.ts': `import type { Extra } from './extra.ts'\n${miniDoor.replace('& CallsKey<S>', '& CallsKey<S> & Extra')}`,
+      },
+      'sneaky',
+    ],
+  ]
 
-  const helperAdded = checkTree({
-    'door/index.ts': miniDoor
-      .replace(
-        'type CallsKey<S>',
-        'type ExtraKey<S> = S extends { extra: unknown } ? { readonly extra: unknown } : { readonly extra?: undefined }\ntype CallsKey<S>',
-      )
-      .replace('& CallsKey<S>', '& CallsKey<S> & ExtraKey<S>'),
-  })
-  ok(
-    helperAdded.some((p) => p.includes("door form 'extra' (on Typed in door/index.ts) has no row")),
-    helperAdded.join('; '),
-  )
-
-  const unrefusedSetup = checkTree({
-    'door/index.ts': miniDoor.replace("readonly setup?: Refused<'no setup'>", 'readonly setup?: () => void'),
-  })
-  ok(
-    unrefusedSetup.some((p) => p.includes("door form 'setup' (on Typed in door/index.ts) has no row")),
-    unrefusedSetup.join('; '),
-  )
+  for (const [label, files, expectedKey] of cases) {
+    const problems = checkTree(files)
+    ok(
+      problems.some((p) => p.includes(`door form '${expectedKey}' (on Typed in door/index.ts) has no row`)),
+      `${label}: ${problems.join('; ') || 'no problems'}`,
+    )
+  }
 })
 
-test('adding a member to AnswerScope or leaving a stale row in the ledger fails naming it', () => {
+test('adding a member to AnswerScope directly or via extends, or leaving a stale row in the ledger, fails naming it', () => {
   const addedScope = checkTree({
     'door/index.ts': miniDoor.replace(
       'readonly forward: (to: string) => unknown',
@@ -168,6 +241,17 @@ test('adding a member to AnswerScope or leaving a stale row in the ledger fails 
   ok(
     addedScope.some((p) => p.includes("door form 'delegate' (on AnswerScope in door/index.ts) has no row")),
     addedScope.join('; '),
+  )
+
+  const extendedScope = checkTree({
+    'door/index.ts': miniDoor.replace(
+      'export interface AnswerScope extends Scope {',
+      'interface ExtraScope { readonly delegate: () => unknown }\nexport interface AnswerScope extends Scope, ExtraScope {',
+    ),
+  })
+  ok(
+    extendedScope.some((p) => p.includes("door form 'delegate' (on AnswerScope in door/index.ts) has no row")),
+    extendedScope.join('; '),
   )
 
   const staleKey = checkTree(
@@ -189,15 +273,48 @@ test('adding a member to AnswerScope or leaving a stale row in the ledger fails 
   )
 })
 
-test('removing an exemplar declaration fails, and words in comments/strings/non-state objects do not count', () => {
-  // Replace `run:` inside the state with occurrences of the word `run` in a comment, string, and plain object
+test('unused imports, import type, and unwired files in exemplars/index.ts do not count as wired', () => {
+  const unusedImport = checkTree({
+    'exemplars/index.ts': `
+import { run as one } from './one.ts'
+export const exemplars = []
+`,
+  })
+  ok(
+    unusedImport.some((p) => p.includes("named exemplar 'one.ts' is not wired in exemplars/index.ts")),
+    unusedImport.join('; '),
+  )
+
+  const typeOnlyImport = checkTree({
+    'exemplars/index.ts': `
+import type { s as one } from './one.ts'
+export const exemplars = [{ name: 'one', run: async () => void (null as unknown as typeof one) }]
+`,
+  })
+  ok(
+    typeOnlyImport.some((p) => p.includes("named exemplar 'one.ts' is not wired in exemplars/index.ts")),
+    typeOnlyImport.join('; '),
+  )
+
+  // Spread local array IS supported
+  const spreadWired = checkTree({
+    'exemplars/index.ts': `
+import { run as one } from './one.ts'
+const group = [{ name: 'one', run: one }]
+export const exemplars = [...group]
+`,
+  })
+  deepStrictEqual(spreadWired, [])
+})
+
+test('empty/no-op declarations (undefined, {}, [], () => ({})) and non-state decoys do not satisfy the ledger', () => {
   const fakeRun = `
 // run: this comment mentions run
 const note = 'run'
 const helper = { run: () => 1 }
 export const s = state()({
   on: { GO: () => helper.run() },
-  calls: () => ({}),
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
   answers: { A: (_a, { forward }) => forward('peer') },
 })
 export const run = async () => {}
@@ -208,14 +325,28 @@ export const run = async () => {}
     missingRun.join('; '),
   )
 
-  // Unwired exemplar file declaring `run` does not satisfy the ledger
-  const unwired = checkTree({
-    'exemplars/one.ts': fakeRun,
-    'exemplars/unwired.ts': 'export const dead = state()({ run: (r) => r({ work: () => 1 }) })',
-  })
+  // Empty builder `calls: () => ({})`, `calls: undefined`, and `on: {}` do not count
+  const emptyStubs = `
+export const s = state()({
+  on: {},
+  calls: () => ({}),
+  run: undefined,
+  answers: { A: (_a, { forward }) => forward('peer') },
+})
+export const run = async () => {}
+`
+  const stubProblems = checkTree({ 'exemplars/one.ts': emptyStubs })
   ok(
-    unwired.some((p) => p.includes("form 'run': no wired exemplar declares it")),
-    unwired.join('; '),
+    stubProblems.some((p) => p.includes("form 'on': no wired exemplar declares it")),
+    stubProblems.join('; '),
+  )
+  ok(
+    stubProblems.some((p) => p.includes("form 'calls': no wired exemplar declares it")),
+    stubProblems.join('; '),
+  )
+  ok(
+    stubProblems.some((p) => p.includes("form 'run': no wired exemplar declares it")),
+    stubProblems.join('; '),
   )
 
   // Named exemplar does not declare the form even when another wired exemplar does
@@ -238,25 +369,79 @@ export const exemplars = [{ name: 'one', run: one }, { name: 'two', run: two }]
   )
 })
 
-test('forward outside answers does not count as declaring forward', () => {
-  const noForwardInAnswers = `
+test('forward outside answers, decoy.forward(), and shadowed forward() do not count; scope/prepare forward() does', () => {
+  const decoyForward = `
 const forward = (x: string) => x
 const outside = forward('not-in-answers')
 export const s = state()({
   on: { GO: () => void forward('inside-on-not-answers') ?? void outside },
-  calls: () => ({}),
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
   run: (r) => r({ work: () => 1 }),
+  answers: {
+    A: (_a, _scope) => {
+      const decoy = { forward: () => {} }
+      decoy.forward()
+      return 1
+    },
+    B: (_a, { forward }) => {
+      const inner = (forward: () => number) => forward()
+      return inner(() => 2)
+    },
+  },
 })
 export const run = async () => {}
 `
-  const problems = checkTree({ 'exemplars/one.ts': noForwardInAnswers })
+  const problems = checkTree({ 'exemplars/one.ts': decoyForward })
   ok(
     problems.some((p) => p.includes("form 'forward': no wired exemplar declares it")),
     problems.join('; '),
   )
+
+  // Two-phase prepare using destructured aliased forward DOES count
+  const prepareForward = `
+export const s = state()({
+  on: { GO: () => {} },
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
+  run: (r) => r({ work: () => 1 }),
+  answers: (answer) => ({
+    A: answer({
+      prepare: (_a, { forward: fwd }) => fwd('peer'),
+      work: () => 1,
+    }),
+  }),
+})
+export const run = async () => {}
+`
+  deepStrictEqual(checkTree({ 'exemplars/one.ts': prepareForward }), [])
 })
 
-test('two forms in the same cell without mutual differs, duplicate meanings, or graph/tables.ts drift fail', () => {
+test('forbidden grid cell, undefined cell, shared cell without differs, duplicate meanings, and graph/tables.ts drift fail', () => {
+  // Forbidden RFC §6.6 cell (when called | write: owed)
+  const forbidden = checkTree(
+    {},
+    {
+      ...miniForms,
+      calls: { ...miniForms.calls, cell: { exists: 'when called', owes: 'write: owed' } },
+    },
+  )
+  ok(
+    forbidden.some((p) => p.includes('RFC §6.6 forbids (when called | write: owed)')),
+    forbidden.join('; '),
+  )
+
+  // Missing / undefined cell returns a problem instead of throwing TypeError
+  const undefCell = checkTree(
+    {},
+    {
+      ...miniForms,
+      calls: { ...miniForms.calls, cell: undefined },
+    },
+  )
+  ok(
+    undefCell.some((p) => p.includes("form 'calls': cell must be null or one or more { exists, owes } grid entries")),
+    undefCell.join('; '),
+  )
+
   const sharedCellDoor = miniDoor.replace(
     'readonly run?: unknown',
     'readonly run?: unknown\n  readonly other?: unknown',
@@ -265,7 +450,10 @@ test('two forms in the same cell without mutual differs, duplicate meanings, or 
     "calls: { holds: 'entries', built: true },",
     "calls: { holds: 'entries', built: true },\n  other: { holds: 'entry', built: true },",
   )
-  const sharedCellExemplar = miniExemplar.replace('calls: () => ({}),', 'calls: () => ({}),\n  other: () => ({}),')
+  const sharedCellExemplar = miniExemplar.replace(
+    'calls: ({ single }) => ({ c: single({ work: () => 1 }) }),',
+    'calls: ({ single }) => ({ c: single({ work: () => 1 }) }),\n  other: () => ({ a: 1 }),',
+  )
   const undiff = checkTree(
     {
       'door/index.ts': sharedCellDoor,
@@ -324,7 +512,7 @@ test('local state builder const and net.define() builders are counted by syntax 
 const build = state()
 export const a = build({
   on: { GO: () => {} },
-  calls: () => ({}),
+  calls: ({ single }) => ({ c: single({ work: () => 1 }) }),
 })
 export const b = net.define('x')()({
   run: (r) => r({ work: () => 1 }),

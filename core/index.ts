@@ -2982,6 +2982,12 @@ const listed = (keys: PMap<true>): string[] => {
   return list
 }
 
+const hasUnbegun = (d: Decl): boolean =>
+  d.asked.some((k) => {
+    const key = keyOf(k)
+    return get(d.wanted, key) !== undefined && get(d.keys, key) === undefined
+  })
+
 /**
  * Brings what is live to what the data asks for, one kind of change at a time, and says whether it made any.
  * `begin` starts what is asked for and not there. `again` ends what is asked for with other args, or was told to
@@ -3019,6 +3025,7 @@ const reconcile = (w: Working, phase: 'begin' | 'again' | 'end'): boolean => {
         did = true
       }
       if (key !== undefined) todo(w, place, key)
+      else if (hasUnbegun(d)) todo(w, place)
     }
   }
   // By place, since beginning a state adds what it declares after all there is, and it is asked in this same pass
@@ -3668,8 +3675,14 @@ const step = (config: Config, given: Input, unit: Unit = (run) => run()): Steppe
     // step left owed included: that waits for the next step.
     if (w.halted || w.refusing || w.handled.length === 0) break
     if (reconcile(w, 'begin') || reconcile(w, 'again') || reconcile(w, 'end')) continue
-    // Every declaration that was looked at is as its data asks
-    w.s.dirty = empty()
+    // Every declaration that was looked at is as its data asks, unless a reload in `again` left an unbegun key
+    let left: typeof w.s.dirty = empty()
+    each(w.s.dirty, (which, place) => {
+      const id = Number(place)
+      const d = get(w.s.decls, id)
+      if (d !== undefined && hasUnbegun(d)) left = put(left, id, which)
+    })
+    w.s.dirty = left
     break
   }
   // What a halted step did not get to reload is kept for the step after it

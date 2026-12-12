@@ -347,14 +347,21 @@ export const host = (kernel: Kernel, unit?: Unit, peers: Peers = {}, views?: Vie
       case 'follow': {
         if (views !== undefined) {
           const id = output.follow
-          let active = true
-          const stop = views(output.feature, output.view, output.args, (rows) => {
-            if (active) step({ kind: 'view', follow: id, rows })
-          })
+          let unfollowed = false
+          let stop: (() => void) | undefined
           follows.set(id, () => {
-            active = false
+            if (unfollowed) return
+            unfollowed = true
             stop?.()
           })
+          stop =
+            views(output.feature, output.view, output.args, (rows) => {
+              if (!unfollowed) step({ kind: 'view', follow: id, rows })
+            }) ?? undefined
+          if (unfollowed) {
+            follows.delete(id)
+            stop?.()
+          }
         }
         break
       }
