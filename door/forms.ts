@@ -7,18 +7,18 @@
 //   `entered: (scope) => ...`    a `setup`, whose change may be a draft's edit
 //   `defer(fn)` in work          what runs sequentially, last first, when the work ends or is dropped
 //   `load(to, NAME, options)`    a load whose work asks, and whose `done` is handed how the ask ended
+import { define, type Data, type Def, type Next, noArgs, type Signal, type WorkScope } from '../contract/index.ts'
+import { composedResult, withEdits, type Editing } from '../contract/result.ts'
 import {
-  answered,
-  type Data,
-  type Def,
-  isAnswered,
-  isPrepared,
-  type Next,
-  noArgs,
-  prepared,
-  type Signal,
-  type WorkScope,
-} from '../contract/index.ts'
+  handler,
+  forStep,
+  compositionKey,
+  draftTable,
+  type Composition,
+  finalChange,
+  inspectChange,
+} from '../contract/change.ts'
+import { cleanupFailure, returning, wrappedWork } from '../contract/work.ts'
 import { edited } from './draft.ts'
 
 type Table = Readonly<Record<string, unknown>>
@@ -205,36 +205,69 @@ const fieldsAlong = (root: Def, path: string): ReadonlySet<string> => {
  * edited before it is left, so it is left out. What is no change with an edit is handed on as it is, for the kernel
  * to judge.
  */
-const settleNext = (gave: unknown, data: Data, root: Def): unknown => {
-  if (typeof gave !== 'object' || gave === null || Object.getPrototypeOf(gave) !== Object.prototype) return gave
-  const held = Object.getOwnPropertyDescriptor(gave, 'data')
-  if (held === undefined || !('value' in held) || typeof held.value !== 'function') return gave
-  const changed = edited(data, held.value as (draft: unknown) => unknown)
-  const at = Object.getOwnPropertyDescriptor(gave, 'at')
-  const target = at !== undefined && 'value' in at && typeof at.value === 'string' ? at.value : undefined
-  if (target === undefined) return { ...gave, data: changed }
-  const kept = fieldsAlong(root, target)
-  return { ...gave, data: Object.fromEntries(Object.entries(changed).filter(([field]) => kept.has(field))) }
+const settleNext = (
+  gave: unknown,
+  data: Data,
+  root: Def,
+  scopeKey: object,
+  editing?: Editing | { parent?: object; direct: Composition },
+) => {
+  const composition = typeof editing === 'object' ? editing : undefined
+  const change = composition ? inspectChange(scopeKey, gave, composition.parent) : finalChange(scopeKey, gave, true)
+  if (typeof change.data === 'function') {
+    if (change.envelope.proto !== Object.prototype && change.envelope.proto !== null) return change
+    const edit = change.data as (draft: unknown) => unknown
+    change.data = edited(
+      data,
+      typeof editing === 'function' ? (draft) => editing(() => edit(draft)) : edit,
+      scopeKey,
+      composition?.direct,
+    )
+  } else if (!draftTable(change.data)) return change
+  const target: unknown = Object.getOwnPropertyDescriptor(change, 'at')?.value
+  change.keep(typeof target === 'string' ? fieldsAlong(root, target) : undefined)
+  return change
 }
 
-/** What an answerer or a `prepare` gives, with the change beside an answer or an input made plain. */
-const settleAnswer = (gave: unknown, data: Data, root: Def): unknown => {
-  if (isAnswered(gave) && gave.next !== undefined) {
-    return answered(gave.answer, settleNext(gave.next, data, root) as Next)
-  }
-  if (isPrepared(gave) && gave.next !== undefined) {
-    return prepared(gave.input, settleNext(gave.next, data, root) as Next)
-  }
-  return gave
+type EditScope = { data: Data; raise: object }
+const answerStep = (fn: unknown, root: Def, field: 'answer' | 'prepared' = 'answer'): unknown => {
+  if (typeof fn !== 'function') return fn
+  const run = forStep(fn as Fn, field)
+  return handler(
+    (value: unknown, scope: EditScope) => {
+      const key = compositionKey()!
+      const data = scope.data
+      return composedResult(key, (fn as Fn)(value, scope), field, (next, parent, direct) =>
+        settleNext(next, data, root, key, { parent, direct }),
+      )
+    },
+    (value: unknown, scope: EditScope) => {
+      const key = scope.raise
+      const data = scope.data
+      return withEdits(key, run(value, scope), (next, editing) => settleNext(next, data, root, key, editing) as Next)
+    },
+    field,
+  )
 }
 
 /** A handler whose scope is the argument at `at`, whose change may be a draft's edit. */
-const step = (fn: unknown, at: number, root: Def, settle = settleNext): unknown => {
+const step = (fn: unknown, at: number, root: Def): unknown => {
   if (typeof fn !== 'function') return fn
-  return (...given: unknown[]): unknown => {
-    const scope = given[at] as { readonly data: Data }
-    return settle((fn as Fn)(...given), scope.data, root)
+  const run = forStep(fn as Fn)
+  const invoke = (given: unknown[], direct: boolean) => {
+    const scope = given[at] as EditScope
+    const data = scope.data
+    const key = direct ? compositionKey()! : scope.raise
+    const gave = (direct ? (fn as Fn) : run)(...given)
+    if (typeof gave !== 'object' || gave === null) return gave
+    if (!direct) return settleNext(gave, data, root, key)
+    const composition: Composition = {}
+    return settleNext(gave, data, root, key, { direct: composition }).plain(key, composition)
   }
+  return handler(
+    (...given: unknown[]) => invoke(given, true),
+    (...given: unknown[]) => invoke(given, false),
+  )
 }
 
 interface Threw {
@@ -242,20 +275,17 @@ interface Threw {
   readonly error: unknown
 }
 
-type RunResult =
-  | { readonly kind: 'sync'; readonly threw: Threw | undefined }
-  | { readonly kind: 'async'; readonly thenable: Chainable<Threw | undefined> }
-
 /**
  * A list of cleanups, run one after another, last first, once. Each cleanup is awaited before the next begins.
- * One that throws or rejects does not keep the rest from running, and the first failure is returned once all have
+ * One that throws or rejects does not keep the rest from running, and the first failure is handed on once all have
  * settled (never as an unhandled rejection).
  */
 const cleanups = (
   onLateError: (error: unknown) => void,
+  onFailure: (failure: Threw) => void,
 ): {
   readonly add: (fn: unknown) => () => void
-  readonly run: () => RunResult
+  readonly run: () => void
   readonly wait: () => Chainable<void> | undefined
 } => {
   const list: (() => unknown)[] = []
@@ -341,10 +371,10 @@ const cleanups = (
     return box.thenable
   }
 
-  const run = (): RunResult => {
-    if (ran) return { kind: 'sync', threw: undefined }
+  const run = (): void => {
+    if (ran) return
     ran = true
-    if (list.length === 0) return { kind: 'sync', threw: undefined }
+    if (list.length === 0) return
     // Reserve `pending` before running any cleanup so re-entrant work settlement during the initial sync pass
     // (or during `drainAsync`'s synchronous `adopt`) waits until the entire drain finishes.
     const gate = deferredBox<void>()
@@ -367,16 +397,19 @@ const cleanups = (
       if (inspected.kind === 'then') {
         const p = drainAsync(inspected.target, inspected.fn, first)
         p.then(
-          () => gate.resolve(undefined),
+          (failure) => {
+            if (failure) onFailure(failure)
+            gate.resolve(undefined)
+          },
           () => gate.resolve(undefined),
         )
-        return { kind: 'async', thenable: p }
+        return
       }
     }
     draining = false
+    if (first) onFailure(first)
     if (pending === gate.thenable) pending = undefined
     gate.resolve(undefined)
-    return { kind: 'sync', threw: first }
   }
 
   return {
@@ -462,56 +495,49 @@ const onAbort = (signal: Signal, then: () => void): void => {
  * rejection, and the work settles only once every registered cleanup has settled.
  */
 const deferring = (fn: unknown): unknown => {
-  if (typeof fn !== 'function') return fn
+  if (typeof fn !== 'function' || wrappedWork.has(fn)) return fn
   return (input: unknown, scope: WorkScope): unknown => {
-    const deferred = cleanups((error) => {
-      scope.defect(error)
-    })
-    onAbort(scope.signal, () => {
-      const done = deferred.run()
-      if (done.kind === 'async') {
-        done.thenable.then((threw) => {
-          if (threw !== undefined) scope.defect(threw.error)
-        })
-      } else if (done.threw !== undefined) {
-        scope.defect(done.threw.error)
-      }
-    })
+    // An asker's departure aborts the signal but may still leave done active.
+    // Keep the first failure available to that outcome, whoever began the drain.
+    // Only the launched work owns the host's fallback. A nested invocation
+    // has a caller of its own which can catch the failure.
+    const hold = cleanupFailure.get(scope.signal)
+    if (hold) cleanupFailure.delete(scope.signal)
+    let failure: Threw | undefined
+    let reported = false
+    const report = (): void => {
+      if (!failure || reported) return
+      reported = true
+      scope.defect(failure.error)
+    }
+    const deferred = cleanups(
+      (error) => scope.defect(error),
+      (threw) => {
+        failure = threw
+        if (hold) hold(report)
+        else if (scope.signal.aborted && !('defer' in scope)) report()
+      },
+    )
+    onAbort(scope.signal, deferred.run)
     const settleAll = <T>(then: () => T): T | Chainable<T> => {
       const p = deferred.wait()
       if (p === undefined) return then()
       return p.then(() => (deferred.wait() === p ? then() : settleAll(then)))
     }
     const finishOk = <T>(value: T): T | Chainable<T> => {
-      const done = deferred.run()
-      const resolveWith = (threw: Threw | undefined): T => {
-        if (threw !== undefined) {
-          if (scope.signal.aborted) scope.defect(threw.error)
-          throw threw.error
-        }
+      deferred.run()
+      return settleAll(() => {
+        if (failure) throw failure.error
         return value
-      }
-      if (done.kind === 'async') {
-        return done.thenable.then((threw) => settleAll(() => resolveWith(threw)))
-      }
-      if (deferred.wait() !== undefined) {
-        return settleAll(() => resolveWith(done.threw))
-      }
-      return resolveWith(done.threw)
+      })
     }
     const finishErr = (error: unknown): never | Chainable<never> => {
-      const done = deferred.run()
-      const rejectWith = (threw: Threw | undefined): never => {
-        if (threw !== undefined && scope.signal.aborted) scope.defect(threw.error)
+      deferred.run()
+      return settleAll(() => {
+        // The work's own failure already occupies its outcome.
+        report()
         throw error
-      }
-      if (done.kind === 'async') {
-        return done.thenable.then((threw) => settleAll(() => rejectWith(threw)))
-      }
-      if (deferred.wait() !== undefined) {
-        return settleAll(() => rejectWith(done.threw))
-      }
-      return rejectWith(done.threw)
+      })
     }
     let gave: unknown
     try {
@@ -521,7 +547,12 @@ const deferring = (fn: unknown): unknown => {
     }
     const inspected = inspectThenable(gave)
     if (inspected.kind === 'threw') return finishErr(inspected.error)
-    if (inspected.kind === 'value') return finishOk(inspected.value)
+    if (inspected.kind === 'value') {
+      const result = finishOk(inspected.value)
+      // A deferred cleanup can turn a synchronous return into a pending one.
+      if (result === inspected.value && returning.has(scope.signal)) returning.set(scope.signal, result)
+      return result
+    }
     const box = deferredBox<unknown>()
     adopt(
       inspected.target,
@@ -702,15 +733,15 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
   if (answers !== null && typeof answers === 'object') {
     made['answers'] = Object.fromEntries(
       Object.entries(answers as Table).map(([name, entry]) => {
-        if (typeof entry === 'function') return [name, step(entry, 1, root, settleAnswer)]
+        if (typeof entry === 'function') return [name, answerStep(entry, root)]
         if (entry === null || typeof entry !== 'object') return [name, entry]
         const phases = entry as Table
         return [
           name,
           {
             ...phases,
-            ...('prepare' in phases ? { prepare: step(phases['prepare'], 1, root, settleAnswer) } : {}),
-            ...('done' in phases ? { done: step(phases['done'], 1, root, settleAnswer) } : {}),
+            ...('prepare' in phases ? { prepare: answerStep(phases['prepare'], root, 'prepared') } : {}),
+            ...('done' in phases ? { done: answerStep(phases['done'], root) } : {}),
             ...('work' in phases ? { work: deferring(phases['work']) } : {}),
           },
         ]
@@ -758,7 +789,12 @@ const formsOf = (typed: Table, path: string, root: Def): Table => {
 }
 
 /** A definition with every form the door takes written as the contract's. */
-export const forms = (def: Def): Def => formsOf(def as Table, '', def) as Def
+export const forms = (def: Def): Def => {
+  // Draft filtering may need the declared fields long after a start. Its closure must
+  // never need to enumerate the caller's (possibly revoked) default data again.
+  const declarations = define(def)
+  return formsOf(declarations as Table, '', declarations) as Def
+}
 
 /**
  * A load whose work asks `name` of `to`, given what `args` makes, and whose `done` is handed how the ask ended. Work

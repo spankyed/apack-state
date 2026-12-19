@@ -64,7 +64,7 @@ One thing that happened, with the time it happened at. The kinds:
 |---|---|
 | The host | start a state, stop one or all, drain an owner, an event, an ask, an ask given up |
 | Another system | an event, an ask, an answer, an asker gone, a peer connected or gone |
-| What the kernel launched | work settled, a batch of progress, an acquire or a release settled, a view's update, a timer expired |
+| What the kernel launched | work landed or settled, a batch of progress, an acquire or a release settled, a view's update, a timer expired |
 
 ## An output
 
@@ -226,14 +226,63 @@ container yields to an own `__v_raw` key — readers of one address through the 
 two systems joined as a backend and its window are, and runs of events drawn from a seed). The package
 is built by `tsc -b` and holds the layers a program runs, and none a check does.
 
-Send plain snapshots of editable Vue forms. For example, use `{ name: form.value.name, tags: [...form.value.tags] }`
-for a name and a list of text tags. The kernel freezes accepted event data recursively. Passing the live form
-or its underlying object can freeze the form and make nested fields unreadable.
+A Vue form holding plain data can be sent directly. For example, after
+`const form = ref({ name: 'b', tags: ['x'] })`, call `bound.send({ type: 'SAVE', v: form.value })`.
+Even if the event waits for another step, editing `form.value.tags` afterwards leaves the saved tags alone.
+The form remains writable. Sending the same value through `system.send` also captures its contents.
 
-While preparing an event, `Bound.send` replaces binding views with snapshots without calling getters or
-subscribing the sender to those views. If a proxy refuses inspection, the binding leaves that object for the
-kernel to validate and continues converting its siblings. This isolation covers the event walk. A synchronous
-subscriber that reads a Vue ref can still add a dependency to the effect that called `send`.
+`Bound.send` resolves displayed mirrors to their frozen snapshots during capture. It neither calls getters
+nor subscribes the sender to what it visits. A refusal takes the event's place in the queue. Only the walk
+is isolated from tracking. A synchronous subscriber can still add a dependency to the sending effect.
+The binding isolates every runtime capture made synchronously by a provider's `send`, even if it
+forwards more than once or rebuilds both the address and event. The provider's own reads still
+track. A nested provider restores the enclosing call's tracking rules when it returns or throws.
+A decorator that waits before forwarding owns that wait. Forward the original handle to preserve
+isolation after returning. Capture begins when the decorator calls the runtime.
+A stand-in implementing its own `send` decides how to handle its argument.
+
+A projected snapshot can inherit its root fields. Enumerable ones appear in `Object.keys` on the
+displayed view and participate in deep watches. Capture refuses an own or inherited getter without
+invoking it, including on a partial projection and through a transparent wrapper. Sending an entire
+outside object still requires a plain prototype. A parent and its displayed child share one observation
+in either order, including a keyed table in `pending` or `armed`. The same applies to a raw projected
+object sent alongside a transparent wrapper of its view. Within one send, the first observation
+of a mirror selects the revision for its root, data, pending and armed tables, even if another
+system publishes an update during inspection. This applies to direct and bound sends even if a
+proxy trap mounts the first reader halfway through the event. Previously observed keys,
+including absent keys, and aliases still describe the same revision. A nested send makes its
+own observations. Subscribers in the nested system see its current values, keys and property
+descriptors.
+
+Ordinary component reads may still evaluate getters. A synchronous watcher triggered by a proxy trap
+keeps its usual view, even when it reads the same fields being captured. Vue exposes the current watcher
+during callbacks. To tell a watch source getter apart from the enclosing capture, the binding also
+checks the subscriber on Vue 3.5's tracking link when available. That link is an implementation detail.
+Run the synchronous watcher cases in `vue-capture.test.mjs` when upgrading Vue.
+
+Both send methods resolve a registered mirror in constant time. For a proxy around a mirror the visible fields
+decide what is sent. A filtered or changed field stays filtered or changed. Only a matching prototype,
+key list in the same order, enumerability and resolved values allow reuse of the underlying snapshot.
+A transparent proxy and Vue's `readonly()` can follow the mirror as it changes. When the display
+comes from a projection or another kernel, the receiving system validates and copies it locally.
+A matching wrapper and the view share that copy in either order, so an item added through one can
+be removed through the other by identity. The comparison reuses the fields observed during capture.
+A different nested view breaks forwarding for the parent too. A projection may display another
+binding's mirror. Each wrapper follows the next view only as long as it matches. If the inner
+wrapper changes, an outer wrapper that still matches follows that change. Once a wrapper supplies
+a different view, that system tracks the wrapper as an ordinary source, even if the two views later
+agree. A constant projection keeps its identity when only the displayed data changes. Direct sends,
+bound sends, ask arguments, progress, work results and handler results use the same lookup and history.
+That includes a mirror returned directly as an answer or as input to work, and one nested in a draft.
+When a handler observes a projection that differs from the mirror, changing it back later cannot restore
+the earlier identity. A wrapper that hides the mirror descriptor starts its own history, since the host
+cannot verify that it forwards the mirror.
+Aborting a step or replaying another branch restores both the snapshot and how the wrapper was treated.
+
+Compatible package installations in the same realm share target checks and route receipts. Each
+installation publishes its own readers together. A synchronous watcher spanning two installations can
+see one update before the other. If a projection or synchronous effect throws, publication continues
+in the other installations before the host reports the first failure.
 
 Vue captures the methods at each `provide`. Keeping any original runtime method among `read`, `send` and
 `subscribe` identifies the system. Forward the original handle when decorating `send` so a click stays with
@@ -249,7 +298,10 @@ runtime cannot verify the original target.
 A component test can provide just `read`, `send` and `subscribe`. Add `at` if the component calls
 `child`. When all three identifying methods
 are wrapped or supplied by a stand-in, Vue reads through the wrapper and updates on its notifications.
-Sends go by address. A replacement run can receive a delayed click, and route synchronization has no
+Sends go by address. Forward the handle unchanged to keep capture isolated from Vue tracking, including
+when forwarding later. A synchronous forwarder may also copy the address if it passes the original event.
+The binding does not suppress tracking in the provider's own code or in subscribers.
+A replacement run can receive a delayed click, and route synchronization has no
 host receipt for the exact step that handled a send.
 
 With a known runtime, a click names the run staged with the displayed snapshot. A step's `log` callback can
@@ -523,6 +575,7 @@ something not on it is a finding**, to be added here before the kernel is writte
 | The definitions, and how a name is resolved | Given once, when a state is started. Resolving a name must be pure |
 | Limits: steps allowed, the budget of one step, how many a state may keep, how deep asks may nest | Given once, when the configuration is made |
 | Rows | Read and written by handlers through the host's transaction. The kernel never sees them |
+| History at execution | The input privately carries the current version of this system’s snapshot history. The step gives its successor back to the host. |
 | The unit of that transaction | Given with the input, as `step(config, input, unit)`. The kernel runs each handler inside it, so the rows a failed handler wrote are undone with everything else it did |
 
 The last row was not on this list when the reference was begun. It is the finding the list asks for: a step that
@@ -532,7 +585,16 @@ that handler began.
 Two things follow from the rows being the store's.
 
 - **A step is a function of the configuration, the input and the snapshot it reads.** Run again on the same three it
-  gives the same result. That is what a replay after a write conflict would rest on.
+  gives the same result, including which values compare equal. A waiting event keeps its captured contents.
+  Immediately before the step runs, the host pairs it with the history after every intervening handover.
+  Replay takes that same version. A speculative branch cannot change its parent. A committed attempt keeps
+  successful captures even if one handler rolled back. A store abort, unknown result or loss discards the
+  attempted successor. Neither the gate nor a published configuration keeps a history checkpoint.
+  Internal callers use `execute` with an explicit history when replaying or instrumenting steps.
+  A decorator may copy the input and try several branches. Return the chosen step result so its history
+  is the one kept. Bare `kernel.step` remembers a checkpoint for each new configuration. A stale input
+  returns the identical configuration and cannot advance that checkpoint. Use `execute` to keep all
+  handovers including ones that take no step.
 - **The kernel cannot hold a handler to it.** A handler that reads a clock or draws a random number of its own is
   outside what the kernel can see. A step's scope gives it the time so that it has no need to.
 
@@ -635,21 +697,36 @@ Settled in it, each a claim in [claims.md](claims.md):
   first, and no definition is refused for it: what a `done` will do cannot be read from a definition. A state that
   must not depend on the order postpones the ask while its write is in flight.
 - **A promise is no value a handler gives.** `answered(promise)` and `prepared(promise)` are refused as an `async`
-  handler is. A promise is what `await` would wait for, an object whose `then` is a function: a field named `then`
-  is data.
-- **What is frozen at its top is frozen through all the same**, data and inputs alike.
+  handler is. A callable `then` makes an object awaitable. A tagged result with a callable `then` or a
+  `then` accessor is refused before the edit runs. The accessor is never invoked. A non-callable data
+  field named `then` is allowed.
+- **An outside value with a frozen top is still checked through.** Only a kernel’s own snapshots pass straight in.
 - **What a handler is handed is frozen through**: an event, an ask's arguments, what work gave.
 - **A definition is checked for what it is called by** before it is started: work with no `work`, a hold with no
   `release`, a handler that is no function.
-- **Progress.** A batch of what work reported is one input. An answer's goes to its asker as an output and is no
+- **Progress.** The host takes a snapshot on each call. Set `p.n` to 1, 2 and 3 in turn and call
+  `progress(p)` each time. The asker sees 1, 2 and 3, even in one frame. Work can keep editing `p`.
+  A batch of what work reported is one input. An answer's goes to its asker as an output and is no
   step; a state's own work's runs the `progress` its `write` or `run` declares, once for each update, in one step.
-  A handler of progress that drops the work ends the batch. Past the limit on steps, or once the work has settled
+  A handler of progress that drops the work ends the batch. The host captures a result as it lands,
+  then waits for every progress step with outputs to leave the durability gate before settling the work.
+  A log, subscriber, synchronous Vue watcher or ask progress callback can cancel the work while those
+  outputs leave. The host processes their inputs and delivers any resulting abort before settlement.
+  This covers synchronous and asynchronous work, including a final batch flushed at landing.
+  Watchers scheduled for a later tick have no such ordering guarantee.
+  Stopping the answering state abandons the ask and skips `done`. Calling `gone()` gives up the
+  answer, and `done` still runs once if the answering state remains active. Both abort the signal
+  when cancellation leaves the durability gate, or at close if cancellation is still held.
+  Past the limit on steps, or once the work has settled
   or was dropped, it is ignored. Each update is a handler run and counts against the step's budget: a batch that
   would pass it halts the step, and the rest of the batch is dropped with what the step had queued.
-- **An ask made by work** says which work made it (`by`). It is given up when that work settles or is dropped: its
-  work is aborted and answers nobody, one that was kept ends, and each is answered `abandoned`. Work that was
-  dropped may be running yet, awaiting what it asked, and is owed an end to it; the kernel gives it, so no runtime
-  has to. An ask by work that has ended is `abandoned` as well. An asker that left is still sent nothing.
+- **An ask made by work** belongs to that work (`by`). As soon as the work returns a result to the host,
+  it gives up its outstanding asks. The host refuses queued asks and any later use of the saved `ask`,
+  including local, root and peer targets. An unanswered ask ends as `abandoned`. A postponed ask leaves
+  its queue and an answering job receives an abort. An answer already committed keeps its place in the
+  durability gate. Dropping work also gives up its asks.
+  When progress delays settlement, the host can send `landed` separately to retire outstanding asks
+  before that progress releases a postponed request. The later `settled` delivers the outcome to `done`.
 - **Depth.** An ask made by the work of an answer is one deeper than the ask that work answers. At `limits.asks`
   deep the next is failed, as a defect that names the cycle from the ask it comes back to, or the whole chain.
 - **What only a host does is held on a host.** A kernel is a function: it queues no input, calls nothing back and
@@ -672,13 +749,103 @@ Settled in it, each a claim in [claims.md](claims.md):
   no limit at all. `create` throws for one that is not, so no step is halted before it ran a handler.
 - **A scope dies when its handler returns**, before the change the handler returned is made. An `initial`, an
   `args` or a `setup` the move calls cannot raise, tell, arm or refuse through a scope kept from the handler.
-- **What a handler returns is the kernel's.** The data of a change is frozen through when it is returned, whether
-  or not the change is made. Freezing has to come before anything reads the data, an `initial`, an `args`, a
-  `setup`, and any of those may refuse the change, so a refused change that left its values unfrozen would need
-  every value copied. This replaces "what it was handed stays unfrozen".
+- **The kernel owns the copy.** Capture happens when an input is handed over, work settles, a handler
+  returns a change or uses its scope to pass data. The source stays with its caller and remains editable.
+  The snapshot is frozen through before any handler sees it, even if the change is later discarded.
+  A start uses the defaults detached by `define`, even if their original source has since been revoked.
+  A definition used as data must itself be plain. An executable field there fails immediately, before
+  any later sibling is inspected. A valid definition used both as data and as a child stays startable.
+  Only the defaults used on entry are resolved. Shared subtrees are visited once in that history.
+  Sending a detached definition field as an ordinary event does not resolve the original source's default.
+  The built-in scheduler captures a synchronous work result before a queued progress listener can
+  edit it. Rebuilding a state from another definition reuses its work wrapper. A synchronous result
+  with synchronous cleanup gets one `then` check per call. A user callback that calls other work checks
+  its own return. Delivery still follows progress in the usual microtask. A promise or an injected scheduler
+  hands a value over when it delivers it. A scheduler can supply `ok`, `value` and `error` as own
+  or inherited data properties. The host never calls their getters. Acquisition handles remain opaque.
+  A scheduler must include a readable `value` on a successful acquisition, even for `undefined`.
+  An explicit `ok: false` rules out release. If the status is unreadable, the host reports a
+  defect and still gives back any readable handle. With no readable handle the host reports a
+  possible leak once, identifying the hold. It acknowledges the release without calling user code.
+  This also applies if the acquisition completes during shutdown or after close.
+  Table builders run before this handover. A computed destination (`get at()`) is executable too. It
+  runs once after the handler scope closes and the change data has been captured. A getter on `data`
+  or inside it is refused without being called.
+- **Compare snapshots with snapshots.** After `ADD(x)` the item in state is distinct from the outside `x`.
+  Compare a value read back from the state or use a domain identifier. A weak table keyed by `x` misses
+  when queried with its snapshot. Two distinct equal sources remain distinct. An owned value sent back
+  passes through by identity at any depth. A different kernel copies it.
+- **The same source can be handed over again.** Each system reuses its last snapshot of that source while
+  the snapshot is strongly reachable and the contents are unchanged. Weak membership alone gives no guarantee.
+  Shape, key order, enumerability, primitives by `Object.is` and child identities determine a match.
+  Editing a child replaces the path to that child and keeps the other branches. This applies to module
+  constants, including a default later returned by a handler. A detached definition keeps a private
+  identity for the original, so starting a second definition still recognises a shared default after
+  collection. While a source or such a definition lives, each live system can keep one latest snapshot,
+  even if that snapshot differs from the default.
+  A handler returning `answered(x, { data: { value: x } })` shares one snapshot in the answer and the
+  change. So does `prepared` for work and its change. A draft may put that same value into a field
+  or embed another draft node inside it. Capture resolves those references in the same traversal.
+  Spreading `answered` or `prepared` preserves the meaning of the result. A helper returned directly from
+  ask arguments, work or stored data still supplies its payload and change. A helper nested inside an
+  answer payload remains data. Only `prepare` acts on `prepared`. As a final answer it is data
+  and its change never runs. Forwarding proxies can wrap either helper or a declared refusal.
+  A helper's control fields must be own data properties. A malformed helper fails the ask before any
+  change is applied. The change itself can supply inherited fields. Inspection runs with the handler
+  scope closed, including refusal recognition and construction of the editable copy. A declared
+  refusal keeps its meaning when the caller returns the original helper after discarding the
+  copy. Only the draft body can use that scope again. A handler invocation owns its inspection
+  records even if a wrapper replaces or reuses `raise`. A nested system restores the outer
+  invocation on return or throw. Each standalone call starts with fresh observations.
+  When one handler calls another
+  directly, it gets a fresh ordinary change with the draft applied, including in `next.data`.
+  A changed row is a fresh plain object. For example, after `d.alias = { row: d.row }` and
+  `d.row.n++`, both references point to the same editable row, even through a frozen container.
+  Unchanged rows and their children keep the state's frozen identity. A write to one throws.
+  Replace the child on a changed parent to edit that branch. Only a reference to the caller's
+  own open draft can still be a live draft when the inner call returns.
+  A direct call can inspect newly assigned containers once to resolve these references, including
+  a field the caller later drops. Core and reference walk graphs independently. Direct calls use
+  the same rules for prototypes, descriptors and aliases as the kernels. They visit children
+  depth first and build an editable copy. They leave invalid values in place for the caller to
+  replace. Even after an accessor they preserve the remaining fields without invoking the getter.
+  Final capture validates the copy from scratch. A surviving getter or cycle fails capture before
+  the change commits or any new work starts.
+  A draft that changes one existing scalar field on the root without opening a child has no
+  aliases to resolve in its patch. The door can copy that patch directly. A payload that
+  refers to the draft still gets its own resolved copy, and final capture checks both.
+  Returning the original change reuses its inspection and the original draft result. A discarded
+  copy cannot change that result. An unchanged copy can share the source snapshot through
+  `raise`, `tell` and later sends, even after the source is collected if its snapshot is still
+  reachable. Editing the copy after a raise leaves the raised value intact. The copy has its own
+  history and cannot overwrite a newer observation of the source. A failed capture advances neither.
+  Passing an unchanged row through several direct calls before handing it over preserves its
+  original identity. If this system already observed an intermediate copy, its nearest observation
+  on the current branch takes precedence. A refused or aborted capture and a different system's
+  observations cannot break that link. The copies keep identity tokens without retaining prior
+  editable objects. Ordinary committed histories can discard older candidates. Replay keeps
+  alternatives for versions in which a nearer observation is absent.
+  The kernel checks the change it actually receives. Calling a typed handler does not enable drafts
+  in a raw handler.
+  Only the change's own enumerable fields spread. An absent field leaves
+  an earlier field alone, while an explicit `undefined` replaces it. The outer answer, `prepare`
+  or `done` decides which draft fields survive a move. The same applies when a handler spreads
+  another handler's change and changes the destination. Spreading the fields of `data` itself
+  creates an explicit update, so each field must be valid. Merging several edits from one invocation
+  preserves references to their edited rows, even inside another object. Ordinary kernel execution
+  skips fields discarded by a move without inspecting their values.
+- **Every successful capture counts.** A handler filtering by `!==` in `REMOVE(x)` removes an unchanged
+  item added by `ADD(x)`. Edit `x`, send `INSPECT(x)`, then restore it before `REMOVE(x)` and the item stays,
+  even when `INSPECT` stored nothing. If only another system saw the edit, removal succeeds. A refusal
+  anywhere in the graph also leaves the whole history unchanged, including children already visited.
+  [Both tables](plans/held-at-the-edge-execution.md#identity-outcomes) apply to direct and bound sends.
+- **A refusal waits its turn.** Send `{ type: 'SAVE', v: { bad: new Map() } }` during publication, then
+  replace `bad` with a string. The defect still names `event.v.bad` and `Map`. A good value edited to
+  become bad likewise arrives as first observed. A send from a proxy trap completes its own observation
+  before returning. Its position and the identities it receives follow the enclosing handover or step.
 - **What is plain.** A kernel keeps only plain data with no cycles: primitives (`null`, `undefined`, booleans, numbers,
   text, bigints, symbols), plain arrays (`Array.isArray` with `Array.prototype`), and plain objects (`Object.prototype`
-  or `Object.create(null)`). It reads into and freezes plain objects and arrays through every own key, text or symbol,
+  or `Object.create(null)`). It copies and freezes plain objects and arrays through every own key, text or symbol,
   listed or not, and calls no getter. Any getter, non-plain object or function (such as a `Map`, `Set`, `Date`, bytes,
   `Error`, `RegExp`, `Promise`, or class instance — including an `Array` subclass — from any realm), or cycle, at any
   depth, is refused with a message naming its path. A plain value reached twice without holding itself is kept as the
@@ -688,19 +855,23 @@ Settled in it, each a claim in [claims.md](claims.md):
   flight. The host normalises whatever work threw into plain data before handing it to the kernel: an `Error` becomes
   `{ name, message, stack? }` with its `code` (text or number) and `cause` normalised the same way, an acyclic plain
   value is cloned into fresh plain objects and arrays (so no lying Proxy enters the kernel), and anything else becomes
-  `{ name: 'Thrown', message }`. An acquire or a release gives the kernel
-  nothing but whether it went well, so one that does not say it failed is taken to have gone well, whatever else it
-  says or fails to say: that is the reading that leaks nothing, since what may be held is then released when its state
-  is left. What it could not read is a defect. A value is read whole before any of it is frozen, so what is not taken
-  is left as it was. An input's own fields are read once each, through no getter; an input that reads one through a
-  getter is a defect and nothing else. A value can be made to say a key is a field once and read it through a getter or
-  hide a non-plain child after; once frozen it cannot, so each key and prototype is looked at again as its value is
-  frozen, and a violation found then is refused. That value is left partly frozen, which only a value made to lie is. A
-  value is walked for plainness and frozen once when it first enters a kernel, and a value the kernel has already frozen
-  is skipped by that walk when it re-enters (with top-level structural checks such as `isRefusal` still running
-  identically in both kernels when returned at the top level of an answer); a Proxy that is honest until accepted and
-  frozen and throws later when a handler reads it is not caught at entry, and instead throws inside the handler, rolling
-  the handler back with a defect. At the door, the types refuse concrete non-plain kinds on string/number-keyed
+  `{ name: 'Thrown', message }`. The kernel receives the status of each acquisition or release.
+  It treats an ambiguous outcome as success so it requests release for anything that may be held.
+  The host owns the actual handle and reports any scheduler defect as described above.
+- **One observation per outside node per handover.** Inspect its prototype, then its own keys, then each
+  own descriptor in order, descending into a child as it is met. A compound result is one handover.
+  For example, in `answered({ saved: change }, change)`, the answer and the state use the same reading
+  of `change.data`. The same applies to `prepared(change, change)`. The data walk reuses descriptors
+  already inspected as controls, including fields found on a prototype. A reference back to the
+  enclosing input, scheduler result or tagged helper is a cycle. Refuse it where the reference occurs,
+  before a second read could hide it. Even a diagnostic that names a bad prototype in a definition
+  uses the constructor descriptor already seen. Keep symbols, hidden fields, `__proto__`,
+  array lengths and holes. A proxy can report indices or symbols in an order no plain object can reproduce.
+  Visit them as reported and store them in ordinary JavaScript key order. A trap can affect a field still
+  to be visited. The kernel never freezes the source or looks again for a lie visible only on a second read
+  or a write. No source proxy enters state. Sending the same outside list again costs a full inspection.
+  Sending a stored list back requires only an identity check.
+- **Type limits.** At the door, the types refuse concrete non-plain kinds on string/number-keyed
   properties up to depth 16 (depth 0 = declared root, depth 16 = 16 nested property/array hops; deeper positions,
   symbol-keyed properties, and unresolved type parameters are checked at run time). Under the required TypeScript 5.7+
   and `lib: es2022` floor (also required by source use of `Object.hasOwn`), strict identity refuses `Error` and
@@ -755,12 +926,12 @@ Settled in it, each a claim in [claims.md](claims.md):
   no definition makes `step` throw.
 - **`define` refuses what it cannot settle**: a table that is not a plain object, and one that reads a field through a
   getter, in its tables or anywhere in its data. A kernel starts only what `define` built, which `defined` tells; a
-  definition frozen by hand is refused.
+  definition frozen by hand is refused. Keep the value `define` returns. Its declarations and default data
+  are detached from the caller’s containers.
 - **What is no input is a defect.** One that is not a plain object, is of no kind, or does not say what its kind must
   (where an event goes and the event itself, a table whose `type` is text; which work settled; who asks) takes no step
   and gives back the configuration it was given. `step` does not throw for it. Work that ended without saying how has
-  failed. How something ended is frozen as it is read, so a value that hides a getter from the first look is found
-  while the kernel can still say the work ended: it failed.
+  failed. A refusal while capturing the outcome still ends the work as failed.
 - **An event is a table whose `type` is text**, and it is looked at once it is frozen, when it can no longer say of
   its type what is not so. An input whose event is none is a defect. A handler that raises or tells what is none has
   failed, as one that sets a timer for no time has: a trace that nothing handles `undefined` would hide the mistake.
@@ -1012,8 +1183,9 @@ contract's definition back, having checked it. The shape says the fields of each
 - **`resolve` makes the name a definition writes the name its system knows**, as where a pack writes its own
   features bare. It is given each name a handler tells, each name its work asks and each feature it follows.
   A name `resolve` refuses by throwing has failed its handler, whether or not the handler caught it, as what a
-  scope refuses does, and the defect says what `resolve` said of the first it refused. In work it is the same: the
-  ask throws, and the work has failed with what `resolve` said of the first, though it caught it and went on. The kernel
+  scope refuses does, and the defect says what `resolve` said of the first it refused. This includes a draft
+  edit in an answer, `prepare` or `done`. The edit rolls back and a failed `prepare` starts no work.
+  In work the ask throws, and the first lookup failure fails the work even if it caught the error. The kernel
   knows nothing of it: the door hands each handler a copy of its scope that resolves, which costs one object for
   each handler run.
 - **A name is resolved once, wherever it is handed on and whatever its state declares.** `resolve` is given a name as
@@ -1141,7 +1313,13 @@ the conformance cases nor the differential has any of it. `door/forms.ts` does t
   next. On a normal end, work settles only once every deferred cleanup has settled, and a cleanup that throws or
   rejects fails the work once every other has settled; when work is dropped, `drain`, `settled`, and `idle` wait until
   every registered cleanup settles, and a throwing or rejecting cleanup is reported as a defect, never an unhandled
-  rejection.
+  rejection. An abort alone does not determine who handles a cleanup error. For example, after `gone()`
+  the active state's `done` can still receive it. A step records work whose outcome loses its consumer
+  in `discarded`. The host reports a cleanup failure once when that loss takes effect, including when
+  a final progress callback cancels the job or shutdown prevents delivery. Once `done` receives
+  the cleanup error, a later abort, loss or unknown commit still reports the store failure
+  without reporting the cleanup again. If `done` was absent or skipped, an answer or defect
+  must reach its recipient before the host can drop the fallback report.
 - **`entered` is the contract's `setup`, at the door**: it runs as its state is entered, inside the move that enters
   it, on every entry, and what it gives is the change `setup` gives, which may be an edit of a draft. A change of the
   fields alone is made at once; a move is made once the move has entered everything, the outermost state's first, and
@@ -1683,7 +1861,11 @@ Each was the owner's to decide, was needed to go on, and can be reversed:
 - **An ask made of a system that has closed ends at once**, as the kind its close was.
 - **An asker's name is one open ask's.** The kernel answers an ask by the name of whoever asked, so the host
   refuses a second ask under a name that has one open, by throwing. An ask given no name, and one work makes, is
-  given a name no open ask has.
+  given a name no open ask has. Inputs reserve their order before the host reads an ask's options
+  or a raw input's fields. A throwing option releases its place and leaves nested asks intact.
+  A nested departure can cancel the enclosing ask, but an earlier departure cannot give up a later ask.
+  If a nested duplicate is discovered only after its call returns, the host ends that ask as
+  `unavailable` or reports a defect for a raw input. Neither duplicate reaches the kernel.
 - **A name whose asker has gone is that ask's until its answer can no longer leave.** The answer to an ask that
   was given up may be held for the store still, and it leaves by the name. So the host keeps the name until the
   store is durable to the commit by which the kernel was told the asker had gone, and refuses an ask under it

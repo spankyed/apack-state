@@ -1,6 +1,7 @@
 // The runtime: a system, which is the host on the store, the clock and the transport it is given, with the states
 // it runs reached by a handle that carries what they take and what they show. It adds nothing a step could tell:
 // what it does beyond the host is name things, peers, ports and handles, and hand each to the host's ports.
+import type { Adapter } from '../contract/ownership.ts'
 import type { AnyEvent, Data, Kernel, Limits, Outcome, StepLog, Unit, Value } from '../contract/index.ts'
 import {
   peersOf,
@@ -413,7 +414,7 @@ type Table = Readonly<Record<string, unknown>>
 const typeOf = (event: unknown): string => {
   try {
     if (typeof event !== 'object' || event === null) return 'an event'
-    const type: unknown = (event as { type?: unknown }).type
+    const type: unknown = Object.getOwnPropertyDescriptor(event, 'type')?.value
     return typeof type === 'string' ? type : 'an event'
   } catch {
     return 'an event'
@@ -514,7 +515,23 @@ interface RunOps {
   readonly read: (ref: string) => Value | undefined
 }
 
-const runOps = new WeakMap<object, RunOps>()
+// A binding and its runtime can come from separate installations. Share only the
+// private protocol for this version. The owner, run numbers and views stay local.
+interface BindingRegistry {
+  readonly runOps: WeakMap<object, RunOps>
+  readonly targets: WeakMap<object, Target>
+  captures?: WeakMap<object, Adapter>
+  providerCapture?: Adapter | undefined
+  reading: ((owner: RunOps, ref: string) => void) | undefined
+}
+const protocol = Symbol.for('@apackdev/state/vue/binding/1')
+const shared = globalThis as { [protocol]?: BindingRegistry }
+const registry: BindingRegistry = (shared[protocol] ??= {
+  runOps: new WeakMap(),
+  targets: new WeakMap(),
+  reading: undefined,
+})
+const { runOps, targets } = registry
 
 type Subscriber = (refs: readonly string[]) => void
 interface BindingSubscription {
@@ -539,12 +556,11 @@ export const subscribeBinding = (system: Binding, listener: Subscriber): Binding
 
 // A decorator may return an entirely new object. Check which runtime it read, even when
 // both addresses are empty. Nested attachments restore the enclosing check on return.
-let reading: ((owner: RunOps, ref: string) => void) | undefined
 export const projectedRead = (system: Binding, ref: string, previous?: Value): Partial<Value> | undefined => {
-  const outer = reading
+  const outer = registry.reading
   let crossed = false
   let read = false
-  reading = (owner, address) => {
+  registry.reading = (owner, address) => {
     read = true
     if (owner !== system.ops || address !== ref) crossed = true
   }
@@ -558,7 +574,7 @@ export const projectedRead = (system: Binding, ref: string, previous?: Value): P
     if (!read && previous && system.views?.get(previous) === previous) return system.ops?.read(ref)
     throw error
   } finally {
-    reading = outer
+    registry.reading = outer
   }
 }
 
@@ -585,15 +601,40 @@ export const forBinding = (system: BindingSource): Binding => {
 export const shownRun = (system: Binding | System, of: { readonly ref: string }): number | undefined =>
   runOps.get(system)?.run(of.ref)
 
+// A provider can transform both arguments or forward more than once.
+// Only runtime event capture uses the adapter. The provider's own reads
+// and those of subscribers still belong to the calling effect.
+const forward = (
+  system: Binding | System,
+  to: { readonly ref: string },
+  event: AnyEvent,
+  adapter?: Adapter,
+): Promise<void> => {
+  const previous = registry.providerCapture
+  registry.providerCapture = adapter
+  try {
+    return system.send<AnyEvent>(to, event)
+  } finally {
+    registry.providerCapture = previous
+  }
+}
+
+// A stand-in may forward the original plain handle even after returning.
+export const sendByAddress = (system: Binding, ref: string, event: AnyEvent, adapter: Adapter): Promise<void> => {
+  const to = { ref }
+  ;(registry.captures ??= new WeakMap()).set(to, adapter)
+  return forward(system, to, event, adapter)
+}
+
 // A forwarding decorator sees the ordinary send call. Its handle carries the selected run
 // through forwarding (including a spread) without adding fields to the user's event.
-const targeted = Symbol('binding target')
-const targets = new WeakMap<object, Target>()
+const targeted = Symbol.for('@apackdev/state/vue/target/1')
 interface Target {
   readonly ref: string
   readonly owner: symbol
   readonly run: number | undefined
   readonly delivery: Delivery | undefined
+  readonly adapter: Adapter | undefined
 }
 
 // The mark may be an own key behind a proxy that refuses symbol reads, or inherited
@@ -621,15 +662,16 @@ export const sendRun = (
   event: AnyEvent,
   run: number | undefined,
   delivery?: Delivery,
+  adapter?: Adapter,
 ): Promise<void> => {
   const ops = runOps.get(system)
   if (!ops) throw new Error('sendRun requires a system made by runtime()')
   // Keep the handle plain and safe to proxy or include in an event. A frozen key survives
   // both a shallow copy and Vue reactive queues without exposing host functions.
   const key = Object.freeze({})
-  targets.set(key, { ref, owner: ops.key, run, delivery })
+  targets.set(key, { ref, owner: ops.key, run, delivery, adapter })
   const to = { ref, [targeted]: key }
-  return system.send<AnyEvent>(to, event)
+  return forward(system, to, event, adapter)
 }
 
 // Check before copying options, including non-enumerable or inherited legacy hooks.
@@ -790,13 +832,21 @@ export const runtime =
       }
     })
 
-    // The Vue binding shares one subscription per system. Publish after bookkeeping and before
-    // earlier ordinary subscribers, including callers that only read an already-cached computed.
+    // Each installation shares one subscription per system. A projection or synchronous effect can
+    // throw. Finish publishing to the others before reporting the first failure to the host.
     const bindings = new Set<Subscriber>()
     let publication = 0
     h.subscribe((refs) => {
       publication++
-      for (const publish of bindings) publish(refs)
+      let failure: { error: unknown } | undefined
+      for (const publish of bindings) {
+        try {
+          publish(refs)
+        } catch (error) {
+          failure ??= { error }
+        }
+      }
+      if (failure) throw failure.error
     })
 
     /**
@@ -949,9 +999,10 @@ export const runtime =
         const target = key && targets.get(key)
         if (key && (target?.owner !== ops.key || target.ref !== ref))
           throw new Error('A Vue binding must forward a send to its original system and address')
-        return unnamed(ref, () => `sent ${typeOf(event)}`)
+        const adapter = target?.adapter ?? registry.captures?.get(to) ?? registry.providerCapture
+        return unnamed(ref, () => `sent ${adapter ? adapter.untracked(() => typeOf(event)) : typeOf(event)}`)
           ? Promise.resolve()
-          : h.send(ref, event, undefined, target?.run, target?.delivery)
+          : h.send(ref, event, undefined, target?.run, target?.delivery, adapter)
       },
       ask: (of, name, ...given) =>
         asking(
@@ -962,7 +1013,7 @@ export const runtime =
           given[2],
         ),
       read: ({ ref }) => {
-        reading?.(ops, ref)
+        registry.reading?.(ops, ref)
         return h.read(ref) as never
       },
       snapshot: h.snapshot,
